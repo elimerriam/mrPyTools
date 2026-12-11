@@ -20,6 +20,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from mrpytools import mlab
 from mrpytools.analysis import makeflat as MF
 from mrpytools.core.mlr import mlr
@@ -216,19 +217,22 @@ def _cut(dist, tris, radius):
 
 
 def test_make_flat_from_radius_on_a_hemisphere():
-    """s0017b's left white matter surface (140,663 vertices): the start vertex nearest a point
-    near vertex 5000, the distances of every vertex bit for bit against an independent heap
-    Dijkstra written here, and the patches for 75 mm, 45 mm and 1 mm from those distances (no new
-    Dijkstra), a radius below the start's eps (no vertex) and just above it (the start alone)."""
-    from test_surface_import import _surfrelax
-    sr = _surfrelax()
+    """The example subject's left white matter surface (140,663 vertices): the start vertex
+    nearest a point near vertex 5000, the distances of every vertex bit for bit against an
+    independent heap Dijkstra written here, and the patches for 75 mm, 45 mm and 1 mm from those
+    distances (no new Dijkstra), a radius below the start's eps (no vertex) and just above it (the
+    start alone)."""
+    sr = _example_data.data_path("MRPY_TEST_SURFRELAX")
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
-    wm = load_surf_off(os.path.join(sr, "0017b_left_WM.off"))
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
+    wm_file = _example_data.find_one(sr, "*_left_WM.off")
+    wm = load_surf_off(wm_file)
     vtcs = np.asarray(wm.vtcs, dtype=float)
     point = vtcs[4999] + [0.3, -0.2, 0.4]
     k = int(np.argmin(((vtcs - point) ** 2).sum(axis=1)))
-    a = VW.make_flat_from_radius(MatStruct(path=sr), 75, point, "0017b_left_WM")
+    a = VW.make_flat_from_radius(MatStruct(path=sr), 75, point,
+                                 os.path.splitext(os.path.basename(wm_file))[0])
     assert a.startVertex == k + 1 and a.nParent.tolist() == [[140663, 281322, 0]]
     dist = _heap_dijkstra(vtcs, wm.tris, k)
     np.testing.assert_array_equal(a.distance, dist)       # bit for bit

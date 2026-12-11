@@ -15,7 +15,8 @@ A test module that compares with MATLAB marks itself and gets its file through :
         return reference("phase4")
 
 A missing file skips the test with one uniform reason -- "MATLAB reference 'phase4' missing:
-validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in MATLAB" -- or, with
+validation/reference_phase4.mat -- run phase4_check('~/path/to/the/example/session') in MATLAB"
+(the folder configured on this computer: "The data sets" below) -- or, with
 ``pytest --require-reference`` (or ``MRPY_REQUIRE_REFERENCE=1``), fails it. At the end of every
 run tests/conftest.py prints a "MATLAB references" section (:class:`Tracker`): each suite compared
 (its tests ran) or missing (how many tests skipped, and the command that makes the file), the
@@ -62,6 +63,23 @@ same machine, with the same MATLAB and mrTools -- has another hash. The states:
 * ``missing``: the comparisons skip (fail with --require-reference). An entry for a file that is
   not on this machine is kept (another machine has the file), and shown.
 
+The data sets
+-------------
+The repository is public: no suite's text and no manifest entry names a data set's folder. A
+suite's command holds the data sets it needs as placeholders -- '{MRPY_TEST_SESSION}', which a
+path inside the folder may follow, a pattern finding its one file
+('{MRPY_TEST_SURFRELAX}/*_mprage_pp.img') -- and :func:`fill` puts in the folder configured on
+this computer when the text is shown (tests/_example_data.py: the environment variable, or
+tests/local_data_paths.json, which tests/conftest.py and tools/reference_manifest.py read); a
+data set not configured shows as '<MRPY_TEST_SESSION>'. The manifest records a check script's
+arguments the same way (:func:`portable_argument`): a path that is a configured data set's folder
+or lies inside one as '$MRPY_TEST_SESSION' and the part below it, where a name that starts with
+the subject's ID or the scan's date is '*_<the rest>' ('$MRPY_TEST_SURFRELAX/*_mprage_pp.img');
+folders are compared by their real paths too (one reached through a link). The status shows them
+with this computer's folders put back (:func:`shown_argument`). ``--update`` warns about a path
+argument it could not record so (its data set not configured here). The arguments are for
+reading only: whether a file is the one recorded is decided by its SHA-256 alone.
+
 References made with another program
 ------------------------------------
 A suite whose ``tool`` is not 'MATLAB' is made by a shell script with that program (today one:
@@ -87,17 +105,21 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import glob
 import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 
 __all__ = ["Suite", "SUITES", "CONFIG", "MARKER", "REQUIRE_OPTION", "REQUIRE_ENV", "reference",
            "reference_path", "missing_reason", "file_record", "ref_provenance", "read_manifest",
            "write_manifest", "manifest_entry", "suite_status", "Status", "Tracker", "TRACKER",
-           "main", "SidecarReference", "read_sidecar_reference", "sidecar_provenance"]
+           "main", "SidecarReference", "read_sidecar_reference", "sidecar_provenance",
+           "DATA_NAMES", "data_path", "load_local_paths", "fill", "portable_argument",
+           "shown_argument"]
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(TESTS_DIR)
@@ -120,7 +142,10 @@ class Suite:
     (for MATLAB after ``addpath ~/proj/mrPyTools/validation``), the test files, what has to be
     done first, and conditions worth knowing. ``tool``: who makes the file -- 'MATLAB' (a MAT
     file holding ``ref``) or a program run by a shell script ('AFNI': a NIfTI, with the JSON
-    ``sidecar`` written beside it; module docstring, "References made with another program")."""
+    ``sidecar`` written beside it; module docstring, "References made with another program").
+    The command, ``first`` and ``notes`` name the data sets by placeholder only
+    ('{MRPY_TEST_SESSION}'; module docstring, "The data sets"): :meth:`how_to_make` fills them
+    in."""
     name: str
     file: str
     script: str
@@ -140,52 +165,54 @@ class Suite:
         return (self.file, self.sidecar) if self.sidecar else (self.file,)
 
     def how_to_make(self) -> str:
+        """'run <command> in MATLAB[, after <first>]', with this computer's data folders
+        (:func:`fill`)."""
+        command, first = fill(self.command), fill(self.first)
         if self.matlab:
-            text = f"run {self.command} in MATLAB"
+            text = f"run {command} in MATLAB"
         else:
-            text = f"run {self.command} in the repository's folder ({self.tool} on the PATH)"
-        return text + f", after {self.first}" if self.first else text
+            text = f"run {command} in the repository's folder ({self.tool} on the PATH)"
+        return text + f", after {first}" if first else text
 
 
 #: every reference suite, in the order of HANDOFF.md's validation record (README.md has the
 #: procedures in full)
 SUITES: dict = {s.name: s for s in (
     Suite("phase0", "reference_phase0.mat", "phase0_check.m",
-          "phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')",
+          "phase0_check('{MRPY_TEST_SESSION}', '/tmp/mrpy_phase0_copy')",
           ("tests/test_session_reference.py",),
-          first="mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy in the venv",
+          first="mrpytools roundtrip {MRPY_TEST_SESSION} /tmp/mrpy_phase0_copy in the venv",
           notes="it also checks that MATLAB reads the Python-written copy"),
     Suite("phase1", "reference_phase1.mat", "phase1_check.m",
-          "phase1_check('~/data/s001720171026')", ("tests/test_phase1_reference.py",),
+          "phase1_check('{MRPY_TEST_SESSION}')", ("tests/test_phase1_reference.py",),
           notes="mrLoadRet not running; answer y, then n, to mrReadme's two questions"),
     Suite("phase2", "reference_phase2.mat", "phase2_check.m",
-          "phase2_check('~/data/s001720171026')", ("tests/test_phase2_reference.py",),
+          "phase2_check('{MRPY_TEST_SESSION}')", ("tests/test_phase2_reference.py",),
           notes="mrLoadRet not running"),
     Suite("phase4", "reference_phase4.mat", "phase4_check.m",
-          "phase4_check('~/data/s001720171026')", ("tests/test_phase4_reference.py",),
+          "phase4_check('{MRPY_TEST_SESSION}')", ("tests/test_phase4_reference.py",),
           notes="mrLoadRet not running, Image Processing Toolbox; run it a second time after "
                 "pytest has written validation/out/phase4/py_*.mat"),
     Suite("phase5", "reference_phase5.mat", "phase5_check.m",
-          "phase5_check('~/data/s001720171026')", ("tests/test_phase5_reference.py",),
+          "phase5_check('{MRPY_TEST_SESSION}')", ("tests/test_phase5_reference.py",),
           notes="mrLoadRet not running, Image Processing Toolbox"),
     Suite("motion", "reference_motion.mat", "motion_check.m", "motion_check",
           ("tests/test_motion_reference.py",),
           notes="addpath(genpath('~/proj/mrTools')) first"),
     Suite("glm", "reference_glm.mat", "glm_check.m",
-          "glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')",
+          "glm_check('{MRPY_TEST_ER_SESSION}')",
           ("tests/test_glm_reference.py",), notes="mrTools and mgl on the MATLAB path"),
     Suite("plots", "reference_plots.mat", "plots_check.m",
-          "plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
-          "CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')",
+          "plots_check('{MRPY_TEST_SESSION}', '{MRPY_TEST_ER_SESSION}', '{MRPY_TEST_SURFRELAX}')",
           ("tests/test_plots_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first"),
     Suite("combine", "reference_combine.mat", "combine_check.m",
-          "combine_check('~/data/s001720171026')", ("tests/test_combine_reference.py",),
+          "combine_check('{MRPY_TEST_SESSION}')", ("tests/test_combine_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
                 "Statistics Toolbox (clusterComMax also the Image Processing Toolbox); the "
                 "argument (the session) is optional"),
     Suite("combinebase", "reference_combinebase.mat", "combinebase_check.m",
-          "combinebase_check('~/data/s001720171026')", ("tests/test_combine_basespace.py",),
+          "combinebase_check('{MRPY_TEST_SESSION}')", ("tests/test_combine_basespace.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; the left flat "
                 "and the Averages corAnal; read only on the session, the export part runs on a "
                 "copy it makes in a temporary folder"),
@@ -196,28 +223,27 @@ SUITES: dict = {s.name: s for s in (
                 "with 'cubic' and 'spline' on random volumes it makes (errors recorded, not raised); "
                 "nothing is saved but the reference"),
     Suite("export", "reference_export.mat", "export_check.m",
-          "export_check('~/data/s001720171026')", ("tests/test_export_reference.py",),
+          "export_check('{MRPY_TEST_SESSION}')", ("tests/test_export_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
                 "Statistics Toolbox (nanmean) and the Image Processing Toolbox (montage); "
                 "writes only into a temporary folder"),
     Suite("render3d", "reference_render3d.mat", "render3d_check.m",
-          "render3d_check('~/data/s001720171026')", ("tests/test_render3d_reference.py",),
+          "render3d_check('{MRPY_TEST_SESSION}')", ("tests/test_render3d_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (renderIn3D "
                 "is in Plugin/GLM_v2); records renderIn3D's errors and goes on"),
     Suite("spikes", "reference_spikes.mat", "spikes_check.m",
-          "spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
-          "CBPatient4_20240228_scan3', '~/data/s001720171026')",
+          "spikes_check('{MRPY_TEST_ER_SESSION}', '{MRPY_TEST_SESSION}')",
           ("tests/test_spikes_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; the second "
                 "argument (Averages scan 1, 2.4 GB as double in MATLAB) is optional"),
     Suite("anatomy", "reference_anatomy.mat", "anatomy_check.m",
-          "anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')",
+          "anatomy_check('{MRPY_TEST_SESSION}', '{MRPY_TEST_SURFRELAX}')",
           ("tests/test_anatomy_reference.py", "tests/test_multibase_reference.py"),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (the "
                 "mlrAnatomy plugin and mrUtilities' FreeSurfer label import); writes only into "
                 "a temporary folder; section E opens an invisible figure"),
     Suite("glmv2", "reference_glmv2.mat", "glmv2_check.m",
-          "glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')",
+          "glmv2_check('{MRPY_TEST_ER_SESSION}')",
           ("tests/test_glmv2_reference.py", "tests/test_glmv2_params_reference.py",
            "tests/test_glmv2_analysis_reference.py", "tests/test_glmplot_reference.py"),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) and "
@@ -225,18 +251,18 @@ SUITES: dict = {s.name: s for s in (
                 "with saveAnalysis replaced by a temporary stub: nothing is written into the "
                 "session; section F calls glmPlot with invisible figures, deleted after each case"),
     Suite("glmv2plots", "reference_glmv2plots.mat", "glmv2plots_check.m",
-          "glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')",
+          "glmv2plots_check('{MRPY_TEST_SESSION}', '{MRPY_TEST_ER_SESSION}')",
           ("tests/test_glmv2plots_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; GLM_v2's "
                 "interrogators, their figures deleted at the end"),
     Suite("glmv2tools", "reference_glmv2tools.mat", "glmv2tools_check.m",
-          "glmv2tools_check('~/data/s001720171026')",
+          "glmv2tools_check('{MRPY_TEST_SESSION}')",
           ("tests/test_glmv2tools_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; ROI > "
                 "Transform's functions and Apply MotionComp Transforms on data in memory or in a "
                 "temporary folder"),
     Suite("roimenu", "reference_roimenu.mat", "roimenu_check.m",
-          "roimenu_check('~/data/s001720171026')", ("tests/test_roimenu_reference.py",),
+          "roimenu_check('{MRPY_TEST_SESSION}')", ("tests/test_roimenu_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; ROI > "
                 "Convert and ROI > Show > Set Group on views in memory (stand-in dialogs; "
                 "nothing is saved into the session)"),
@@ -247,21 +273,20 @@ SUITES: dict = {s.name: s for s in (
                 "sform, the Transforms dialogs' viewSets and mlrExportOFF on data it makes in a "
                 "temporary folder"),
     Suite("mrprint", "reference_mrprint.mat", "mrprint_check.m",
-          "mrprint_check('~/data/s001720171026')", ("tests/test_mrprint_reference.py",),
+          "mrprint_check('{MRPY_TEST_SESSION}')", ("tests/test_mrprint_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
                 "Image Processing Toolbox; opens mrLoadRet's window from a temporary folder "
                 "(deleted without mrQuit) and mrPrint's figures (closed): nothing is saved "
                 "into the session"),
     Suite("editstimfile", "reference_editstimfile.mat", "editstimfile_check.m",
-          "editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
-          "CBPatient4_20240228_scan3')", ("tests/test_editstimfile_reference.py",),
+          "editstimfile_check('{MRPY_TEST_ER_SESSION}')", ("tests/test_editstimfile_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) and "
                 "addpath(genpath('~/proj/mgl')) first; runs mgl's editStimfile on a copy of one "
                 "stimfile in a temporary folder (figure and dialog harvested by a timer; Save "
                 "answered by a stand-in askuser); section C needs gru/riken's readcar (added from "
                 "~/proj/gru when found); puts ~/.mrDefaults.mat back as it was"),
     Suite("mlrvol", "reference_mlrvol.mat", "mlrvol_check.m",
-          "mlrvol_check('~/data/s001720171026')", ("tests/test_mlrvol_reference.py",),
+          "mlrvol_check('{MRPY_TEST_SESSION}')", ("tests/test_mlrvol_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; mlrVol on "
                 "volumes it makes and on the session's Averages scan 1 (2.4 GB in memory, as "
                 "mlrVol loads it), the Controls through mrParamsDialog's callbacks; displays "
@@ -273,7 +298,7 @@ SUITES: dict = {s.name: s for s in (
                 "projectOutMeanVectorPlot on a session it makes in a temporary folder (stand-in "
                 "dialogs; overwritePolicy 'Ask' during the run, ~/.mrDefaults.mat put back)"),
     Suite("flatviewer", "reference_flatviewer.mat", "flatviewer_check.m",
-          "flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')",
+          "flatviewer_check('{MRPY_TEST_SURFRELAX}', '{MRPY_TEST_SESSION}')",
           ("tests/test_flatviewer_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; part A copies "
                 "makeFlatFromRadius into a temporary function file; part B (with the session) runs "
@@ -281,8 +306,8 @@ SUITES: dict = {s.name: s for s in (
                 "and ended with Cancel (a watchdog cancels a dialog left open): nothing is "
                 "written; ~/.mrDefaults.mat put back"),
     Suite("mralign", "reference_mralign.mat", "mralign_check.m",
-          "mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', "
-          "'~/data/s001720171026/Anatomy/anat01_mr_0050.nii')",
+          "mralign_check('{MRPY_TEST_SURFRELAX}/*_mprage_pp.img', "
+          "'{MRPY_TEST_SESSION}/Anatomy/anat01_mr_0050.nii')",
           ("tests/test_align_reference.py",),
           notes="mrLoadRet and mrAlign not running; addpath(genpath('~/proj/mrTools')) first; "
                 "part A needs no data; part B (the real pair, read only) opens mrAlignGUI "
@@ -303,14 +328,14 @@ SUITES: dict = {s.name: s for s in (
                 "setTalXform_Callback driven by a timer (the base .mat they save goes into a "
                 "temporary folder), checkAlignmentGUI's figure; ~/.mrDefaults.mat put back"),
     Suite("prffit", "reference_prffit.mat", "prffit_check.m",
-          "prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')",
+          "prffit_check('{MRPY_TEST_PRF_SESSION}')",
           ("tests/test_prf_fit_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (the script puts "
                 "gru/plugins/pRFv2 first on the path itself); pRFFit calls only, read only on the "
                 "session (never pRF.m, never saveStimImage); needs the Statistics Toolbox (corr), "
                 "the Optimization Toolbox for the lsqnonlin parts (skipped without); ~12-15 min"),
     Suite("prf", "reference_prf.mat", "prf_check.m",
-          "prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')",
+          "prf_check('{MRPY_TEST_PRF_SESSION}')",
           ("tests/test_prf_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) and "
                 "addpath(genpath('~/proj/mgl')) first; the retinotopy session READ ONLY: part A "
@@ -418,6 +443,196 @@ def _shown(path) -> str:
     except ValueError:                      # (another drive)
         return path
     return path if rel.startswith("..") else rel
+
+
+# ==============================================================================================
+# the data sets in the commands and the manifest's arguments (module docstring, "The data sets")
+# ==============================================================================================
+#: the data sets: tests/_example_data.py NAMES (the same tuple -- tests/test_reference_status.py
+#: checks it --, here too because _example_data imports pytest, and tools/reference_manifest.py
+#: may run in a Python without it)
+DATA_NAMES = ("MRPY_TEST_SESSION", "MRPY_TEST_ER_SESSION", "MRPY_TEST_PRF_SESSION",
+              "MRPY_TEST_SURFRELAX", "MRPY_TEST_FREESURFER")
+
+#: a data set's placeholder in a suite's text, '{MRPY_TEST_SESSION}', and the path inside its
+#: folder that may follow it ('/Anatomy/anat01_mr_0050.nii'; a pattern: '/*_mprage_pp.img')
+_PLACEHOLDER = re.compile(r"\{(MRPY_TEST_[A-Z_]+)\}((?:/[^\s'\",;()]*)?)")
+
+#: an argument as the manifest records it: '$MRPY_TEST_SESSION', '$MRPY_TEST_SURFRELAX/*_x.img'
+_RECORDED = re.compile(r"^\$(MRPY_TEST_[A-Z_]+)((?:/.*)?)$")
+
+
+def _data_module():
+    """tests/_example_data.py -- or None in a Python without pytest, which it imports."""
+    try:
+        import _example_data
+    except ImportError:
+        return None
+    return _example_data
+
+
+def data_path(name):
+    """The folder configured for the data set ``name`` on this computer, or None:
+    tests/_example_data.py data_path (its environment variable, which tests/conftest.py and
+    tools/reference_manifest.py set from tests/local_data_paths.json); without pytest the
+    environment variable alone."""
+    m = _data_module()
+    if m is not None:
+        return m.data_path(name)
+    p = os.environ.get(name)
+    p = os.path.expanduser(p) if p else None
+    return p if p and os.path.isdir(p) else None
+
+
+def load_local_paths() -> dict:
+    """tests/local_data_paths.json into the environment, as tests/conftest.py does when pytest
+    starts (tests/_example_data.py load_local_paths) -- for tools/reference_manifest.py. Nothing
+    without pytest."""
+    m = _data_module()
+    return m.load_local_paths() if m is not None else {}
+
+
+def _configured() -> list:
+    """``[(name, folder)]`` of the data sets configured on this computer."""
+    out = []
+    for name in DATA_NAMES:
+        folder = data_path(name)
+        if folder is not None:
+            out.append((name, folder))
+    return out
+
+
+def _home_short(path) -> str:
+    """``path`` with this user's home folder written '~' (as the commands are typed)."""
+    home = os.path.expanduser("~").rstrip(os.sep)
+    if home and home != "~" and (path == home or path.startswith(home + os.sep)):
+        return "~" + path[len(home):]
+    return path
+
+
+def _in_folder(name, rel=""):
+    """The data set ``name``'s folder on this computer, followed by ``rel`` ('' or '/a/b'; a
+    pattern there is the one file it matches, if exactly one does), '~' for the home folder --
+    or None when the data set is not configured here."""
+    folder = data_path(name) if name in DATA_NAMES else None
+    if folder is None:
+        return None
+    inside = rel.strip("/")
+    path = os.path.join(folder, inside) if inside else folder
+    if any(c in inside for c in "*?["):
+        hits = sorted(glob.glob(os.path.join(glob.escape(folder), inside)))
+        if len(hits) == 1:
+            path = hits[0]
+    return _home_short(path)
+
+
+def fill(text) -> str:
+    """A suite's text with its data-set placeholders replaced by this computer's folders:
+    '{MRPY_TEST_SESSION}' -> '~/path/to/the/example/session', '{MRPY_TEST_SURFRELAX}/*_x.img' ->
+    the one file in that folder; a data set that is not configured -> '<MRPY_TEST_SESSION>'."""
+    def one(m):
+        path = _in_folder(m.group(1), m.group(2))
+        return path if path is not None else f"<{m.group(1)}>{m.group(2)}"
+    return _PLACEHOLDER.sub(one, str(text))
+
+
+def _below(path, folder):
+    """The names of the parts of ``path`` below ``folder`` ([] for the folder itself), comparing
+    the paths as they are written, then their real paths (a folder reached through a link) --
+    None when ``path`` is not inside ``folder``."""
+    for p, f in ((os.path.normpath(path), os.path.normpath(folder)),
+                 (os.path.realpath(path), os.path.realpath(folder))):
+        if p == f:
+            return []
+        base = f.rstrip(os.sep)
+        if p.startswith(base + os.sep):
+            return p[len(base) + 1:].split(os.sep)
+    return None
+
+
+def _id_prefixes(folders) -> list:
+    """The subject IDs and session names the configured folders carry: each folder's name (for
+    a surfRelax folder its subject's) and that name's part before its first '_', where these
+    hold a digit; longest first."""
+    out = set()
+    for folder in folders:
+        for f in {os.path.normpath(folder), os.path.realpath(folder)}:
+            names = [os.path.basename(f)]
+            if names[0] == "surfRelax":
+                names.append(os.path.basename(os.path.dirname(f)))
+            for n in names:
+                for x in (n, n.split("_")[0]):
+                    if any(c.isdigit() for c in x):
+                        out.add(x)
+    return sorted(out, key=lambda x: (-len(x), x))
+
+
+def _neutral_name(name, prefixes) -> str:
+    """A file or folder name inside a data set, without the subject's ID or the scan's date: a
+    leading ID -- one of ``prefixes`` (:func:`_id_prefixes`), or a first '_'-separated part with
+    four digits or more ('0123x_mprage_pp.img', a date '261204_stim01.mat') -- as '*', and every
+    run of six digits or more (a date or a time: 'tseries-<date>-<time>') as '*'."""
+    for p in prefixes:
+        if name == p:
+            return "*"
+        if name.startswith(p + "_"):
+            return "*_" + re.sub(r"\d{6,}", "*", name[len(p) + 1:])
+    head, sep, rest = name.partition("_")
+    if sep and sum(c.isdigit() for c in head) >= 4:
+        return "*_" + re.sub(r"\d{6,}", "*", rest)
+    return re.sub(r"\d{6,}", "*", name)
+
+
+def portable_argument(arg) -> str:
+    """A check script's argument as the manifest records it (module docstring, "The data sets"):
+    a path that is a configured data set's folder or lies inside one as '$MRPY_TEST_<NAME>'
+    followed by the part below the folder (:func:`_neutral_name`:
+    '$MRPY_TEST_SURFRELAX/*_mprage_pp.img'; the deepest folder when two hold it); another path
+    with /Users/<name> or /home/<name> as '~/...'; anything else (a number) as text."""
+    s = str(arg)
+    t = _tilde(s)
+    if _RECORDED.match(s) or not t.startswith(("~", "/")):
+        return t
+    path = os.path.abspath(os.path.expanduser(t))
+    configured = _configured()
+    found = []
+    for name, folder in configured:
+        rel = _below(path, folder)
+        if rel is not None:
+            found.append((len(rel), DATA_NAMES.index(name), name, rel))
+    if not found:
+        return t
+    _, _, name, rel = min(found)
+    prefixes = _id_prefixes([folder for _, folder in configured])
+    return "$" + name + "".join("/" + _neutral_name(part, prefixes) for part in rel)
+
+
+def shown_argument(arg) -> str:
+    """A recorded argument as the status shows it: '$MRPY_TEST_<NAME>...' with this computer's
+    folder put back (:func:`_in_folder`) where the data set is configured; anything else as it
+    is."""
+    m = _RECORDED.match(str(arg))
+    if m is None:
+        return str(arg)
+    path = _in_folder(m.group(1), m.group(2))
+    return path if path is not None else str(arg)
+
+
+def _outside_data(args) -> list:
+    """The recorded arguments that are paths in no configured data set (not '$MRPY_TEST_...')
+    and outside the folder that holds this repository (where the code is: ~/proj/...) and the
+    temporary folders: a folder of the user's data the manifest -- which is public -- would
+    name."""
+    allowed = [os.path.dirname(REPO_DIR), tempfile.gettempdir(), "/tmp", "/private/tmp"]
+    out = []
+    for a in args or []:
+        s = str(a)
+        if _RECORDED.match(s) or not s.startswith(("~", "/")):
+            continue
+        path = os.path.abspath(os.path.expanduser(s))
+        if not any(_below(path, f) is not None for f in allowed):
+            out.append(s)
+    return out
 
 
 def env_requires() -> bool:
@@ -576,7 +791,8 @@ def ref_provenance(ref) -> dict:
     """The provenance a reference holds: ``ref.meta`` (validation/referenceMeta.m: matlabVersion,
     mrToolsCommit, mrToolsModified, mrPyToolsCommit, script, arguments) or, in a file made
     before ref.meta existed, ``ref.matlabVersion`` and the session the script was given, which
-    it kept as ``ref.sessionPath`` / ``ref.homeDir``. Fields not known are None."""
+    it kept as ``ref.sessionPath`` / ``ref.homeDir``. Fields not known are None; the arguments
+    as the manifest records them (:func:`portable_argument`)."""
     from mrpytools.io.matfile import MatStruct, as_list
     out = {"matlab_version": None, "mrtools_commit": None, "mrtools_modified": None,
            "mrpytools_commit": None, "script": None, "arguments": None}
@@ -591,12 +807,12 @@ def ref_provenance(ref) -> dict:
         script = _text_or_none(meta.get("script"))
         out["script"] = script if script is None or script.endswith(".m") else script + ".m"
         if "arguments" in meta:
-            out["arguments"] = [_tilde(a) for a in as_list(meta.get("arguments"))]
+            out["arguments"] = [portable_argument(a) for a in as_list(meta.get("arguments"))]
     else:
         out["matlab_version"] = _text_or_none(ref.get("matlabVersion"))
         where = _text_or_none(ref.get("sessionPath")) or _text_or_none(ref.get("homeDir"))
         if where:
-            out["arguments"] = [_tilde(where)]
+            out["arguments"] = [portable_argument(where)]
     return out
 
 
@@ -675,7 +891,7 @@ def sidecar_provenance(suite, path, meta=None) -> dict:
     out["script"] = _text_or_none(meta.get("script"))
     args = meta.get("arguments")
     if isinstance(args, list):
-        out["arguments"] = [_tilde(a) for a in args]
+        out["arguments"] = [portable_argument(a) for a in args]
     failed = meta.get("failed")
     if isinstance(failed, list):
         out["failed"] = [str(x) for x in failed]
@@ -708,7 +924,8 @@ _ABOUT = ("The reference files the comparison tests were last proven against -- 
           "its JSON sidecar (made by a shell script, e.g. with AFNI): per file its SHA-256, "
           "size, when and where it was written, the MATLAB version (afni_version for an AFNI "
           "suite), the mrTools commit (mrtools_modified: local changes), the mrPyTools commit "
-          "of the check script, the script and its arguments (null: not known); for a sidecar "
+          "of the check script, the script and its arguments (a data set's folder as "
+          "$MRPY_TEST_<NAME>, tests/_example_data.py; null: not known); for a sidecar "
           "suite also the sidecar's SHA-256 and the runs that failed. Made with " + TOOL +
           " --update [NAME ...]; the suites are in tests/_reference.py, the procedures in "
           "README.md.")
@@ -1048,7 +1265,7 @@ class Tracker:
                 verb = "failed" if c["missing, failed"] else "skipped"
                 text = (f"{head}MISSING     {n} test{'s' if n != 1 else ''} {verb}: "
                         f"{missing_reason(st.suite).split(' -- ', 1)[1]}"
-                        + (f" ({st.suite.notes})" if st.suite.notes else ""))
+                        + (f" ({fill(st.suite.notes)})" if st.suite.notes else ""))
                 if st.entry is not None:
                     text += f"; {describe_manifest(st)}"
                 lines.append((text, {"red": True} if self.required else {"yellow": True}))
@@ -1130,7 +1347,7 @@ def _status_lines(statuses, problem, load_unrecorded=True) -> list:
         if not st.present:
             out.append(head + f"{_shown(_missing_file(st.suite) or st.path)} -- "
                        f"{st.suite.how_to_make()}"
-                       + (f" ({st.suite.notes})" if st.suite.notes else ""))
+                       + (f" ({fill(st.suite.notes)})" if st.suite.notes else ""))
             if st.entry is not None:
                 out.append(" " * len(head) + describe_manifest(st) + " (kept: another machine "
                            "has the file)")
@@ -1145,12 +1362,12 @@ def _status_lines(statuses, problem, load_unrecorded=True) -> list:
         if st.suite.matlab:
             script = st.known("script") or st.suite.script
             call = script[:-2] if script.endswith(".m") else script
-            out.append(" " * len(head) + (f"{call}({', '.join(repr(a) for a in args)})"
-                                          if args is not None
+            shown = None if args is None else ", ".join(repr(shown_argument(a)) for a in args)
+            out.append(" " * len(head) + (f"{call}({shown})" if shown is not None
                                           else f"{call} (arguments not recorded)"))
         else:
-            out.append(" " * len(head) + st.suite.command
-                       + (f" {' '.join(str(a) for a in args)}" if args else ""))
+            out.append(" " * len(head) + fill(st.suite.command)
+                       + (f" {' '.join(shown_argument(a) for a in args)}" if args else ""))
         if st.state != "recorded":
             out.append(" " * len(head) + describe_manifest(st) + " -- " + _fix_hint(st.suite.name))
     if problem:
@@ -1207,6 +1424,12 @@ def main(argv=None, out=None) -> int:
             entries[n] = new
             print(f"{n}: {'updated' if old else 'recorded'}: sha256 {new['sha256'][:12]}"
                   + (f" (was {str(old.get('sha256'))[:12]})" if old else ""), file=out)
+            outside = _outside_data(new.get("arguments"))
+            if outside:
+                print(f"{n}: WARNING: {', '.join(outside)} lies in no data set configured here: "
+                      "the manifest, which is public, would name it -- configure the data set "
+                      "(tests/local_data_paths.json, tests/_example_data.py) and --update "
+                      f"{n} again, or edit its arguments before committing", file=out)
             if "unreadable" in new:
                 if s.matlab:
                     print(f"{n}: WARNING: mrpytools cannot read {s.file} ({new['unreadable']}); "

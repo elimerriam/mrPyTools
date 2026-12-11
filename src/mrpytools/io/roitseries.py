@@ -139,7 +139,7 @@ def load_roi_tseries(v=UNSET, roiname=None, scan_list=None, group_num=None, *arg
         from mrpytools.io.roitseries import load_roi_tseries
 
         configure_logging(log_file=None)     # show the messages (below) in the terminal
-        open_session("~/data/s001720171026")
+        open_session("~/data/mysession")
         v = new_view()
         roi = load_roi_tseries(v, "lV1", 1, "Raw")
         roi.tSeries        # n x frames: one row per voxel, every frame of the file

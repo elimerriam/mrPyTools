@@ -7,7 +7,7 @@ function editstimfile_check(erSessionDir)
 %           docs/differences.md, "Edit > Scan > Edit Stimfile"). Writes
 %           <this folder>/reference_editstimfile.mat for tests/test_editstimfile_reference.py:
 %           A. makeTraces and getedges (jgMatlab's, the same code as editStimfile's subfunction)
-%              on a copy of the 7T session's stimfile Etc/240228_stim17.mat: the traces, the time
+%              on a copy of the 7T session's stimfile Etc/*_stim17.mat: the traces, the time
 %              of every tick, the events, the volume trace's edges;
 %           B. editStimfile on that copy, its figure and dialog harvested by a timer while the
 %              dialog waits (mrParamsDialog is modal; the timer polls until gEditStimfile.fig,
@@ -25,7 +25,8 @@ function editstimfile_check(erSessionDir)
 %              2 steady-state volumes and 17 image entries) -- when gru/riken's readcar is on the
 %              path or found beside mgl (~/proj/gru/riken): the seven axes, gEditStimfile.car{1}
 %              and the car rows' titles;
-%           D. getSmoothColor(k, n, 'hsv') for n = 1..4 and datenum of a datestr(clock) string.
+%           D. getSmoothColor(k, n, 'hsv') for n = 1..4 and datenum of a datestr(clock) string (the
+%              stimfile's myscreen.endtime).
 %           The figure's position is set to 560 x 420 pixels in memory (mrDEFAULTS.figloc, which
 %           mlrSmartfig applies) and figures open undocked for the run (R2025a and later dock
 %           them by default); MATLAB R2025b nevertheless settles the figure's size itself when it
@@ -41,10 +42,11 @@ function editstimfile_check(erSessionDir)
 %           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit and the date
 %           for validation/reference_manifest.json. Run it with mrLoadRet not running.
 %
-%   example:
+%   example (the 7T event-related session's folder; its stimfile *_stim17.mat in Etc is found by
+%   that part of its name):
 %     addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl'));
 %     addpath ~/proj/mrPyTools/validation
-%     editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+%     editstimfile_check('<7T event-related session>')
 
 if nargin < 1
   help editstimfile_check
@@ -99,8 +101,10 @@ ref.hasGetedges = exist('getedges', 'file') == 2;
 ref.hasReadcar = exist('readcar', 'file') == 2;
 ref.hasReadbit = exist('readbit', 'file') == 2;
 
-src = fullfile(erSessionDir, 'Etc', '240228_stim17.mat');
-ref.stimfile = '240228_stim17.mat';
+% the stimfile: Etc/<date>_stim17.mat, found by the part of its name without the scan's date
+stimName = findOne(fullfile(erSessionDir, 'Etc'), '*_stim17.mat');
+src = fullfile(erSessionDir, 'Etc', stimName);
+ref.stimfile = stimName;
 
 % the figure at 560 x 420 (in memory only: mrSetFigLoc would save the file); R2025b may draw it at
 % another size all the same (the reference records figPosition)
@@ -113,7 +117,7 @@ mrDEFAULTS.figloc.editStimfile = [100 100 560 420];
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 a = struct('error', '');
 try
-  stimA = fullfile(tmpDir, 'A', '240228_stim17.mat');
+  stimA = fullfile(tmpDir, 'A', stimName);
   mkdir(fileparts(stimA));
   copyfile(src, stimA);
   s = load(stimA);
@@ -139,7 +143,7 @@ addpath(standIns);
 global gEditStimfileCheck
 b = struct('error', '');
 try
-  stimB = fullfile(tmpDir, 'B', '240228_stim17.mat');
+  stimB = fullfile(tmpDir, 'B', stimName);
   mkdir(fileparts(stimB));
   copyfile(src, stimB);
   gEditStimfileCheck = struct('stimfile', stimB, 'dir', fileparts(stimB), 'car', false, ...
@@ -159,7 +163,7 @@ if ~ref.hasReadcar
   c.skipped = 'readcar (gru/riken) is not on the path';
 else
   try
-    stimC = fullfile(tmpDir, 'C', '240228_stim17.mat');
+    stimC = fullfile(tmpDir, 'C', stimName);
     fid = fullfile(tmpDir, 'C', 'run01.fid');
     mkdir(fid);
     copyfile(src, stimC);
@@ -193,7 +197,9 @@ try
     end
   end
   d.gray10 = getSmoothColor(10, 10);
-  d.datenum = datenum('28-Feb-2024 16:03:17');
+  % the stimfile's end time (myscreen.endtime, a datestr(clock) string), from section A's copy
+  sD = load(fullfile(tmpDir, 'A', stimName), 'myscreen');
+  d.datenum = datenum(sD.myscreen.endtime);
 catch err
   d.error = getReport(err, 'extended', 'hyperlinks', 'off');
 end
@@ -571,3 +577,14 @@ end
 if exist(st.tmpDir, 'dir')
   rmdir(st.tmpDir, 's');
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard: '*_stim17.mat'); an error
+% unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(editstimfile_check) %d files match %s in %s: exactly one expected', numel(d), pattern, ...
+        folder);
+end
+name = d(1).name;

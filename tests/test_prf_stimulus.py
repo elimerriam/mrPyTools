@@ -3,6 +3,7 @@ drawn again from mglRetinotopy's masks, the flips, saveStimImage) and pRFFit's g
 checkStimForAverages -- on the 7T retinotopy session (read only: saveStimImage only on copies
 in tmp_path) and on synthetic stimfiles."""
 
+import functools
 import os
 import shutil
 import types
@@ -10,11 +11,13 @@ import types
 import numpy as np
 import pytest
 
+from _example_data import linked_stimfile
 from mrpytools.analysis.prf import stimulus as S
 from mrpytools.io.matfile import MatStruct, loadmat
 
-RAW_STIMFILES = ["240228_stim04", "240228_stim05", "240228_stim06", "240228_stim07",
-                 "240228_stim09", "240228_stim10", "240228_stim11", "240228_stim12"]
+# Raw scans 1-8's stimfiles, by the part of their names after the date (<date>_stim04.mat: stim04)
+RAW_STIMFILES = ["stim04", "stim05", "stim06", "stim07",
+                 "stim09", "stim10", "stim11", "stim12"]
 
 
 def _quiet(_msg):
@@ -104,8 +107,37 @@ def test_fill_oval_is_glu_disk():
 # ----------------------------------------------------------------------------------------------
 # the 7T session's stimfiles (read only)
 # ----------------------------------------------------------------------------------------------
+def _date_free(path):
+    """The part of a stimfile's name after its date: ``<date>_stim04.mat`` -> ``'stim04'``."""
+    return os.path.splitext(os.path.basename(path))[0].rsplit("_", 1)[-1]
+
+
+@functools.lru_cache(maxsize=None)
+def _linked_stimfiles(prf_session_dir):
+    """{'stim04': path, ...}: the stimfiles Raw's scans are linked to in the session's
+    mrSession.mat, under :func:`_date_free` of their names (the session's Etc also holds another
+    date's stimfiles with the same numbers: a glob of ``*_stim04.mat`` would not say which)."""
+    from mrpytools.io import matfile
+    from mrpytools.io.matfile import as_list
+    groups = as_list(matfile.loadmat(os.path.join(prf_session_dir, "mrSession.mat"))["groups"])
+    raw = next(g for g in groups if str(g.name) == "Raw")
+    out = {}
+    for scan in range(1, len(as_list(raw.scanParams)) + 1):
+        try:
+            path = linked_stimfile(prf_session_dir, scan, "Raw")
+        except pytest.skip.Exception:              # (a scan without a stimfile)
+            continue
+        assert _date_free(path) not in out, (path, out)
+        out[_date_free(path)] = path
+    return out
+
+
 def _stimfile(prf_session_dir, name):
-    return os.path.join(prf_session_dir, "Etc", name + ".mat")
+    """The stimfile a Raw scan is linked to whose name ends with ``_<name>.mat`` (``'stim04'``)."""
+    files = _linked_stimfiles(prf_session_dir)
+    if name not in files:
+        pytest.skip(f"no Raw scan of the 7T retinotopy session is linked to a *_{name}.mat")
+    return files[name]
 
 
 @pytest.mark.parametrize("name", RAW_STIMFILES)
@@ -153,7 +185,7 @@ def test_saved_image_path_and_default_flip(prf_session_dir, headless_ui):
     """Without recomputeStimImage the stimfile's pRFStimImage is used ('Loaded stim image from
     stimfile.'), flipped in y by default (fliplr: MATLAB's default flip), in x with xFlip, and
     shifted in time with timeShift -- on copies: the saved arrays are not changed."""
-    path = _stimfile(prf_session_dir, "240228_stim09")
+    path = _stimfile(prf_session_dir, "stim09")
     saved = loadmat(path, variable_names=["pRFStimImage"])["pRFStimImage"]
     stim = S.pRFGetStimImageFromStimfile(path)
     assert "(pRFGetStimImageFromStimfile) Loaded stim image from stimfile." in headless_ui.messages
@@ -169,7 +201,7 @@ def test_saved_image_path_and_default_flip(prf_session_dir, headless_ui):
 def test_bar_stimfile_redraw_matlab_errors(prf_session_dir):
     """The 7T bar stimfiles come from an older mglRetinotopy without stimulus.backgroundType and
     myscreen.backgroundColor: MATLAB's redraw stops there (matlab=True); the port draws."""
-    path = _stimfile(prf_session_dir, "240228_stim10")
+    path = _stimfile(prf_session_dir, "stim10")
     with pytest.raises(S.StimError, match="backgroundType"):
         S.pRFGetStimImageFromStimfile(path, recomputeStimImage=1, verbose=0, matlab=True,
                                       disp=_quiet)
@@ -179,7 +211,7 @@ def test_metal_renderer_breaks_old_wedges(prf_session_dir):
     """mgl 3's mglPolygon (a triangle strip) fills the old 270-degree wedge mask's convex hull:
     the wedges drawn so show only a cap of the disk -- what MATLAB's redraw gives with today's
     mgl (validation/prf_check.m records it); the saved images show the whole wedge."""
-    path = _stimfile(prf_session_dir, "240228_stim04")
+    path = _stimfile(prf_session_dir, "stim04")
     gl = S.pRFGetStimImageFromStimfile(path, recomputeStimImage=1, yFlip=1, verbose=0,
                                        disp=_quiet, timePoints=[10.0])
     mt = S.pRFGetStimImageFromStimfile(path, recomputeStimImage=1, yFlip=1, verbose=0,
@@ -190,7 +222,7 @@ def test_metal_renderer_breaks_old_wedges(prf_session_dir):
 def test_missing_volumes_ask_then_blank(prf_session_dir, monkeypatch):
     """Times past the stimfile's end: MATLAB asks (more than 5 % from the end) whether to go
     on, then draws them blank; No gives None."""
-    path = _stimfile(prf_session_dir, "240228_stim06")
+    path = _stimfile(prf_session_dir, "stim06")
     msgs, asked = [], []
     t = [10.0, 5000.0, 5001.0]
     stim = S.pRFGetStimImageFromStimfile(path, timePoints=t, recomputeStimImage=1, yFlip=1,
@@ -208,11 +240,11 @@ def test_check_stimfile_messages(prf_session_dir):
     """checkStimfile: an MT localizer run (not mglRetinotopy) and a stimfile without the
     maskPhase trace are refused with MATLAB's messages."""
     msgs = []
-    s = S.getStimfile(_stimfile(prf_session_dir, "240228_stim13"), disp=msgs.append)
+    s = S.getStimfile(_stimfile(prf_session_dir, "stim13"), disp=msgs.append)
     tf, _, task = S.checkStimfile(s, disp=msgs.append)
     assert not tf and task is None
     assert any("does not appear to have been created by mglRetinotopy" in m for m in msgs)
-    s = S.getStimfile(_stimfile(prf_session_dir, "240228_stim04"), disp=_quiet)
+    s = S.getStimfile(_stimfile(prf_session_dir, "stim04"), disp=_quiet)
     s.rmfield("pRFStimImage")
     ms = s.myscreen.copy(deep=False)
     names = np.array(ms.traceNames, dtype=object, copy=True)
@@ -230,8 +262,8 @@ def test_save_stim_image_on_a_copy(prf_session_dir, tmp_path):
     """saveStimImage writes the drawn image into the stimfile as pRFStimImage -- here only on a
     copy -- keeping every other variable; refused read-only; a stimfile given by name (no
     'filename' field) is not saved, as MATLAB."""
-    src = _stimfile(prf_session_dir, "240228_stim13")             # (no pRFStimImage)
-    copy = str(tmp_path / "240228_stim13.mat")
+    src = _stimfile(prf_session_dir, "stim13")             # (no pRFStimImage)
+    copy = str(tmp_path / os.path.basename(src))
     shutil.copyfile(src, copy)
     before = loadmat(copy)
     stim = MatStruct(t=np.arange(3.0).reshape(1, -1), x=np.zeros((2, 2)), y=np.ones((2, 2)),
@@ -269,8 +301,9 @@ def test_save_stim_image_through_a_symlink(prf_session_dir, tmp_path):
     the link stays a link (MATLAB's save writes through the link; an os.replace onto the link
     would have replaced it with a copy)."""
     os.makedirs(tmp_path / "real")
-    real = str(tmp_path / "real" / "240228_stim13.mat")
-    shutil.copyfile(_stimfile(prf_session_dir, "240228_stim13"), real)
+    src = _stimfile(prf_session_dir, "stim13")
+    real = str(tmp_path / "real" / os.path.basename(src))
+    shutil.copyfile(src, real)
     link = str(tmp_path / "linked.mat")
     os.symlink(real, link)
     msgs = []
@@ -279,7 +312,7 @@ def test_save_stim_image_through_a_symlink(prf_session_dir, tmp_path):
     assert os.path.islink(link) and os.path.realpath(link) == os.path.realpath(real)
     assert "pRFStimImage" in loadmat(real)
     assert np.array_equal(loadmat(link)["pRFStimImage"].im, _tiny_stim(1.0).im)
-    assert sorted(os.listdir(tmp_path / "real")) == ["240228_stim13.mat"]   # (no temp file left)
+    assert sorted(os.listdir(tmp_path / "real")) == [os.path.basename(src)]   # (no temp file)
 
 
 def test_save_stim_image_refuses_files_it_cannot_rewrite(tmp_path):
@@ -303,8 +336,9 @@ def test_read_only_refuses_the_save_before_drawing(prf_session_dir, tmp_path, he
     """saveStimImage in a read-only session: refused -- said before anything is drawn --, the
     drawing goes on (it is only looked at) and the stimfile is not touched; by default the
     asking window says whether the session is read-only."""
-    copy = str(tmp_path / "240228_stim04.mat")
-    shutil.copyfile(_stimfile(prf_session_dir, "240228_stim04"), copy)
+    src = _stimfile(prf_session_dir, "stim04")
+    copy = str(tmp_path / os.path.basename(src))
+    shutil.copyfile(src, copy)
     with open(copy, "rb") as f:
         before = f.read()
     said = []
@@ -342,7 +376,7 @@ def test_first_image_sets_the_class(prf_session_dir):
     """stim.im takes its first image's class (MATLAB's stim.im(:,:,1) = im' creates it): a first
     volume missing from the stimfile is zeros(screenWidth,screenHeight) -- double --, and the
     drawn images after it are double too; a drawn first image (mglFrameGrab's) makes it single."""
-    path = _stimfile(prf_session_dir, "240228_stim06")
+    path = _stimfile(prf_session_dir, "stim06")
     stim = S.pRFGetStimImageFromStimfile(path, timePoints=[5000.0, 10.0], recomputeStimImage=1,
                                          yFlip=1, verbose=0, disp=_quiet, ask=lambda q: True)
     assert stim.im.dtype == np.float64
@@ -357,7 +391,7 @@ def test_vol_trig_ratio_of_several_stimfiles(prf_session_dir):
     """A concatenation's stimfiles take volTrigRatio as a cell, one value per stimfile (MATLAB's
     volTrigRatio{i}): a number, or a cell with fewer values, stops MATLAB -- an error that says
     so here; a cell of empties draws as without one."""
-    paths = [_stimfile(prf_session_dir, n) for n in ("240228_stim04", "240228_stim05")]
+    paths = [_stimfile(prf_session_dir, n) for n in ("stim04", "stim05")]
     with pytest.raises(S.StimError, match="must be a cell array"):
         S.pRFGetStimImageFromStimfile(paths, volTrigRatio=2.0, disp=_quiet)
     with pytest.raises(S.StimError, match="1 values for 2 stimfiles"):
@@ -385,7 +419,7 @@ def test_stim_cache_is_a_registered_memo_cache(prf_session_dir, headless_ui):
         assert cached is stim and key[:2] == (2, 1)
         assert key[-2] == os.path.realpath(prf_session_dir)
         (path, size, mtime), = key[-1]
-        assert os.path.basename(path) == "240228_stim05.mat"
+        assert os.path.basename(path) == os.path.basename(_stimfile(prf_session_dir, "stim05"))
         assert (size, mtime) == (os.stat(path).st_size, os.stat(path).st_mtime_ns)
     finally:
         close_session()
@@ -416,7 +450,7 @@ def test_get_stim_raw_and_concatenation(prf_session_dir, headless_ui):
                        saveStimImage=0, recomputeStimImage=0, stimImageDiffTolerance=5)
         fp.concatInfo = first_fit_concat_info(v, 1, 1)
         stim = S.get_stim(v, 1, fp)
-        saved = loadmat(_stimfile(prf_session_dir, "240228_stim04"),
+        saved = loadmat(_stimfile(prf_session_dir, "stim04"),
                         variable_names=["pRFStimImage"])["pRFStimImage"]
         assert len(stim) == 1 and np.array_equal(stim[0].im, saved.im[:, ::-1, :])
         assert S.get_stim(v, 1, fp) is stim
@@ -429,7 +463,7 @@ def test_get_stim_raw_and_concatenation(prf_session_dir, headless_ui):
         assert fp.concatInfo.isConcat is True
         stims = S.get_stim(v, 1, fp)
         assert [s.im.shape[2] for s in stims] == [168] * 4 + [143] * 4
-        assert np.array_equal(stims[4].im, loadmat(_stimfile(prf_session_dir, "240228_stim09"),
+        assert np.array_equal(stims[4].im, loadmat(_stimfile(prf_session_dir, "stim09"),
                                                    variable_names=["pRFStimImage"])
                               ["pRFStimImage"].im)
         assert S.stim_image_bytes(stims) == 192 * 108 * 1244 * 4

@@ -36,17 +36,20 @@ session (loadScan / getStimvol read it; nothing is written). About 1.5 s per 500
 the three models and both modes; ~250 MB of memory.
 
 usage:
-    python tools/glmv2_null_simulation.py [--session DIR] [--voxels N] [--seed S]
-           [--models canonical,deconvolution]
+    python tools/glmv2_null_simulation.py [--session <7T event-related session>] [--voxels N]
+           [--seed S] [--models canonical,deconvolution]
 
-Defaults: --voxels 200000 --seed 20261128, the session of MRPY_TEST_ER_SESSION or
-~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3.
+Defaults: --voxels 200000 --seed 20261128, --session the folder the environment variable
+MRPY_TEST_ER_SESSION names, else tests/local_data_paths.json's entry of that name (where the tests
+find the 7T event-related session: tests/_example_data.py; without either --session must be
+given).
 tests/test_glmv2_statistics.py runs ``simulate`` with 20000 voxels (needs the session).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import sys
@@ -58,7 +61,25 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if os.path.isdir(os.path.join(_HERE, "..", "src", "mrpytools")):
     sys.path.insert(0, os.path.join(_HERE, "..", "src"))
 
-DEFAULT_SESSION = "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
+#: --session's default: where the tests find the 7T event-related session (local_data_path);
+#: without it --session must be given
+SESSION_ENV = "MRPY_TEST_ER_SESSION"
+
+
+def local_data_path(name):
+    """The folder the environment variable ``name`` names, else the entry ``name`` of
+    tests/local_data_paths.json (not in git: this computer's list of where the data sets are,
+    tests/_example_data.py) -- ``~`` expanded; None when neither gives one."""
+    p = os.environ.get(name)
+    if not p:
+        try:
+            with open(os.path.join(_HERE, "..", "tests", "local_data_paths.json"),
+                      encoding="utf-8") as f:
+                p = json.load(f).get(name)
+        except (OSError, ValueError, AttributeError):
+            p = None
+    return os.path.expanduser(str(p)) if p else None
+
 VARNAME = "location_x_orientation"
 ALPHAS = (0.05, 0.01, 0.001)
 CHUNK = 5000
@@ -235,12 +256,17 @@ def report(results, seconds=None) -> str:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--session", default=os.environ.get("MRPY_TEST_ER_SESSION")
-                    or os.path.expanduser(DEFAULT_SESSION))
+    ap.add_argument("--session", default=local_data_path(SESSION_ENV),
+                    help="the 7T event-related session's folder (read only; default: the folder "
+                         "the environment variable %s or tests/local_data_paths.json names, else "
+                         "required)" % SESSION_ENV)
     ap.add_argument("--voxels", type=int, default=200000)
     ap.add_argument("--seed", type=int, default=20261128)
     ap.add_argument("--models", default="canonical,deconvolution")
     args = ap.parse_args(argv)
+    if not args.session:
+        ap.error("--session: the session folder (or set %s, or give it in "
+                 "tests/local_data_paths.json)" % SESSION_ENV)
     t0 = time.time()
     d = load_concatenation(os.path.expanduser(args.session))
     res = simulate(d, args.voxels, args.seed, tuple(args.models.split(",")),

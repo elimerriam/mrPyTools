@@ -1,5 +1,5 @@
 {
-  "about": "The reference files the comparison tests were last proven against -- validation/reference_<name>.mat (git-ignored, made by the check scripts in MATLAB) and, for a suite made with another program, validation/reference_<name>.nii with its JSON sidecar (made by a shell script, e.g. with AFNI): per file its SHA-256, size, when and where it was written, the MATLAB version (afni_version for an AFNI suite), the mrTools commit (mrtools_modified: local changes), the mrPyTools commit of the check script, the script and its arguments (null: not known); for a sidecar suite also the sidecar's SHA-256 and the runs that failed. Made with python tools/reference_manifest.py --update [NAME ...]; the suites are in tests/_reference.py, the procedures in README.md.",
+  "about": "The reference files the comparison tests were last proven against -- validation/reference_<name>.mat (git-ignored, made by the check scripts in MATLAB) and, for a suite made with another program, validation/reference_<name>.nii with its JSON sidecar (made by a shell script, e.g. with AFNI): per file its SHA-256, size, when and where it was written, the MATLAB version (afni_version for an AFNI suite), the mrTools commit (mrtools_modified: local changes), the mrPyTools commit of the check script, the script and its arguments (a data set's folder as $MRPY_TEST_<NAME>, tests/_example_data.py; null: not known); for a sidecar suite also the sidecar's SHA-256 and the runs that failed. Made with python tools/reference_manifest.py --update [NAME ...]; the suites are in tests/_reference.py, the procedures in README.md.",
   "format": 1,
   "references": {
     "phase1": {
@@ -14,7 +14,7 @@
       "mrpytools_commit": null,
       "script": "phase1_check.m",
       "arguments": [
-        "~/dataLocal/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-25 12:02:50-05:00"
     },
@@ -30,7 +30,7 @@
       "mrpytools_commit": null,
       "script": "phase2_check.m",
       "arguments": [
-        "~/dataLocal/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-25 12:02:50-05:00"
     },
@@ -46,7 +46,7 @@
       "mrpytools_commit": null,
       "script": "glm_check.m",
       "arguments": [
-        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
+        "$MRPY_TEST_ER_SESSION"
       ],
       "recorded": "2026-11-25 12:02:50-05:00"
     },
@@ -62,9 +62,9 @@
       "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
       "script": "plots_check.m",
       "arguments": [
-        "~/data/s001720171026",
-        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3",
-        "~/dataLocal/freesurfer/s0017b/surfRelax"
+        "$MRPY_TEST_SESSION",
+        "$MRPY_TEST_ER_SESSION",
+        "$MRPY_TEST_SURFRELAX"
       ],
       "recorded": "2026-11-27 17:25:40-05:00"
     },
@@ -80,7 +80,7 @@
       "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
       "script": "combine_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-27 17:25:41-05:00"
     },
@@ -96,7 +96,7 @@
       "mrpytools_commit": "6ad0b6995db51968235018f698bb4ce6eb220b42",
       "script": "combinebase_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-12-02 01:13:10-05:00"
     },
@@ -126,7 +126,7 @@
       "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
       "script": "export_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-27 17:25:41-05:00"
     },
@@ -142,7 +142,7 @@
       "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
       "script": "render3d_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-27 17:25:41-05:00"
     },
@@ -158,8 +158,8 @@
       "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
       "script": "spikes_check.m",
       "arguments": [
-        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3",
-        "~/data/s001720171026"
+        "$MRPY_TEST_ER_SESSION",
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-27 17:25:41-05:00"
     },
@@ -175,8 +175,8 @@
       "mrpytools_commit": "95393153c36526d763b06e31a0971b750f1e8e64",
       "script": "anatomy_check.m",
       "arguments": [
-        "~/data/s001720171026",
-        "~/dataLocal/freesurfer/s0017b/surfRelax"
+        "$MRPY_TEST_SESSION",
+        "$MRPY_TEST_SURFRELAX"
       ],
       "recorded": "2026-11-28 13:56:14-05:00"
     },
@@ -192,7 +192,7 @@
       "mrpytools_commit": "3ca039d7f548d1a4e5b95ca11681ec130e8bc795",
       "script": "glmv2_check.m",
       "arguments": [
-        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
+        "$MRPY_TEST_ER_SESSION"
       ],
       "recorded": "2026-11-29 00:08:43-05:00"
     },
@@ -208,8 +208,8 @@
       "mrpytools_commit": "14f23b91c145fa5c379e3ee356afa0ad1b4afc6e",
       "script": "glmv2plots_check.m",
       "arguments": [
-        "~/data/s001720171026",
-        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
+        "$MRPY_TEST_SESSION",
+        "$MRPY_TEST_ER_SESSION"
       ],
       "recorded": "2026-11-29 09:59:59-05:00"
     },
@@ -225,7 +225,7 @@
       "mrpytools_commit": "f01d07376c5e8986a826c8761efa967815bd0eb1",
       "script": "glmv2tools_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-29 11:32:36-05:00"
     },
@@ -241,7 +241,7 @@
       "mrpytools_commit": "ed74a6b390f0ecd8beb23e15181dbf6396ffae96",
       "script": "roimenu_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-29 21:35:17-05:00"
     },
@@ -271,7 +271,7 @@
       "mrpytools_commit": "df9942a6079efdb8028a38ec2639c6e4f19aeb1d",
       "script": "mrprint_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-30 18:15:12-05:00"
     },
@@ -287,7 +287,7 @@
       "mrpytools_commit": "f6a8a53fe54a801462b5c861a51feb81e47a411d",
       "script": "editstimfile_check.m",
       "arguments": [
-        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
+        "$MRPY_TEST_ER_SESSION"
       ],
       "recorded": "2026-11-30 09:32:12-05:00"
     },
@@ -303,7 +303,7 @@
       "mrpytools_commit": "f6a8a53fe54a801462b5c861a51feb81e47a411d",
       "script": "mlrvol_check.m",
       "arguments": [
-        "~/data/s001720171026"
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-30 09:32:12-05:00"
     },
@@ -333,8 +333,8 @@
       "mrpytools_commit": "f6a8a53fe54a801462b5c861a51feb81e47a411d",
       "script": "flatviewer_check.m",
       "arguments": [
-        "~/dataLocal/freesurfer/s0017b/surfRelax",
-        "~/data/s001720171026"
+        "$MRPY_TEST_SURFRELAX",
+        "$MRPY_TEST_SESSION"
       ],
       "recorded": "2026-11-30 09:32:13-05:00"
     },
@@ -350,8 +350,8 @@
       "mrpytools_commit": "01f9d29ca196124127bacabbb4aeff02b0c28fee",
       "script": "mralign_check.m",
       "arguments": [
-        "~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img",
-        "~/data/s001720171026/Anatomy/anat01_mr_0050.nii",
+        "$MRPY_TEST_SURFRELAX/*_mprage_pp.img",
+        "$MRPY_TEST_SESSION/Anatomy/anat01_mr_0050.nii",
         "20.0"
       ],
       "recorded": "2026-12-01 14:58:38-05:00"
@@ -396,7 +396,7 @@
       "mrpytools_commit": "398fc882816b6428123521f87c30d6a0a677cc94",
       "script": "prffit_check.m",
       "arguments": [
-        "~/dataLocal/CB_data/CBPatient4_scan2_retinotopy",
+        "$MRPY_TEST_PRF_SESSION",
         "10.0",
         "3.0"
       ],
@@ -414,7 +414,7 @@
       "mrpytools_commit": "398fc882816b6428123521f87c30d6a0a677cc94",
       "script": "prf_check.m",
       "arguments": [
-        "~/dataLocal/CB_data/CBPatient4_scan2_retinotopy",
+        "$MRPY_TEST_PRF_SESSION",
         "~/proj/gru/plugins/pRFv2",
         "6.0"
       ],

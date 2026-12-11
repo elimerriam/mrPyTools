@@ -41,13 +41,45 @@ pip install -e '.[test,gui]'
 ## Run the tests
 
 ```
-pytest                                              # synthetic tests + example-session tests
-setenv MRPY_TEST_SESSION ~/data/s001720171026       # (default location; bash: export ...)
+python -m pytest -rs        # the synthetic tests, and the tests of the data sets configured (below)
 ```
 
 Tests marked `session` use the example session; tests comparing against MATLAB need the reference
 files `validation/reference_*.mat`, which the check scripts make in MATLAB (below), and skip
 while theirs is missing. The end of every run says which comparisons ran ("Validation status").
+
+## Where the tests find the data
+
+The tests that read real data (read only: a run that changes anything in them fails) get each
+data set's folder from an environment variable, or from `tests/local_data_paths.json` -- a file
+that is not in git (`.gitignore`; the repository is public, so it names no subject, scan date or
+data path), written on the computer that holds the data:
+
+```
+{"MRPY_TEST_SESSION": "~/path/to/the/example/session",
+ "MRPY_TEST_ER_SESSION": "~/path/to/the/7T/event-related/session",
+ "MRPY_TEST_PRF_SESSION": "~/path/to/the/7T/retinotopy/session",
+ "MRPY_TEST_SURFRELAX": "~/path/to/the/example/subject/surfRelax",
+ "MRPY_TEST_FREESURFER": "~/path/to/the/7T/FreeSurfer/subject"}
+```
+
+| variable | data set | placeholder below |
+|---|---|---|
+| `MRPY_TEST_SESSION` | **the example session**: a retinotopy session (groups Raw, MotionComp, Averages, Retinotopy; MATLAB's corAnal, two flat bases made by makeFlat, ROIs) | `<example session>` |
+| `MRPY_TEST_ER_SESSION` | **the 7T event-related session** (10 runs concatenated; MATLAB's eventRelated analysis in Concatenation/erAnal) | `<7T event-related session>` |
+| `MRPY_TEST_PRF_SESSION` | **the 7T retinotopy session** (Raw scans 1-8 with mglRetinotopy stimfiles, 9-10 an MT localizer; Concatenation scan 1 = Raw 1-8) | `<7T retinotopy session>` |
+| `MRPY_TEST_SURFRELAX` | **the example subject**'s surfRelax folder (SurfRelax / FreeSurfer: `*_mprage_pp.img`, the surfaces, the flat patches) | `<example subject's surfRelax>` |
+| `MRPY_TEST_FREESURFER` | **the 7T subject**'s FreeSurfer folder (surf/, mri/T1.mgz, surfRelax/) | `<7T subject's FreeSurfer folder>` |
+
+tests/conftest.py puts the file's entries into the environment when pytest starts (a variable
+that is set already wins: `setenv MRPY_TEST_SESSION <example session>` for one shell; bash:
+`export ...`); `python tools/reference_manifest.py` reads the file too. A data set that is not
+configured, or whose folder is not there, skips its tests. Files inside a data set are found by
+the part of their name that carries no subject ID or scan date (`*_left_WM_Flat_77_44_114_Rad45.hdr`,
+`*_mprage_pp.img`, `*_stim17.mat`, `tseries-<date>-<time>`): tests/_example_data.py. The commands
+in this file name the data sets by the placeholders above: put in your folders. The end of every
+pytest run and `python tools/reference_manifest.py` print them with this computer's folders
+filled in.
 
 ## Validation status: which MATLAB comparisons ran
 
@@ -59,38 +91,40 @@ afniprf6, compares with AFNI instead of MATLAB: a shell script (POSIX sh) makes 
 together with a JSON sidecar ("Elliptical pRF: the AFNI reference", below); it is handled like the
 others.
 
+The commands name the data sets by placeholder ("Where the tests find the data", above).
+
 | suite | check script | in MATLAB (after `addpath ~/proj/mrPyTools/validation`) | tests |
 |---|---|---|---|
-| phase0 | phase0_check.m | `phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')` (first `mrpytools roundtrip ...`) | test_session_reference.py |
-| phase1 | phase1_check.m | `phase1_check('~/data/s001720171026')` | test_phase1_reference.py |
-| phase2 | phase2_check.m | `phase2_check('~/data/s001720171026')` | test_phase2_reference.py |
-| phase4 | phase4_check.m | `phase4_check('~/data/s001720171026')` (twice, see below) | test_phase4_reference.py |
-| phase5 | phase5_check.m | `phase5_check('~/data/s001720171026')` | test_phase5_reference.py |
+| phase0 | phase0_check.m | `phase0_check('<example session>', '/tmp/mrpy_phase0_copy')` (first `mrpytools roundtrip ...`) | test_session_reference.py |
+| phase1 | phase1_check.m | `phase1_check('<example session>')` | test_phase1_reference.py |
+| phase2 | phase2_check.m | `phase2_check('<example session>')` | test_phase2_reference.py |
+| phase4 | phase4_check.m | `phase4_check('<example session>')` (twice, see below) | test_phase4_reference.py |
+| phase5 | phase5_check.m | `phase5_check('<example session>')` | test_phase5_reference.py |
 | motion | motion_check.m | `motion_check` | test_motion_reference.py |
-| glm | glm_check.m | `glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glm_reference.py |
-| plots | plots_check.m | `plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_plots_reference.py |
-| spikes | spikes_check.m | `spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')` | test_spikes_reference.py |
-| combine | combine_check.m | `combine_check('~/data/s001720171026')` | test_combine_reference.py |
-| combinebase | combinebase_check.m | `combinebase_check('~/data/s001720171026')` | test_combine_basespace.py |
+| glm | glm_check.m | `glm_check('<7T event-related session>')` | test_glm_reference.py |
+| plots | plots_check.m | `plots_check('<example session>', '<7T event-related session>', '<example subject's surfRelax>')` | test_plots_reference.py |
+| spikes | spikes_check.m | `spikes_check('<7T event-related session>', '<example session>')` | test_spikes_reference.py |
+| combine | combine_check.m | `combine_check('<example session>')` | test_combine_reference.py |
+| combinebase | combinebase_check.m | `combinebase_check('<example session>')` | test_combine_basespace.py |
 | interp | interp_check.m | `interp_check` | test_interp_reference.py |
-| export | export_check.m | `export_check('~/data/s001720171026')` | test_export_reference.py |
-| render3d | render3d_check.m | `render3d_check('~/data/s001720171026')` | test_render3d_reference.py |
-| anatomy | anatomy_check.m | `anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_anatomy_reference.py, test_multibase_reference.py |
-| glmv2 | glmv2_check.m | `glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2_reference.py, test_glmv2_params_reference.py, test_glmv2_analysis_reference.py, test_glmplot_reference.py |
-| glmv2plots | glmv2plots_check.m | `glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2plots_reference.py |
-| glmv2tools | glmv2tools_check.m | `glmv2tools_check('~/data/s001720171026')` | test_glmv2tools_reference.py |
-| roimenu | roimenu_check.m | `roimenu_check('~/data/s001720171026')` | test_roimenu_reference.py |
+| export | export_check.m | `export_check('<example session>')` | test_export_reference.py |
+| render3d | render3d_check.m | `render3d_check('<example session>')` | test_render3d_reference.py |
+| anatomy | anatomy_check.m | `anatomy_check('<example session>', '<example subject's surfRelax>')` | test_anatomy_reference.py, test_multibase_reference.py |
+| glmv2 | glmv2_check.m | `glmv2_check('<7T event-related session>')` | test_glmv2_reference.py, test_glmv2_params_reference.py, test_glmv2_analysis_reference.py, test_glmplot_reference.py |
+| glmv2plots | glmv2plots_check.m | `glmv2plots_check('<example session>', '<7T event-related session>')` | test_glmv2plots_reference.py |
+| glmv2tools | glmv2tools_check.m | `glmv2tools_check('<example session>')` | test_glmv2tools_reference.py |
+| roimenu | roimenu_check.m | `roimenu_check('<example session>')` | test_roimenu_reference.py |
 | filemenu | filemenu_check.m | `filemenu_check` | test_filemenu_reference.py |
-| mrprint | mrprint_check.m | `mrprint_check('~/data/s001720171026')` | test_mrprint_reference.py |
-| editstimfile | editstimfile_check.m | `editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_editstimfile_reference.py |
-| mlrvol | mlrvol_check.m | `mlrvol_check('~/data/s001720171026')` | test_mlrvol_reference.py |
+| mrprint | mrprint_check.m | `mrprint_check('<example session>')` | test_mrprint_reference.py |
+| editstimfile | editstimfile_check.m | `editstimfile_check('<7T event-related session>')` | test_editstimfile_reference.py |
+| mlrvol | mlrvol_check.m | `mlrvol_check('<example session>')` | test_mlrvol_reference.py |
 | projection | projection_check.m | `projection_check` | test_projection_reference.py |
-| flatviewer | flatviewer_check.m | `flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')` | test_flatviewer_reference.py |
-| mralign | mralign_check.m | `mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')` | test_align_reference.py |
+| flatviewer | flatviewer_check.m | `flatviewer_check('<example subject's surfRelax>', '<example session>')` | test_flatviewer_reference.py |
+| mralign | mralign_check.m | `mralign_check('<example subject's surfRelax>/<subject>_mprage_pp.img', '<example session>/Anatomy/anat01_mr_0050.nii')` | test_align_reference.py |
 | mralignfile | mralignfile_check.m | `mralignfile_check` | test_align_file_reference.py |
 | mraligndisplay | mraligndisplay_check.m | `mraligndisplay_check` | test_align_display_reference.py |
-| prffit | prffit_check.m | `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_fit_reference.py |
-| prf | prf_check.m | `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_reference.py |
+| prffit | prffit_check.m | `prffit_check('<7T retinotopy session>')` | test_prf_fit_reference.py |
+| prf | prf_check.m | `prf_check('<7T retinotopy session>')` | test_prf_reference.py |
 | afniprf6 | afni_prf6_check.sh | not MATLAB: with AFNI on the PATH, from the repository's folder (any shell), `sh validation/afni_prf6_check.sh` | test_prf_elliptical_afni.py |
 | hrflib | hrflib_check.m | `hrflib_check` (GLMsingle at ~/proj/GLMsingle; elsewhere `hrflib_check('<GLMsingle>/matlab')`) | test_prf_hrflibrary_reference.py |
 | setstimfile | setstimfile_check.m | `setstimfile_check` (the lab's gru/mrTools/setStimfile.m on the path, or ~/proj/gru) | test_setstimfile_reference.py |
@@ -106,16 +140,18 @@ that makes the file) or *not run* (none of its tests was in this run). For examp
 
 ```
 ========================= MATLAB and AFNI references ==========================
-phase0  MISSING     5 tests skipped: run phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy') in MATLAB, after mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy in the venv (...)
+phase0  MISSING     5 tests skipped: run phase0_check('~/path/to/the/example/session', '/tmp/mrpy_phase0_copy') in MATLAB, after mrpytools roundtrip ~/path/to/the/example/session /tmp/mrpy_phase0_copy in the venv (...)
 phase1  compared    2 passed: sha256 d5b077c6e9b9, 77 kB, made 2026-11-20 14:51, MATLAB R2025b Update 7, mrTools commit not recorded; = manifest
 ...
 8 of 12 MATLAB and AFNI reference suites compared, 4 missing (22 tests skipped). Status and manifest: python tools/reference_manifest.py; ...
 ```
 
 Each skipped test gives the same reason, e.g. `MATLAB reference 'phase4' missing:
-validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in MATLAB` (`AFNI
-reference 'afniprf6' missing: validation/reference_afniprf6.nii -- run sh
-validation/afni_prf6_check.sh in the repository's folder (AFNI on the PATH)`).
+validation/reference_phase4.mat -- run phase4_check('~/path/to/the/example/session') in MATLAB`
+(`AFNI reference 'afniprf6' missing: validation/reference_afniprf6.nii -- run sh
+validation/afni_prf6_check.sh in the repository's folder (AFNI on the PATH)`). The commands hold
+this computer's data folders ("Where the tests find the data"), and `<MRPY_TEST_SESSION>` and
+the like for a data set not configured here.
 
 **`python -m pytest --require-reference`** (or `setenv MRPY_REQUIRE_REFERENCE 1`) is for runs meant
 to prove the validation: a missing reference file fails its tests instead of skipping them, and
@@ -129,7 +165,10 @@ shows). Only the tests a run selects count: with `-k`, `-m` or `--deselect` the 
 **The manifest**, `validation/reference_manifest.json` (committed), records the reference files
 the validation was last proven against: per file its SHA-256, size, when and on which platform
 MATLAB wrote it, the MATLAB version, the mrTools commit (and whether that checkout had local
-changes), the mrPyTools commit, the check script and its arguments. The check scripts store these
+changes), the mrPyTools commit, the check script and its arguments -- a data folder as
+`$MRPY_TEST_SESSION` and the like, a file in it without the subject's ID
+(`$MRPY_TEST_SURFRELAX/*_mprage_pp.img`), shown with this computer's folders (`--update` warns
+about a path it cannot record so: configure its data set first). The check scripts store these
 in the file (`ref.meta`, `validation/referenceMeta.m`); for files made before that, the unknown
 fields are null. MATLAB stores the time in every file it saves, so a file made again -- even with
 the same MATLAB and mrTools -- has another hash and shows as differing from the manifest until the
@@ -166,14 +205,14 @@ After re-running a check script on the Mac (venv active):
 1. Write a Python copy of every session file:
 
    ```
-   mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy
+   mrpytools roundtrip <example session> /tmp/mrpy_phase0_copy
    ```
 
 2. In MATLAB (with mrTools on the path):
 
    ```matlab
    addpath ~/proj/mrPyTools/validation
-   phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')
+   phase0_check('<example session>', '/tmp/mrpy_phase0_copy')
    ```
 
    This writes `validation/reference_phase0.mat` (transforms etc. computed by mrTools) and checks
@@ -187,7 +226,7 @@ In MATLAB (mrTools on the path, mrLoadRet not running):
 
 ```matlab
 addpath ~/proj/mrPyTools/validation
-phase1_check('~/data/s001720171026')
+phase1_check('<example session>')
 ```
 
 It opens the session with mrOpenWindow (restoring mrLastView.mat), runs the steps in
@@ -204,7 +243,7 @@ Python and lists every difference.
 
 ```matlab
 addpath ~/proj/mrPyTools/validation
-phase2_check('~/data/s001720171026')
+phase2_check('<example session>')
 ```
 
 Renders the display states in `validation/phase2_steps.txt` with MATLAB's `refreshMLRDisplay`
@@ -221,7 +260,7 @@ from mrpytools.io import session, nifti
 from mrpytools.core import xforms
 from mrpytools.io.matfile import as_list
 
-home = os.path.expanduser("~/data/s001720171026")
+home = os.path.expanduser("~/path/to/the/example/session")
 s, groups, problems = session.load_session(home)
 grp = as_list(groups)[3]                       # 'Retinotopy'
 sp = as_list(grp.scanParams)[0]
@@ -244,7 +283,7 @@ In MATLAB (mrTools on the path, mrLoadRet not running; needs the Image Processin
 
 ```matlab
 addpath ~/proj/mrPyTools/validation
-phase4_check('~/data/s001720171026')
+phase4_check('<example session>')
 ```
 
 It selects the first volume base, replays ROI creation, rectangle/polygon/line/single-voxel/contiguous
@@ -258,7 +297,7 @@ newROI), then pytest again: `test_matlab_reads_python_rois` shows whether MATLAB
 
 ```matlab
 addpath ~/proj/mrPyTools/validation
-phase5_check('~/data/s001720171026')
+phase5_check('<example session>')
 ```
 
 records `edge()` on binary patterns and on the restored flat map's curvature image (the gyrus/sulcus
@@ -282,7 +321,7 @@ same volumes and prints each difference.
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
-glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+glm_check('<7T event-related session>')
 ```
 
 runs loadScan, getStimvol, hrfDiffGamma, makeglm, getr2 and getGlmContrast on three slices of the
@@ -295,7 +334,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')
+plots_check('<example session>', '<7T event-related session>', '<example subject's surfRelax>')
 ```
 
 calls mrTools' meanTSeries, tseriesROI, plotMeanTSeries, plotMeanFourierAmp, dispmotioncorrect
@@ -311,7 +350,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')
+spikes_check('<7T event-related session>', '<example session>')
 ```
 
 runs mrTools' calcSpikeInfo -- copied at run time out of the mlrSpikeDetector.m on the path into a
@@ -333,7 +372,7 @@ Toolbox):
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-combine_check('~/data/s001720171026')
+combine_check('<example session>')
 ```
 
 calls the 14 functions of GLM_v2's combineTransformOverlayFunctions on synthetic overlays it makes
@@ -349,7 +388,7 @@ With mrLoadRet not running (Statistics Toolbox for nanmean; Image Processing Too
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-export_check('~/data/s001720171026')
+export_check('<example session>')
 ```
 
 records what imwrite writes for an RGB image (the TIFF's bytes and tags) and, on a view of the
@@ -374,7 +413,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-render3d_check('~/data/s001720171026')
+render3d_check('<example session>')
 ```
 
 runs GLM_v2's renderIn3D itself, as its menu item does, on a view of the Averages group's scan 1
@@ -404,7 +443,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')
+anatomy_check('<example session>', '<example subject's surfRelax>')
 ```
 
 builds a view of the example session without a window (anat01_mr_0050, then the left and right
@@ -439,7 +478,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
-glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+glmv2_check('<7T event-related session>')
 ```
 
 builds the parameters of GLM_v2's Analysis > GLM analysis (v2) without its dialogs (glmAnalysisGUI
@@ -477,7 +516,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+glmv2plots_check('<example session>', '<7T event-related session>')
 ```
 
 calls GLM_v2's interrogators (Plugin/GLM_v2/interrogatorFunctions) as mrInterrogator does, on views
@@ -508,7 +547,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-glmv2tools_check('~/data/s001720171026')
+glmv2tools_check('<example session>')
 ```
 
 writes `validation/reference_glmv2tools.mat` for `pytest tests/test_glmv2tools_reference.py -s`:
@@ -527,7 +566,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-roimenu_check('~/data/s001720171026')
+roimenu_check('<example session>')
 ```
 
 writes `validation/reference_roimenu.mat` for `pytest tests/test_roimenu_reference.py -s`:
@@ -566,7 +605,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-mrprint_check('~/data/s001720171026')
+mrprint_check('<example session>')
 ```
 
 writes `validation/reference_mrprint.mat` for `pytest tests/test_mrprint_reference.py -s`:
@@ -591,11 +630,11 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
-editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+editstimfile_check('<7T event-related session>')
 ```
 
 writes `validation/reference_editstimfile.mat` for `pytest tests/test_editstimfile_reference.py -s`:
-(A) makeTraces and getedges on a copy of the 7T session's 240228_stim17.mat; (B) mgl's editStimfile
+(A) makeTraces and getedges on a copy of the 7T session's stimfile *_stim17.mat; (B) mgl's editStimfile
 on that copy (its position set to 560 x 420 and figures undocked for the run; R2025b draws the
 figure at a size of its own -- 559 x 481 on 2026-11-30 --, which the reference records; sections B
 and C must agree), its figure, dialog and global harvested by
@@ -603,7 +642,7 @@ a timer that polls until the dialog is up, then volnum 5, Delete volume, Export 
 dialog's own callbacks (askuser answered Yes by a stand-in), the saved file and its backup; (C) the
 same with a synthetic RIKEN .car file, a procpar that fits its 19 pulses (one slice, epi64alt1k)
 and peak files (needs gru/riken's readcar; it and jgMatlab are added from ~/proj when found); (D)
-getSmoothColor and datenum. Only a temporary folder is written; the session is read; a base-
+getSmoothColor and datenum (of the stimfile's end time). Only a temporary folder is written; the session is read; a base-
 workspace variable `stimfile` is put back; ~/.mrDefaults.mat (figure positions) is put back as it
 was.
 
@@ -613,7 +652,7 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-mlrvol_check('~/data/s001720171026')
+mlrvol_check('<example session>')
 ```
 
 writes `validation/reference_mlrvol.mat` for `pytest tests/test_mlrvol_reference.py -s`:
@@ -796,7 +835,7 @@ from mrpytools.core.mlr import open_session
 from mrpytools.core.view import new_view, view_get
 from mrpytools.analysis.dispoverlay import mr_disp_overlay, get_mlr_view
 
-open_session("~/data/s001720171026", read_only=True)
+open_session("<example session>", read_only=True)
 v = new_view()
 dims = [int(d) for d in np.ravel(view_get(v, "scanDims", 1, 3))]   # Averages, scan 1
 m = np.random.rand(*dims)
@@ -931,15 +970,15 @@ With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')
+flatviewer_check('<example subject's surfRelax>', '<example session>')
 ```
 
 writes `validation/reference_flatviewer.mat` for `pytest tests/test_flatviewer_reference.py -rs`:
-(A) makeFlatFromRadius, copied into a temporary function file, on s0017b's surfaces -- start
+(A) makeFlatFromRadius, copied into a temporary function file, on the example subject's surfaces -- start
 vertices, patches, triangles, distances; (B) mrFlatViewer as makeFlat calls it, on a view of the
 example session in memory (its flat and a surface base), driven through its dialog's own callbacks
 by a timer -- radius, x / y, whichSurface, patchColoring, displayROIs, the slider and its text box
---, harvested after each step; (C) mrFlatViewer of the real flat x0017b_left_WM_Flat_77_44_114_Rad45
+--, harvested after each step; (C) mrFlatViewer of the real flat *_left_WM_Flat_77_44_114_Rad45
 (the patch alone): whichSurface Patch, 3D Anatomy, Inner, Patch and a colouring, recording the
 axes' View, YDir and CameraUpVector after each (the view-state model: MATLAB's picture at every step, his run of 2026-11-30). Each dialog
 closes by itself with Cancel (a second timer cancels any dialog still open, at the latest after 10
@@ -953,7 +992,7 @@ With mrLoadRet not running:
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
 interp_check
-combinebase_check('~/data/s001720171026')
+combinebase_check('<example session>')
 ```
 
 `interp_check` writes `validation/reference_interp.mat` for `pytest tests/test_interp_reference.py
@@ -990,7 +1029,7 @@ addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
 ```
 
 **The computations**:
-`mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')`
+`mralign_check('<example subject's surfRelax>/<subject>_mprage_pp.img', '<example session>/Anatomy/anat01_mr_0050.nii')`
 writes `validation/reference_mralign.mat` for `pytest tests/test_align_reference.py -rs`:
 (A) synthetic data it makes and keeps: fminsearch cases and its iterative display, errGaussRob,
 intensityContrastCorrection with every step recomputed by a literal copy, mrReduceVolume /
@@ -1051,8 +1090,8 @@ saveAnalysis, never saveStimImage). With mrLoadRet not running:
 
 ```matlab
 addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
-prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')
-prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')
+prffit_check('<7T retinotopy session>')
+prf_check('<7T retinotopy session>')
 ```
 
 `prffit_check` writes `validation/reference_prffit.mat` for `pytest tests/test_prf_fit_reference.py
@@ -1223,7 +1262,7 @@ python tools/prf_elliptical_recovery.py --stimulus bars4 --ratios 2 --noise 0,0.
 His concatenation's stimulus (8 runs: wedges, rings, bars), read only:
 
 ```
-python tools/prf_elliptical_recovery.py --session ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy --group Concatenation --scan 1 --ratios 1,2 --noise 0,0.5,1,2 --n 20
+python tools/prf_elliptical_recovery.py --session <7T retinotopy session> --group Concatenation --scan 1 --ratios 1,2 --noise 0,0.5,1,2 --n 20
 ```
 
 A design can be run in pieces (`--start 50 --n 50` fits voxels 50-99 of the same design: with a
@@ -1316,7 +1355,7 @@ voxel, and the library's joint prefit needs ~0.8 GB of memory and as much space 
 folder:
 
 ```
-python tools/prf_hrf_recovery.py --session ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy --group Concatenation --scan 1 --sizes 1,2 --noise 0.5,1 --n 30
+python tools/prf_hrf_recovery.py --session <7T retinotopy session> --group Concatenation --scan 1 --sizes 1,2 --noise 0.5,1 --n 30
 ```
 
 A design can be run in pieces (`--start 50 --n 50` fits voxels 50-99 of the same design) and the

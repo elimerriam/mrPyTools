@@ -8,16 +8,17 @@ the view or a UI, cancel -- and the interrogator plumbing (viewGet 'mouseDownBas
 runner passed to an interrogator that acts). The tests that install the flat base need io/flat.py
 (importFlatOFF, ported separately) and skip without it.
 
-Real data (skip unless reachable; MRPY_TEST_SESSION, MRPY_TEST_SURFRELAX, MRPY_TEST_FREESURFER):
+Real data (skip unless reachable; MRPY_TEST_SESSION, MRPY_TEST_SURFRELAX, MRPY_TEST_FREESURFER:
+tests/_example_data.py):
 
-* a click on the example session's flat base x0017b_left_WM_Flat_77_44_114_Rad45, with the
-  radius and flatRes MATLAB's user typed (45, 4), writes MATLAB's patch byte for byte (but for the
-  #parent_surface line) and installs a base whose coordinates are the stored base's; the click
+* a click on the example session's left Rad45 flat base (*_left_WM_Flat_77_44_114_Rad45), with
+  the radius and flatRes MATLAB's user typed (45, 4), writes MATLAB's patch byte for byte (but for
+  the #parent_surface line) and installs a base whose coordinates are the stored base's; the click
   is one voxel up on each axis from the patch's name (the corrected conversion), or at the name
   with MATLAB's (``fix_start_point=False``);
-* on an offset-corrected CBPatient4_7T surface base (0.7 mm), a click at the name's coordinates
-  minus the FreeSurfer offset (0.4286 voxel) gives MATLAB's patch CBPatient4_7T_left_WM_Flat_
-  106_27_84_Rad75 -- the name keeps MATLAB's array coordinates.
+* on an offset-corrected surface base of the 7T subject (0.7 mm), a click at the name's
+  coordinates minus the FreeSurfer offset (0.4286 voxel) gives MATLAB's patch
+  *_left_WM_Flat_106_27_84_Rad75 -- the name keeps MATLAB's array coordinates.
 """
 
 import os
@@ -26,6 +27,7 @@ import threading
 import numpy as np
 import pytest
 
+import _example_data
 from _session_factory import make_session
 from mrpytools.analysis import makeflat as MF
 from mrpytools.core.jobs import Cancelled, never_cancelled
@@ -41,8 +43,7 @@ from mrpytools.plot import interrogators as I
 from mrpytools.plugins import registry as R
 
 from test_flatmesh import icosphere
-from test_freesurfer_import import _fs_subject
-from test_surface_import import _surfrelax, _write_off
+from test_surface_import import _write_off
 
 CENTER = np.array([34.0, 30.0, 28.0])                     # world (SurfRelax) mm
 
@@ -626,20 +627,36 @@ def _link_surfrelax(src, dst, names):
     return dst
 
 
+def _subject_prefix(surfrelax):
+    """The subject's prefix in a surfRelax folder's file names: the name of its left white-matter
+    surface (*_left_WM.off) without '_left_WM.off' (no subject ID in the repository)."""
+    return _example_data.find_name(surfrelax, "*_left_WM.off")[:-len("_left_WM.off")]
+
+
+def _freesurfer_subject():
+    """The 7T subject's FreeSurfer folder (MRPY_TEST_FREESURFER: tests/_example_data.py) if it
+    holds surf/ and surfRelax/, else None."""
+    p = _example_data.data_path("MRPY_TEST_FREESURFER")
+    ok = p is not None and all(os.path.isdir(os.path.join(p, d)) for d in ("surf", "surfRelax"))
+    return p if ok else None
+
+
 @pytest.mark.session
 def test_a_click_on_the_example_flat_base_makes_matlabs_patch(session_dir, tmp_path):
     flat_io = _need_import()
     del flat_io
-    surfrelax = _surfrelax()
+    surfrelax = _example_data.data_path("MRPY_TEST_SURFRELAX")
     if surfrelax is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     from mrpytools.core.mlr import open_session
     from mrpytools.core.view import new_view
     from mrpytools.io.anat import load_anat
-    name = "x0017b_left_WM_Flat_77_44_114_Rad45"
-    work = _link_surfrelax(surfrelax, str(tmp_path / "surfRelax"), [
-        "0017b_left_WM.off", "0017b_left_GM.off", "0017b_left_Inf.off", "0017b_left_Curv.vff",
-        "0017b_mprage_pp.hdr", "0017b_mprage_pp.img", "0017b_mprage_pp.mat"])
+    prefix = _subject_prefix(surfrelax)
+    name = "x" + prefix + "_left_WM_Flat_77_44_114_Rad45"     # (MATLAB's fixBadChars: the x)
+    work = _link_surfrelax(surfrelax, str(tmp_path / "surfRelax"), [prefix + s for s in (
+        "_left_WM.off", "_left_GM.off", "_left_Inf.off", "_left_Curv.vff", "_mprage_pp.hdr",
+        "_mprage_pp.img", "_mprage_pp.mat")])
     open_session(session_dir)
     try:
         v = new_view()
@@ -674,20 +691,21 @@ def test_a_click_on_the_example_flat_base_makes_matlabs_patch(session_dir, tmp_p
 
 
 def test_a_click_on_a_corrected_freesurfer_base_makes_matlabs_patch(view, tmp_path):
-    subject = _fs_subject()
+    subject = _freesurfer_subject()
     if subject is None:
-        pytest.skip("CBPatient4_7T not available (set MRPY_TEST_FREESURFER)")
+        pytest.skip("the 7T subject's FreeSurfer folder not available (MRPY_TEST_FREESURFER: "
+                    "tests/_example_data.py)")
     sr = os.path.join(subject, "surfRelax")
-    name = "CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off"
+    prefix = _subject_prefix(sr)
+    name = prefix + "_left_WM_Flat_106_27_84_Rad75.off"
     if not os.path.isfile(os.path.join(sr, name)):
-        pytest.skip(f"{name} not in {sr}")
-    work = _link_surfrelax(sr, str(tmp_path / "subj" / "surfRelax"), [
-        "CBPatient4_7T_left_WM.off", "CBPatient4_7T_left_GM.off", "CBPatient4_7T_left_Curv.vff",
-        "CBPatient4_7T_mprage_pp.nii", "CBPatient4_7T_mprage_pp.mat"])
+        pytest.skip("no *_left_WM_Flat_106_27_84_Rad75.off in the 7T subject's surfRelax")
+    work = _link_surfrelax(sr, str(tmp_path / "subj" / "surfRelax"), [prefix + s for s in (
+        "_left_WM.off", "_left_GM.off", "_left_Curv.vff", "_mprage_pp.nii", "_mprage_pp.mat")])
     os.makedirs(str(tmp_path / "subj" / "surf"))          # a FreeSurfer subject: corrected
-    p = surf_viewer_params(os.path.join(work, "CBPatient4_7T_left_WM.off"))
-    p.outerSurface, p.outerCoords = "CBPatient4_7T_left_GM.off", "Same as surface"
-    base = import_surface_off(os.path.join(work, "CBPatient4_7T_left_WM.off"), params=p)
+    p = surf_viewer_params(os.path.join(work, prefix + "_left_WM.off"))
+    p.outerSurface, p.outerCoords = prefix + "_left_GM.off", "Same as surface"
+    base = import_surface_off(os.path.join(work, prefix + "_left_WM.off"), params=p)
     offset = np.ravel(base.coordMap.offsetCorrection)
     assert np.allclose(offset, 1 / 0.7 - 1, atol=1e-6)
     view_set(view, "newBase", base)

@@ -7,18 +7,19 @@ function flatviewer_check(surfRelaxDir, sessionDir)
 %           radius branch, make_flat_from_radius; analysis/makeflat.py flat_viewer_radius_params).
 %           Writes <this folder>/reference_flatviewer.mat for tests/test_flatviewer_reference.py:
 %           A. makeFlatFromRadius -- mrFlatViewer.m's subfunction, copied verbatim for the calls into
-%              a temporary function file -- on s0017b's left white matter surface: a start point
-%              near vertex 5000 with radius 75 (and the distance of every vertex from the start
-%              vertex), the radius 45 without a new start point (makeFlatFromRadius(flat,45): the
-%              distances kept), a start point near vertex 100000 with 45, a given world point with
-%              30.5, the radius 1; a start point on the right hemisphere with 60. For each: the
-%              start vertex, the start point, patch2parent, tris and the counts.
+%              a temporary function file -- on the example subject's left white matter surface: a
+%              start point near vertex 5000 with radius 75 (and the distance of every vertex from
+%              the start vertex), the radius 45 without a new start point
+%              (makeFlatFromRadius(flat,45): the distances kept), a start point near vertex 100000
+%              with 45, a given world point with 30.5, the radius 1; a start point on the right
+%              hemisphere with 60. For each: the start vertex, the start point, patch2parent, tris
+%              and the counts.
 %           B. (with the example session) mrFlatViewer itself, called as makeFlat calls it --
 %              mrFlatViewer(flat, outer, inner, curv, anat, viewNum) with flat.path,
 %              flat.parentSurfaceName, flat.startPoint and flat.radius -- on a view of the session
 %              without a window: Averages scan 1 with its corAnal installed in memory (overlay co),
 %              ROI lV1 of mrLastView.mat, and as the current base the left flat base
-%              x0017b_left_WM_Flat_77_44_114_Rad45 (start point [78 45 115], the click of
+%              *_left_WM_Flat_77_44_114_Rad45 (start point [78 45 115], the click of
 %              tests/test_makeflat.py) or mrLastView.mat's left surface base (the base coordinates
 %              of vertex 5000). A timer polls until the dialog 'Set parameters for flat patch'
 %              waits in uiwait, harvests the figure (the patches' Vertices / Faces /
@@ -37,8 +38,9 @@ function flatviewer_check(surfRelaxDir, sessionDir)
 %              cancels a dialog that is still open once the steps are done or the first timer
 %              has given up, and any dialog after 10 minutes: no path leaves MATLAB waiting. Never
 %              OK: makeFlat's flattening is never reached and no patch file is written.
-%           C. mrFlatViewer of a real flat -- s0017b's x0017b_left_WM_Flat_77_44_114_Rad45.off,
-%              called with the patch alone, as importFlatOFF calls it -- driven the same way
+%           C. mrFlatViewer of a real flat -- the example subject's
+%              *_left_WM_Flat_77_44_114_Rad45.off, called with the patch alone, as importFlatOFF
+%              calls it -- driven the same way
 %              through whichSurface Patch, 3D Anatomy, Inner (White matter) surface, Patch and
 %              the colouring Rostral in red, recording after each the axes' View, YDir, XDir,
 %              CameraUpVector (and its mode, CameraPosition / Target), NextPlot and the state:
@@ -57,9 +59,15 @@ function flatviewer_check(surfRelaxDir, sessionDir)
 %           ref.meta (referenceMeta.m) records the MATLAB version and the mrTools commit for
 %           validation/reference_manifest.json.
 %
-%   example:
+%           The files and bases named by the subject's ID are found by the rest of their names
+%           (*_left_WM.off, *_right_WM.off, *_left_GM.off, *_left_Curv.vff, *_mprage_pp.hdr and
+%           *_left_WM_Flat_77_44_114_Rad45.off in surfRelaxDir, *_left_WM_Flat_77_44_114_Rad45.hdr
+%           in the session's Anatomy, *_left_WM among the bases of mrLastView.mat): exactly one
+%           must match each.
+%
+%   example (the example subject's surfRelax folder, and the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')
+%     flatviewer_check('<example subject's surfRelax>', '<example session>')
 
 if nargin < 1, help flatviewer_check; return; end
 if nargin < 2, sessionDir = ''; end
@@ -90,8 +98,8 @@ for i = 1:length(needed)
            'first.'], needed{i});
   end
 end
-if ~isfile(fullfile(surfRelaxDir, '0017b_left_WM.off'))
-  error('(flatviewer_check) %s has no 0017b_left_WM.off: give the s0017b surfRelax folder.', ...
+if isempty(dir(fullfile(surfRelaxDir, '*_left_WM.off')))
+  error('(flatviewer_check) %s has no *_left_WM.off: give the example subject''s surfRelax folder.', ...
         surfRelaxDir);
 end
 
@@ -128,8 +136,13 @@ try
   writeRadiusFunction(radiusDir);
   addpath(radiusDir);
   clear flatviewerCheckFromRadius
-  wm = loadSurfOFF(fullfile(surfRelaxDir, '0017b_left_WM.off'));
-  rh = loadSurfOFF(fullfile(surfRelaxDir, '0017b_right_WM.off'));
+  % the white matter surfaces (<subject>_left_WM.off, <subject>_right_WM.off) and their names
+  leftWM = findOne(surfRelaxDir, '*_left_WM.off');
+  rightWM = findOne(surfRelaxDir, '*_right_WM.off');
+  [~, leftWMName] = fileparts(leftWM);
+  [~, rightWMName] = fileparts(rightWM);
+  wm = loadSurfOFF(fullfile(surfRelaxDir, leftWM));
+  rh = loadSurfOFF(fullfile(surfRelaxDir, rightWM));
   a.nLeft = wm.Nvtcs;
   a.nRight = rh.Nvtcs;
   points = {wm.vtcs(5000,:) + [0.3 -0.2 0.4], [], wm.vtcs(100000,:) + [-0.6 0.1 0.2], ...
@@ -144,10 +157,10 @@ try
     try
       if k == 1
         flat = flatviewerCheckFromRadius(struct('path', surfRelaxDir), radii(k), points{k}, ...
-                                         '0017b_left_WM');
+                                         leftWMName);
       elseif k == 6
         flat = flatviewerCheckFromRadius(struct('path', surfRelaxDir), radii(k), points{k}, ...
-                                         '0017b_right_WM');
+                                         rightWMName);
       elseif isempty(points{k})
         flat = flatviewerCheckFromRadius(flat, radii(k));              % setFlatRadius' call
       else
@@ -191,17 +204,19 @@ else
     v = viewSet(v, 'showROIs', 'all');
     b.alpha = viewGet(v, 'alpha');
     b.roiName = viewGet(v, 'roiName', 1);
-    v = loadAnat(v, 'x0017b_left_WM_Flat_77_44_114_Rad45.hdr', fullfile(sessionDir, 'Anatomy'));
+    v = loadAnat(v, findOne(fullfile(sessionDir, 'Anatomy'), '*_left_WM_Flat_77_44_114_Rad45.hdr'), ...
+                 fullfile(sessionDir, 'Anatomy'));
     flatBase = viewGet(v, 'currentBase');
     lastNames = {l.view.baseVolumes.name};
-    v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, '0017b_left_WM')));
+    v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, oneName(lastNames, '*_left_WM'))));
     surfBase = viewGet(v, 'currentBase');
     clear l
     b.baseNames = {viewGet(v, 'baseName', flatBase), viewGet(v, 'baseName', surfBase)};
-    flat = struct('path', surfRelaxDir, 'parentSurfaceName', '0017b_left_WM.off', ...
+    leftWM = findOne(surfRelaxDir, '*_left_WM.off');
+    flat = struct('path', surfRelaxDir, 'parentSurfaceName', leftWM, ...
                   'startPoint', [], 'radius', 75);
-    files = {'0017b_left_GM.off', '0017b_left_WM.off', '0017b_left_Curv.vff', ...
-             '0017b_mprage_pp.hdr'};
+    files = {findOne(surfRelaxDir, '*_left_GM.off'), leftWM, ...
+             findOne(surfRelaxDir, '*_left_Curv.vff'), findOne(surfRelaxDir, '*_mprage_pp.hdr')};
     % B1. the flat base, clicked at [78 45 115]
     v = viewSet(viewGet(viewNum, 'view'), 'curBase', flatBase);
     flat.startPoint = [78 45 115];
@@ -245,7 +260,7 @@ try
   % (out of any session folder: with mrLoadRet not running, selectGraphWin's mrGlobals starts an
   % MLR of the current directory, reading an mrSession.mat it finds there)
   cd(tmpDir);
-  realFlat = fullfile(surfRelaxDir, 'x0017b_left_WM_Flat_77_44_114_Rad45.off');
+  realFlat = fullfile(surfRelaxDir, findOne(surfRelaxDir, '*_left_WM_Flat_77_44_114_Rad45.off'));
   if ~isfile(realFlat)
     error('(flatviewer_check) %s is missing', realFlat);
   end
@@ -691,3 +706,25 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard: '*_left_WM.off'); an error
+% unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(flatviewer_check) %d files match %s in %s: exactly one expected', numel(d), pattern, ...
+        folder);
+end
+name = d(1).name;
+
+function name = oneName(names, pattern)
+% the one entry of the cell array names that matches pattern (a wildcard: '*_left_WM' -- the whole
+% name); an error unless exactly one does
+expr = ['^' regexptranslate('wildcard', pattern) '$'];
+hits = names(~cellfun(@isempty, regexp(names, expr, 'once')));
+if numel(hits) ~= 1
+  error('(flatviewer_check) %d of the names %s match %s: exactly one expected', numel(hits), ...
+        strjoin(names, ', '), pattern);
+end
+name = hits{1};

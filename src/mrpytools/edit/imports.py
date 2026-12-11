@@ -552,7 +552,7 @@ def import_group_scans(v=None, *, path=None, params=None, scan_list=None,
       every scan imported (so a spike detection, say, ends up on scans it was not computed for).
     * ``rename_different_stimfiles=False``: MATLAB keeps a stimfile of the same name already in
       this session's Etc directory and links the scan to it, whatever it holds -- mgl names
-      stimfiles by date ('171026_stim01.mat'), so two sessions recorded the same day collide
+      stimfiles by date ('261204_stim01.mat'), so two sessions recorded the same day collide
       and the imported scan gets another run's timing (event-related and GLM designs built from
       it, silently). Here the two files are compared byte for byte: the same file is reused, a
       different one is copied as '<name>_<session>.mat' ('_2', '_3', ... if that is taken by

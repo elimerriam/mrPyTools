@@ -7,23 +7,23 @@ icosphere), where Tutte's theorem guarantees an embedding with no flipped triang
 perimeter lies on the circle.
 
 The real-data tests rerun the flattening behind MATLAB-made flat patches and compare with the
-files MATLAB wrote (skip unless local copies are reachable: MRPY_TEST_SURFRELAX for
-s0017b/surfRelax, MRPY_TEST_FREESURFER for CBPatient4_7T). Measured on 2026-11-24 with every one
-of the 20 patches there (all made by makeFlat/mrFlatMesh: z = 0, the perimeter exactly on the
-circle of the radius, the patch's perimeter vertices last):
+files MATLAB wrote (skip unless local copies are reachable: MRPY_TEST_SURFRELAX for the example
+subject's surfRelax folder, MRPY_TEST_FREESURFER for the 7T subject; tests/_example_data.py).
+Measured on 2026-11-24 with every one of the 20 patches there (all made by makeFlat/mrFlatMesh:
+z = 0, the perimeter exactly on the circle of the radius, the patch's perimeter vertices last):
 
 * the patch's vertex set and order (patch2parent) and the triangles: identical for all 20;
 * the float32 flat coordinates: identical (the file byte for byte, but for the
-  #parent_surface line, which holds the path on the machine that made it) for all 12 s0017b
-  patches and 7 of the 8 CBPatient4_7T ones; one value of the 8th (203_73_111) is one float32 ulp
-  (2.3e-10) away;
-* the four s0017b patches from September 2017 need the centre one voxel lower on each axis:
-  0017b_mprage_pp.hdr was rewritten on 2 Oct 2017 with pixdim(6:8) = 0 where it had 1, and
-  makeFlat's centre (the x/y/z in the name) is in the array coordinates of the header's
-  pixdim(6:8) (analysis/makeflat.py);
+  #parent_surface line, which holds the path on the machine that made it) for all 12 of the
+  example subject's patches and 7 of the 7T subject's 8; one value of the 8th (203_73_111) is one
+  float32 ulp (2.3e-10) away;
+* four of the example subject's patches, made before its canonical volume's header
+  (*_mprage_pp.hdr) was rewritten with pixdim(6:8) = 0 where it had 1, need the centre one voxel
+  lower on each axis: makeFlat's centre (the x/y/z in the name) is in the array coordinates of
+  the header's pixdim(6:8) (analysis/makeflat.py);
 * BiCGSTAB (relative residual 1e-14, then iterative refinement to ~1e-15) agrees with a dense
-  direct solve to 1.9e-13 mm on a 7828-unknown patch (x0017b_left_WM_Flat_77_44_114_Rad45; 6.8e-9
-  mm stopped at 1e-12).
+  direct solve to 1.9e-13 mm on a 7828-unknown patch (the example subject's
+  *_left_WM_Flat_77_44_114_Rad45; 6.8e-9 mm stopped at 1e-12).
 """
 
 import os
@@ -31,6 +31,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools.flatmesh import flatten as FL
 from mrpytools.flatmesh import mesh as M
 from mrpytools.flatmesh.sparse import CSRMatrix, bicgstab
@@ -401,7 +402,8 @@ def test_open_mesh_is_reported_but_flattened():
 def _surfrelax_or_skip():
     p = _surfrelax()
     if p is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     return p
 
 
@@ -442,20 +444,22 @@ def _assert_same_patch(ours, ref, path, out_dir, name, max_ulps_differing=0):
         assert mine[1].startswith(b"#parent_surface=") and mine[1].endswith(b".off")
 
 
-@pytest.mark.parametrize("name", ["x0017b_left_WM_Flat_77_44_114_Rad45.off",
-                                  "x0017b_right_WM_Flat_114_53_118_Rad45.off"])
-def test_reproduces_matlabs_patches(name, tmp_path):
+@pytest.mark.parametrize("flat", ["left_WM_Flat_77_44_114_Rad45",
+                                  "right_WM_Flat_114_53_118_Rad45"])
+def test_reproduces_matlabs_patches(flat, tmp_path):
     path = _surfrelax_or_skip()
+    name = _example_data.find_name(path, f"*_{flat}.off")     # the example subject's patch
     ours, ref, _ = _rerun(path, name, tmp_path)
     # measured: byte-identical; allow a few last-bit flips from another BLAS
     _assert_same_patch(ours, ref, path, tmp_path, name, max_ulps_differing=3)
 
 
-def test_september_2017_patch_used_the_old_header(tmp_path):
-    """0017b_mprage_pp.hdr was rewritten on 2 Oct 2017 (pixdim(6:8) 1 -> 0); patches made before
-    have their centre one voxel up in today's coordinates."""
+def test_older_patch_used_the_old_header(tmp_path):
+    """The example subject's canonical volume header (*_mprage_pp.hdr) was rewritten after some
+    of its patches were made (pixdim(6:8) 1 -> 0); patches made before have their centre one
+    voxel up in today's coordinates."""
     path = _surfrelax_or_skip()
-    name = "x0017b_left_WM_Flat_83_49_122_Rad45.off"
+    name = _example_data.find_name(path, "*_left_WM_Flat_83_49_122_Rad45.off")
     ours, ref, _ = _rerun(path, name, tmp_path)
     assert not np.array_equal(ours.patch2parent, ref.patch2parent)
     ours, ref, _ = _rerun(path, name, tmp_path, shift=-1.0)
@@ -463,9 +467,11 @@ def test_september_2017_patch_used_the_old_header(tmp_path):
 
 
 def test_solver_matches_a_dense_solve_on_real_data(tmp_path, monkeypatch):
-    """A 25 mm patch of s0017b (about 2700 unknowns): BiCGSTAB against numpy.linalg.solve."""
+    """A 25 mm patch of the example subject (about 2700 unknowns): BiCGSTAB against
+    numpy.linalg.solve."""
     from mrpytools.analysis import makeflat as MF
     path = _surfrelax_or_skip()
+    find = lambda pattern: _example_data.find_name(path, pattern)    # noqa: E731
     captured = {}
     real = FL.solve_flat_positions
 
@@ -473,9 +479,12 @@ def test_solver_matches_a_dense_solve_on_real_data(tmp_path, monkeypatch):
         captured.update(n=n_mat, p=p_mat, x0=x_zero)
         return real(n_mat, p_mat, x_zero, **kw)
     monkeypatch.setattr(FL, "solve_flat_positions", capture)
-    p = MatStruct(path=path, flatFileName="x0017b_left_WM_Flat_77_44_114_Rad25.off",
-                  innerCoordsFileName="0017b_left_WM.off",
-                  outerCoordsFileName="0017b_left_GM.off", anatFileName="0017b_mprage_pp.hdr",
+    # (the new patch, written to tmp_path, is named as the left Rad45 one with radius 25)
+    p = MatStruct(path=path,
+                  flatFileName=find("*_left_WM_Flat_77_44_114_Rad45.off").replace("_Rad45.",
+                                                                                 "_Rad25."),
+                  innerCoordsFileName=find("*_left_WM.off"),
+                  outerCoordsFileName=find("*_left_GM.off"), anatFileName=find("*_mprage_pp.hdr"),
                   radius=25.0, x=77.0, y=44.0, z=114.0)
     surf = MF.load_surf_handler(p)
     q = p.copy(deep=False)
@@ -489,16 +498,14 @@ def test_solver_matches_a_dense_solve_on_real_data(tmp_path, monkeypatch):
 
 
 def test_reproduces_a_sub_millimetre_freesurfer_patch(tmp_path):
-    """CBPatient4_7T (0.7 mm): MATLAB's centre and vertices are in MATLAB's array coordinates,
+    """The 7T subject (0.7 mm): MATLAB's centre and vertices are in MATLAB's array coordinates,
     i.e. with its FreeSurfer offset (io.surface.freesurfer_offset): load_surf_handler uses the
     header as MATLAB does, so the patch is MATLAB's."""
     subject = _fs_subject()
     if subject is None:
-        pytest.skip("CBPatient4_7T not available (set MRPY_TEST_FREESURFER)")
+        pytest.skip("the 7T subject not available (MRPY_TEST_FREESURFER: tests/_example_data.py)")
     path = os.path.join(subject, "surfRelax")
-    name = "CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off"
-    if not os.path.isfile(os.path.join(path, name)):
-        pytest.skip(f"{name} not in {path}")
+    name = _example_data.find_name(path, "*_left_WM_Flat_106_27_84_Rad75.off")
     ours, ref, flat = _rerun(path, name, tmp_path)
     assert ours.patch2parent.shape[0] == 41064
     # measured: byte-identical (and 1 value off by one ulp for 203_73_111)

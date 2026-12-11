@@ -90,7 +90,7 @@ def test_color2rgb():
 
 def test_datestr_format():
     import datetime
-    assert mlrutil.datestr_now(datetime.datetime(2023, 5, 18, 16, 12, 57)) == "18-May-2023 16:12:57"
+    assert mlrutil.datestr_now(datetime.datetime(2026, 1, 2, 14, 5, 9)) == "02-Jan-2026 14:05:09"
 
 
 # ---------------------------------------------------------------------------- prefs

@@ -39,9 +39,9 @@ function mlrvol_check(sessionDir)
 %           (referenceMeta.m) records the MATLAB version, the mrTools commit and the date for
 %           validation/reference_manifest.json. Run it with mrLoadRet not running.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     mlrvol_check('~/data/s001720171026')
+%     mlrvol_check('<example session>')
 
 if nargin < 1
   help mlrvol_check

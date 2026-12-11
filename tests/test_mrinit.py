@@ -218,18 +218,18 @@ def test_weird_frame_period(tmp_path, hooks, monkeypatch):
 def test_stimfiles(tmp_path, hooks):
     root = _raw_session(str(tmp_path / "s"), extra=False)
     os.makedirs(os.path.join(root, "Etc"))
-    savemat(os.path.join(root, "Etc", "171026_stim01.mat"),
-            {"myscreen": MatStruct(volnum=6.0, starttime="26-Oct-2017 20:08:21")})
+    savemat(os.path.join(root, "Etc", "260102_stim01.mat"),
+            {"myscreen": MatStruct(volnum=6.0, starttime="02-Jan-2026 10:00:00")})
     savemat(os.path.join(root, "Etc", "other.mat"), {"x": 1.0})
     sp, gp = mr_init(home_dir=root, just_get_params=True, default_params=True)
-    assert gp["stimFile"] == ["171026_stim01.mat: [6 vols] 26-Oct-2017 20:08:21 ", "None"]
+    assert gp["stimFile"] == ["260102_stim01.mat: [6 vols] 02-Jan-2026 10:00:00 ", "None"]
     mr_init(sp, gp, home_dir=root, make_readme=False)
     aux = as_list(matfile.loadmat(os.path.join(root, "mrSession.mat"))["groups"].auxParams)
-    assert [a.stimFileName for a in aux] == ["171026_stim01.mat", ""]
+    assert [a.stimFileName for a in aux] == ["260102_stim01.mat", ""]
     # stimfileMatchList puts a chosen file first
     _, gp = mr_init(home_dir=root, just_get_params=True, default_params=True,
-                    stimfile_match_list=["", "171026_stim01"])
-    assert gp["stimFile"][1].startswith("171026_stim01.mat")
+                    stimfile_match_list=["", "260102_stim01"])
+    assert gp["stimFile"][1].startswith("260102_stim01.mat")
 
 
 def test_no_scans(tmp_path, hooks):
@@ -319,12 +319,12 @@ def test_rerun_keeps_other_groups_and_relative_names(tmp_path, hooks, monkeypatc
 def test_stimfile_match_list_as_cell(tmp_path, hooks):
     root = _raw_session(str(tmp_path / "s"), extra=False)
     os.makedirs(os.path.join(root, "Etc"))
-    savemat(os.path.join(root, "Etc", "171026_stim01.mat"), {"myscreen": MatStruct(volnum=6.0)})
+    savemat(os.path.join(root, "Etc", "260102_stim01.mat"), {"myscreen": MatStruct(volnum=6.0)})
     cell = np.empty((1, 2), dtype=object)
-    cell[0, 0], cell[0, 1] = "", "171026_stim01"
+    cell[0, 0], cell[0, 1] = "", "260102_stim01"
     _, gp = mr_init(home_dir=root, just_get_params=True, default_params=True,
                     stimfile_match_list=cell)
-    assert gp["stimFile"][1].startswith("171026_stim01.mat")
+    assert gp["stimFile"][1].startswith("260102_stim01.mat")
 
 
 def test_zero_scans_in_group_params(tmp_path, hooks):
@@ -347,15 +347,15 @@ from mrpytools.core.mrinit import MrInitGroupDialog, SESSION_DIALOG_TITLE     # 
 from mrpytools.core.ui import FieldCallbacks                                   # noqa: E402
 from mrpytools.io.matfile import MatStructArray                               # noqa: E402
 
-S1 = "171026_stim01.mat: [6 vols] 26-Oct-2017 20:08:21 (End: 26-Oct-2017 20:10:00) "
-S2 = "171026_stim02.mat: [8 vols] 26-Oct-2017 20:15:02 (End: 26-Oct-2017 20:17:30) "
+S1 = "260102_stim01.mat: [6 vols] 02-Jan-2026 10:00:00 (End: 02-Jan-2026 10:01:39) "
+S2 = "260102_stim02.mat: [8 vols] 02-Jan-2026 10:06:41 (End: 02-Jan-2026 10:09:09) "
 STIM_MATCH = [[S1, S2, "None"], [S2, S1, "None"], ["None", S1, S2]]     # matchStimFiles' lists
 ROWS = ("name", "totalFrames", "description", "nFrames", "junkFrames")
 
 
 def _init_session(root, stimfiles=True):
     """A new session folder: run01.nii, run02.nii, run03.nii (6, 8 and 10 frames) in Raw/TSeries
-    and, with ``stimfiles``, two mgl stimfiles in Etc (171026_stim01.mat, 171026_stim02.mat, each a
+    and, with ``stimfiles``, two mgl stimfiles in Etc (260102_stim01.mat, 260102_stim02.mat, each a
     ``myscreen`` with volnum, starttime and endtime), which mrInit matches to scans 1 and 2 -- scan
     3 'None' (STIM_MATCH). Returns the folder (str). tests/test_gui.py uses it too."""
     root = str(root)
@@ -367,9 +367,9 @@ def _init_session(root, stimfiles=True):
         etc = os.path.join(root, "Etc")
         os.makedirs(etc)
         for k, (vols, start, end) in enumerate(
-                ((6.0, "26-Oct-2017 20:08:21", "26-Oct-2017 20:10:00"),
-                 (8.0, "26-Oct-2017 20:15:02", "26-Oct-2017 20:17:30")), start=1):
-            savemat(os.path.join(etc, f"171026_stim0{k}.mat"),
+                ((6.0, "02-Jan-2026 10:00:00", "02-Jan-2026 10:01:39"),
+                 (8.0, "02-Jan-2026 10:06:41", "02-Jan-2026 10:09:09")), start=1):
+            savemat(os.path.join(etc, f"260102_stim0{k}.mat"),
                     {"myscreen": MatStruct(volnum=vols, starttime=start, endtime=end)})
     return root
 
@@ -762,8 +762,8 @@ def test_mr_init_through_a_dialog_that_runs_the_callbacks(tmp_path, hooks, headl
     assert [s.description for s in sps] == ["rings", "wedges", ""]
     assert [s.junkFrames for s in sps] == [2, 2, 4] and [s.nFrames for s in sps] == [4, 6, 6]
     assert [s.totalFrames for s in sps] == [6, 8, 10]
-    assert [a.stimFileName for a in as_list(g.auxParams)] == ["171026_stim01.mat", "",
-                                                             "171026_stim02.mat"]
+    assert [a.stimFileName for a in as_list(g.auxParams)] == ["260102_stim01.mat", "",
+                                                             "260102_stim02.mat"]
     # the scripted route, the same answers: the same files
     other = _init_session(tmp_path / "script")
     sp2, gp2 = mr_init(home_dir=other, just_get_params=True, default_params=True)
@@ -1012,7 +1012,7 @@ def test_without_a_gui_stimfile_match_list_gives_what_default_params_gives(tmp_p
     without 'None', as MATLAB's): the dialog's answer gives exactly mrParamsDefault's params."""
     root = _init_session(tmp_path / "s")
     kw = dict(home_dir=root, just_get_params=True,
-              stimfile_match_list=["171026_stim02", "", "171026_stim01"])
+              stimfile_match_list=["260102_stim02", "", "260102_stim01"])
     _, want = mr_init(default_params=True, **kw)
     _, got = mr_init(**kw)
     assert want["stimFile"] == [S2, S1, S1]

@@ -1,7 +1,10 @@
 """Time the display pipeline on a real session, so the performance work is driven by numbers.
 
-    python validation/perf_check.py ~/data/s001720171026           # render pipeline only (no Qt)
-    python validation/perf_check.py ~/data/s001720171026 --gui     # also time the window's refresh()
+    python validation/perf_check.py <session>           # render pipeline only (no Qt)
+    python validation/perf_check.py <session> --gui     # also time the window's refresh()
+
+(``<session>``: a session folder, e.g. the example session -- README.md, "Where the tests find
+the data".)
 
 For every base in the restored session (or only the ones named with ``--base``) it reports the
 median wall time of ``refresh_display`` and of its stages: the base slice/surface, the overlay

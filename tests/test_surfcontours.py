@@ -553,8 +553,10 @@ def anat_view(session_dir, monkeypatch):
     v = new_view()
     load_anat(v, "anat01_mr_0050.nii", os.path.join(session_dir, "Anatomy"))
     lv = matfile.loadmat(os.path.join(session_dir, "mrLastView.mat"), variable_names=["view"])
-    bases = {b.name: b for b in as_list(lv["view"].baseVolumes)}
-    view_set(v, "newBase", bases["0017b_left_WM"])
+    # the left white-matter surface (the base whose name ends with _left_WM)
+    left = [b for b in as_list(lv["view"].baseVolumes) if str(b.name).endswith("_left_WM")]
+    assert len(left) == 1, [str(b.name) for b in left]
+    view_set(v, "newBase", left[0])
     view_set(v, "baseMultiDisplayContours", 1)
     view_set(v, "curBase", 1)
     yield v

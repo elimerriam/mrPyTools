@@ -16,8 +16,9 @@ function phase0_check(sessionDir, pyCopyDir)
 %   Nothing in sessionDir is modified. ref.meta (referenceMeta.m) records the MATLAB version, the
 %   mrTools commit, the date and the arguments for validation/reference_manifest.json.
 %
-%   example:
-%     phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')
+%   example (the example session's folder, and a new folder for the copy; first, in the venv,
+%   mrpytools roundtrip <example session> /tmp/mrpy_phase0_copy):
+%     phase0_check('<example session>', '/tmp/mrpy_phase0_copy')
 
 if nargin < 1, help phase0_check; return; end
 metaArgs = {sessionDir};                      % the arguments as given, for ref.meta

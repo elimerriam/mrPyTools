@@ -14,7 +14,7 @@ Scripting, as in MATLAB::
 
     from mrpytools.core.mrinit import mr_init
     sp, gp = mr_init(home_dir=".", just_get_params=True, default_params=True)
-    sp["subject"] = "s0017"; gp["description"] = ["cw", "ccw"]; gp["junkFrames"] = [8, 8]
+    sp["subject"] = "s0123"; gp["description"] = ["cw", "ccw"]; gp["junkFrames"] = [8, 8]
     gp["nFrames"] = [160, 160]
     mr_init(sp, gp, home_dir=".")
 
@@ -842,7 +842,7 @@ def _get_stim_files(stimfile_dir):
     without ``myscreen`` is skipped only while no earlier file defined one (the variable
     survives from the previous load). Deviations: an unreadable file is skipped (MATLAB
     errors), and the unused stimfile-number parse that errors for names like
-    'x171026_stim01.mat' is not done."""
+    'x261204_stim01.mat' is not done."""
     try:
         entries = sorted(os.listdir(stimfile_dir))
     except OSError:

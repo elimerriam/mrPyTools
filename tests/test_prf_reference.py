@@ -37,6 +37,7 @@ import re
 import numpy as np
 import pytest
 
+from _example_data import linked_stimfile
 from _reference import active_suites, reference
 from mrpytools.analysis.prf import driver as D
 from mrpytools.analysis.prf import gui as G
@@ -48,9 +49,9 @@ from mrpytools.mlab import as_cell_items
 
 pytestmark = pytest.mark.matlab_reference("prf")
 
-#: the wedge and ring runs, which MATLAB can draw again (their pixels compared)
-DRAWN_RUNS = ("240228_stim04.mat", "240228_stim05.mat", "240228_stim06.mat",
-              "240228_stim07.mat")
+#: the wedge and ring runs, which MATLAB can draw again (their pixels compared): Raw scans 1-4,
+#: whose stimfiles the session's mrSession.mat links (:func:`_drawn_runs`)
+DRAWN_SCANS = (1, 2, 3, 4)
 #: MATLAB's redraw of an image may differ from mgl 3's model in this share of its pixels at most
 REDRAW_TOLERANCE = 1e-3
 #: an RF centre this far from the screen's centre (deg; the screen is 28.6 x 16.2 deg) meets the
@@ -69,6 +70,13 @@ FIT_RTOL = FIT_ATOL = 1e-3
 def _far(params) -> bool:
     p = np.ravel(np.asarray(params, dtype=float))
     return bool(np.hypot(p[0], p[1]) > FAR_DEG)
+
+
+def _drawn_runs(prf_session_dir) -> set:
+    """The names of the wedge and ring runs' stimfiles (:data:`DRAWN_SCANS`), as the session's
+    mrSession.mat links them (the session's Etc also holds another date's stimfiles with the
+    same numbers)."""
+    return {os.path.basename(linked_stimfile(prf_session_dir, scan)) for scan in DRAWN_SCANS}
 
 
 @pytest.fixture(scope="module")
@@ -198,6 +206,7 @@ def test_redraw_against_matlab(ref, prf_session_dir):
     drawing compared."""
     _fail_on(ref.stim.error, "part A")
     runs = _cells(ref.stim.runs)
+    drawn_runs = _drawn_runs(prf_session_dir)
     report, compared = [], []
     warm = ref.stim.get("warmUp")
     if warm is not None and _text(warm.get("redrawError")):
@@ -210,7 +219,7 @@ def test_redraw_against_matlab(ref, prf_session_dir):
             report.append((name, "MATLAB's first drawing: " + first))
         err = _text(r.redrawError)
         if err:
-            if name in DRAWN_RUNS or not ("backgroundType" in err or "backgroundColor" in err):
+            if name in drawn_runs or not ("backgroundType" in err or "backgroundColor" in err):
                 pytest.fail(f"MATLAB's redraw of {name} failed: {err}", pytrace=False)
             with pytest.raises(S.StimError, match="background"):
                 S.pRFGetStimImageFromStimfile(path, recomputeStimImage=1, yFlip=1, verbose=0,
@@ -235,7 +244,7 @@ def test_redraw_against_matlab(ref, prf_session_dir):
         compared.append(name)
         assert d_metal <= REDRAW_TOLERANCE * mat.size, (name, d_metal, d_gl, mat.size)
     print("redraw agreement (run, pixels differing metal, opengl, of):", report)
-    assert set(DRAWN_RUNS) <= set(compared), report
+    assert drawn_runs <= set(compared), report
 
 
 @pytest.mark.parametrize("group", ["Raw", "Concatenation"])

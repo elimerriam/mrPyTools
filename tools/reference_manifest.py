@@ -15,6 +15,10 @@ re-running a check script in MATLAB: --update that suite, run ``python -m pytest
 --require-reference``, commit the manifest. The suites live in tests/_reference.py (see its
 docstring for what the states mean); README.md, "Validation status", has the procedure.
 
+The commands and arguments shown name the data sets' folders of this computer: from their
+environment variables or tests/local_data_paths.json (tests/_example_data.py), read here as
+pytest reads it; the manifest itself records them as $MRPY_TEST_... (the repository is public).
+
 A tools/ script rather than a ``mrpytools`` subcommand: the reference files and the manifest
 exist only in a git checkout (validation/ is not part of the installed package, and the files
 are git-ignored per machine), and the suite registry belongs to the test suite.
@@ -33,4 +37,5 @@ except ImportError:                     # not installed: use the checkout's
 import _reference  # noqa: E402
 
 if __name__ == "__main__":
+    _reference.load_local_paths()          # (tests/local_data_paths.json, as tests/conftest.py)
     sys.exit(_reference.main(sys.argv[1:]))

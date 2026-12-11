@@ -5,7 +5,6 @@ spawned process) equal to the calls with a view on the user's retinotopy session
 MATLAB's numbers: tests/test_prf_fit_reference.py."""
 
 import multiprocessing as mp
-import os
 
 import numpy as np
 import pytest
@@ -966,7 +965,7 @@ def test_interrogator(headless_ui, monkeypatch, prf_session_dir):
     open_session(prf_session_dir)
     v = new_view()
     view_set(v, "curGroup", 1)
-    stim = saved_stim(prf_session_dir, "240228_stim04.mat")
+    stim = saved_stim(scan1_stimfile(prf_session_dir))
     from mrpytools.analysis.prf import stimulus as S_
     monkeypatch.setattr(S_, "get_stim", lambda v_, scan, fp, **k: [s.copy(deep=False) for s in stim])
     F.clear_interrogator_state()
@@ -1343,15 +1342,22 @@ def test_dog_css_literal_power_gives_the_old_nan():
 # ----------------------------------------------------------------------------------------------
 # the user's retinotopy session (read only): worker calls equal view calls
 # ----------------------------------------------------------------------------------------------
-def saved_stim(session, name):
-    """pRFGetStimImageFromStimfile's stim for a stimfile holding pRFStimImage, flips off: the
-    saved image, each frame fliplr'ed (MATLAB's default y flip) -- with the saved x / y, MATLAB's
-    grid (the reader's with pixel_centres=False; by default it moves them to the pixel centres,
-    stimulus.to_pixel_centres)."""
-    m = loadmat(os.path.join(session, "Etc", name))
+def saved_stim(path):
+    """pRFGetStimImageFromStimfile's stim for the stimfile ``path``, which holds pRFStimImage,
+    flips off: the saved image, each frame fliplr'ed (MATLAB's default y flip) -- with the saved
+    x / y, MATLAB's grid (the reader's with pixel_centres=False; by default it moves them to the
+    pixel centres, stimulus.to_pixel_centres)."""
+    m = loadmat(path)
     st = m["pRFStimImage"].copy(deep=False)
     st["im"] = np.asfortranarray(st.im[:, ::-1, :])
     return st
+
+
+def scan1_stimfile(session):
+    """The stimfile Raw scan 1 (the first wedge run) is linked to in the session's
+    mrSession.mat: its path."""
+    from _example_data import linked_stimfile
+    return linked_stimfile(session, 1, "Raw")
 
 
 def test_worker_calls_equal_view_calls(prf_session_dir):
@@ -1361,7 +1367,7 @@ def test_worker_calls_equal_view_calls(prf_session_dir):
     open_session(prf_session_dir)
     v = new_view()
     view_set(v, "curGroup", 1)
-    stim = [saved_stim(prf_session_dir, "240228_stim04.mat")]
+    stim = [saved_stim(scan1_stimfile(prf_session_dir))]
     params = ftp(quickPrefit=1, algorithm="nelder-mead-bnd")
     # pRF.m's first call with the view; then the same with everything passed (v None)
     a0 = F.pRFFit(v, 1, None, None, None, stim=stim, fitTypeParams=params, returnPrefit=True,
@@ -1408,13 +1414,12 @@ def test_session_stim_matches_get_stim(prf_session_dir):
     view_set(v, "curGroup", 1)
     stimulus.clear_stim_cache()
     got = stimulus.get_stim(v, 1, MatStruct(**ftp()))
-    want = saved_stim(prf_session_dir, "240228_stim04.mat")
+    want = saved_stim(scan1_stimfile(prf_session_dir))
     assert len(got) == 1
     np.testing.assert_array_equal(got[0]["im"], want.im)
     np.testing.assert_array_equal(np.ravel(got[0]["t"]), np.ravel(want.t))
     # (x / y at the drawn pixels' centres by default: across the drawing screen's degrees)
-    myscreen = loadmat(os.path.join(prf_session_dir, "Etc", "240228_stim04.mat"),
-                       variable_names=["myscreen"])["myscreen"]
+    myscreen = loadmat(scan1_stimfile(prf_session_dir), variable_names=["myscreen"])["myscreen"]
     centres = stimulus.to_pixel_centres(want, stimulus.device_size(myscreen, 192, 108))
     np.testing.assert_array_equal(got[0]["x"], centres.x)
     np.testing.assert_array_equal(got[0]["y"], centres.y)

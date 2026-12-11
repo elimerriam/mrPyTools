@@ -1,8 +1,8 @@
 """Compare Edit > Scan > Edit Stimfile with MATLAB: validation/editstimfile_check.m (suite
 'editstimfile' of tests/_reference.py; the tests skip while validation/reference_editstimfile.mat
-is missing). The script ran mgl's own editStimfile on a copy of the 7T session's stimfile
-240228_stim17.mat (needs the session: er_session_dir) and harvested its figure, its dialog and its
-global while the dialog waited.
+is missing). The script ran mgl's own editStimfile on a copy of the 7T event-related session's
+stimfile 17 (the one Etc/*_stim17.mat; needs the session: er_session_dir) and harvested its
+figure, its dialog and its global while the dialog waited.
 
 A. makeTraces and getedges: traces, tick times and events equal; the volume trace's edges.
 B. The figure (the volume row's limits, title, lines and numbers; the segment row's lines, numbers
@@ -23,6 +23,7 @@ import shutil
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _reference import SUITES, reference
 from mrpytools import mlab
 from mrpytools.io.matfile import loadmat
@@ -62,10 +63,17 @@ def _section(ref, name):
     return s
 
 
+def _stimfile17(er_session_dir):
+    """The 7T event-related session's stimfile 17, the one Etc/*_stim17.mat: its path."""
+    return _example_data.find_one(os.path.join(er_session_dir, "Etc"), "*_stim17.mat")
+
+
 def _copy(er_session_dir, tmp_path, sub="x"):
+    """A copy of stimfile 17 under its own name (MATLAB's copy had it too) in tmp_path/sub."""
+    src = _stimfile17(er_session_dir)
     os.makedirs(tmp_path / sub, exist_ok=True)
-    dst = str(tmp_path / sub / "240228_stim17.mat")
-    shutil.copyfile(os.path.join(er_session_dir, "Etc", "240228_stim17.mat"), dst)
+    dst = str(tmp_path / sub / os.path.basename(src))
+    shutil.copyfile(src, dst)
     return dst
 
 
@@ -251,10 +259,11 @@ def test_export_and_save(ref, editor, tmp_path):
     assert port["myscreen"].volnum == float(saved.myscreen.volnum)
     backups = [str(s) for s in _cells(b.backups)]
     assert len(backups) == 1
-    assert re.fullmatch(r"240228_stim17_backup_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}\.mat",
-                        backups[0])
-    assert re.fullmatch(r"240228_stim17_backup_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}\.mat",
-                        os.path.basename(out["backup"]))
+    # '<the stimfile's name>_backup_<YYYY_mm_DD_HH_MM_SS>.mat', MATLAB's and the port's
+    backup = (re.escape(os.path.splitext(os.path.basename(path))[0])
+              + r"_backup_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}\.mat")
+    assert re.fullmatch(backup, backups[0])
+    assert re.fullmatch(backup, os.path.basename(out["backup"]))
     # matlab=True: MATLAB's time vector and traces as well
     os.replace(out["backup"], path)                       # (the original back)
     ed2 = edit_stimfile(path, show=False, matlab=True)
@@ -364,10 +373,18 @@ def test_automatic_y_limits(ref, er_session_dir, tmp_path):
 # D. getSmoothColor, datenum
 # ==============================================================================================
 def test_smooth_colors_and_datenum(ref):
+    """getSmoothColor's hsv colours and gray table; datenum of the probe editstimfile_check gave
+    it -- stimfile 17's myscreen.endtime, read here from the 7T event-related session (the
+    datenum alone is skipped without it)."""
     d = _section(ref, "d")
     for n, cols in enumerate(_cells(d.hsv), 1):
         mine = np.array([ES.get_smooth_color(k, n, "hsv") for k in range(1, n + 1)])
         np.testing.assert_allclose(mine, np.asarray(cols, dtype=float).reshape(n, 3),
                                    rtol=0, atol=1e-15)
     np.testing.assert_allclose(ES.get_smooth_color(10, 10), _vec(d.gray10), atol=1e-15)
-    assert ES.datenum("28-Feb-2024 16:03:17") == pytest.approx(float(d.datenum), abs=1e-9)
+    er_session = _example_data.data_path("MRPY_TEST_ER_SESSION")
+    if er_session is None:
+        pytest.skip("datenum's probe is stimfile 17's end time: the 7T event-related session is "
+                    "not available (MRPY_TEST_ER_SESSION: tests/_example_data.py)")
+    endtime = loadmat(_stimfile17(er_session), variable_names=["myscreen"])["myscreen"].endtime
+    assert ES.datenum(endtime) == pytest.approx(float(d.datenum), abs=1e-9)

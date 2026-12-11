@@ -32,13 +32,22 @@
 #                                          and is cut off when other agents load the VM)
 #                                          Run the parts as separate shell commands:
 #                                          one command is cut off at ~180 s, the suite takes ~7 min
+#                                          WITH ALL FIVE DATA SETS (2026-12-10: every session-marked
+#                                          test runs) a-d, g2, g4, s-s and h-m run past the limit:
+#                                          run a-b c1 c2 d-d (for a-d), g2a g2b, g4a g4b, s1 s2 and
+#                                          h-l m-m instead -- 26 parts, 20-150 s each, ~45 min
 #   tools/sandbox_tests.sh FILE... [ARGS]  given test files and pytest arguments, e.g.
 #                                          tools/sandbox_tests.sh tests/test_glm.py -k contrast -x
 #
 # Runs `setup` first if it has not been run. The example data are used when their folders are
-# connected to the session (mounted next to this repository under the host folders' names):
-# s001720171026, CBPatient4_20240228_scan3 and freesurfer/{s0017b/surfRelax,CBPatient4_7T}; tests
-# that need missing data skip. pytest's temporary directories are deleted before and after every
+# connected to the session: tests/local_data_paths.json (not in git; tests/_example_data.py) says
+# where each data set is on the computer that holds it, and the sandbox shows a connected folder
+# under its own name next to this repository, a folder inside a connected one below it -- so each
+# entry is looked for as the longest trailing part of its path that exists under the mount point
+# (a configured .../freesurfer/<subject>/surfRelax is found as <mnt>/freesurfer/<subject>/surfRelax
+# when the freesurfer folder is connected); a session counts only with its mrSession.mat. A
+# variable already set (MRPY_TEST_SESSION=... tools/sandbox_tests.sh ...) wins; tests that need
+# missing data skip. pytest's temporary directories are deleted before and after every
 # run: one full run leaves ~1.5 GB, and a full disk shows up as hundreds of OSErrors that look like
 # code bugs. tests/conftest.py itself sets MRPY_STRICT_ARRAYS, MRPY_MRDEFAULTS and MRPY_LOG_FILE.
 # MRPY_SANDBOX_PYTHONPATH, if set, is put first on PYTHONPATH: e.g. a folder of one's own TMPDIR
@@ -58,6 +67,29 @@ PP=/tmp/pp-$(id -u)
 INI=/tmp/pytest-$(id -u).ini
 
 clean() { rm -rf /tmp/pytest-of-* "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null; }
+
+# The data sets as they appear in the sandbox: one NAME=folder line per entry of
+# tests/local_data_paths.json whose variable is not set already and whose path's longest trailing
+# part exists under $MNT (a *_SESSION folder only with its mrSession.mat). Only the exact paths
+# derived from the entries are looked at: no folder under $MNT is listed.
+data_sets() {
+    [ -f "$REPO/tests/local_data_paths.json" ] || return 0
+    python3 - "$REPO/tests/local_data_paths.json" "$MNT" <<'PYEOF'
+import json, os, sys
+entries = json.load(open(sys.argv[1], encoding="utf-8"))
+mnt = sys.argv[2]
+for name, path in entries.items():
+    if not path or os.environ.get(name):
+        continue
+    parts = [p for p in os.path.normpath(str(path)).split(os.sep) if p and p != "~"]
+    for k in range(len(parts)):                     # the longest trailing part first
+        d = os.path.join(mnt, *parts[k:])
+        if (os.path.isfile(os.path.join(d, "mrSession.mat")) if name.endswith("_SESSION")
+                else os.path.isdir(d)):
+            print(f"{name}={d}")
+            break
+PYEOF
+}
 
 setup() {
     local site old p
@@ -95,18 +127,16 @@ setup() {
 }
 
 run() {
-    local d status
+    local d status name
     [ -d "$PP/pytest" ] && [ -f "$INI" ] || setup || return 1
     # (MRPY_SANDBOX_PYTHONPATH: folders put first, e.g. one with a sitecustomize.py holding
     # `import os; os.fsync = lambda fd: None` for a run of one's own when the VM's fsync is slow --
     # instead of one in $PP, which every run of this user would pick up)
     export PYTHONDONTWRITEBYTECODE=1 \
         PYTHONPATH="${MRPY_SANDBOX_PYTHONPATH:+$MRPY_SANDBOX_PYTHONPATH:}$PP:$REPO/src"
-    d="$MNT/s001720171026";             [ -f "$d/mrSession.mat" ] && export MRPY_TEST_SESSION="$d"
-    d="$MNT/CBPatient4_20240228_scan3";   [ -f "$d/mrSession.mat" ] && export MRPY_TEST_ER_SESSION="$d"
-    d="$MNT/CBPatient4_scan2_retinotopy"; [ -f "$d/mrSession.mat" ] && export MRPY_TEST_PRF_SESSION="$d"
-    d="$MNT/freesurfer/s0017b/surfRelax"; [ -d "$d" ] && export MRPY_TEST_SURFRELAX="$d"
-    d="$MNT/freesurfer/CBPatient4_7T";    [ -d "$d" ] && export MRPY_TEST_FREESURFER="$d"
+    while IFS='=' read -r name d; do
+        [ -n "$name" ] && export "$name=$d"
+    done < <(data_sets)
     echo "data: $(env | grep '^MRPY_TEST_' | sed 's/=.*//' | sort | tr '\n' ' ')"
     clean
     cd "$REPO" || return 1
@@ -149,6 +179,17 @@ case "${1:-}" in
     tut7) shift; run "$REPO"/tests/test_tutorial_prf.py "$@" ;;
     tut7f) shift; run $(ls "$REPO"/tests/test_tutorial_prf_*.py) "$@" ;;
     t-z) shift; run $(ls "$REPO"/tests/test_[t-z]*.py | grep -v '/test_tutorial') "$@" ;;
+    # (with all five data sets configured, 2026-12-10, a-d, g2, g4 and s-s run past the limit --
+    # a-d 215 s, g2 205 s, g4 180 s, s-s 180 s: their smaller parts; h-m: h-l and m-m below)
+    a-b) shift; run $(ls "$REPO"/tests/test_[a-b]*.py | grep -v '/test_align') "$@" ;;
+    c1) shift; run "$REPO"/tests/test_c[a-l]*.py "$@" ;;
+    c2) shift; run "$REPO"/tests/test_c[m-z]*.py "$@" ;;
+    g2a) shift; run "$REPO"/tests/test_glmv2_analysis_reference.py "$@" ;;
+    g2b) shift; run "$REPO"/tests/test_glmv2_analysis.py "$@" ;;
+    g4a) shift; run "$REPO"/tests/test_glmv2_[j-z]*.py "$@" ;;
+    g4b) shift; run "$REPO"/tests/test_glmv2plots*.py "$REPO"/tests/test_glmv2tools*.py "$@" ;;
+    s1) shift; run "$REPO"/tests/test_s[a-e]*.py "$@" ;;
+    s2) shift; run "$REPO"/tests/test_s[f-z]*.py "$@" ;;
     [a-z]-[a-z]) part="$1"; shift; run "$REPO"/tests/test_[$part]*.py "$@" ;;
     # test_g* alone runs past the ~170 s limit once the GLM_v2 MATLAB references are present:
     # its four parts

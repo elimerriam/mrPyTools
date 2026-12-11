@@ -23,11 +23,11 @@ function plots_check(sessionDir, erSessionDir, surfRelaxDir)
 %           with mrLoadRet not running. ref.meta (referenceMeta.m) records the MATLAB version,
 %           the mrTools commit, the date and the arguments for validation/reference_manifest.json.
 %
-%   example:
+%   example (the example session's folder, the 7T event-related session's and the example
+%   subject's surfRelax folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     plots_check('~/data/s001720171026', ...
-%       '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', ...
-%       '~/dataLocal/freesurfer/s0017b/surfRelax')
+%     plots_check('<example session>', '<7T event-related session>', ...
+%       '<example subject's surfRelax>')
 
 if nargin < 1, help plots_check; return; end
 if nargin < 2, erSessionDir = ''; end
@@ -49,7 +49,8 @@ cleanupDir = onCleanup(@() cd(origDir));
 
 % the series compared (group, scans) and the flat base and points of calcDist
 SERIES = {{'Averages', 1}, {'Retinotopy', [1 2]}};
-FLAT = 'x0017b_left_WM_Flat_77_44_114_Rad45';
+[~, FLAT] = fileparts(findOne(fullfile(sessionDir, 'Anatomy'), ...
+                              '*_left_WM_Flat_77_44_114_Rad45.hdr'));   % (without the subject's ID)
 COORDS = [73.4616 41.6690 119.5648; 80.5721 43.9649 116.7831; 84.1781 51.2167 114.6806];
 
 global MLR
@@ -231,3 +232,13 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard:
+% '*_left_WM_Flat_77_44_114_Rad45.hdr'); an error unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(plots_check) %d files match %s in %s: exactly one expected', numel(d), pattern, folder);
+end
+name = d(1).name;

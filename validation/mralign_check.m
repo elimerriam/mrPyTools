@@ -1,7 +1,7 @@
 function mralign_check(surfRelaxVolume, sourceFile, fineNIter)
 % mralign_check.m
 %
-%   usage: mralign_check([surfRelaxVolume], [sourceFile], [fineNIter])
+%   usage: mralign_check(surfRelaxVolume, sourceFile, [fineNIter])
 %  purpose: MATLAB side of the validation of mrpytools' port of mrAlign's computations
 %           (src/mrpytools/align/numerics.py, align/compute.py, mlab.fminsearch,
 %           analysis/registration.py est_motion3's mask). Writes
@@ -55,16 +55,16 @@ function mralign_check(surfRelaxVolume, sourceFile, fineNIter)
 %           not running. ref.meta (referenceMeta.m) records the MATLAB version, the mrTools
 %           commit, the date and the arguments for validation/reference_manifest.json.
 %
-%   example:
+%   example (the example subject's surfRelax volume <subject>_mprage_pp.img, and the example
+%   session's 0.7 mm anatomy; '' and '' run part A alone):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', ...
-%                   '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')
+%     mralign_check('<example subject's surfRelax>/<subject>_mprage_pp.img', ...
+%                   '<example session>/Anatomy/anat01_mr_0050.nii')
 
-if nargin < 1 || isempty(surfRelaxVolume)
-  surfRelaxVolume = '~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img';
-end
-if nargin < 2 || isempty(sourceFile)
-  sourceFile = '~/data/s001720171026/Anatomy/anat01_mr_0050.nii';
+if nargin < 2
+  error(['(mralign_check) usage: mralign_check(surfRelaxVolume, sourceFile, [fineNIter]) -- the ' ...
+         'example subject''s surfRelax volume (<subject>_mprage_pp.img) and the example ' ...
+         'session''s Anatomy/anat01_mr_0050.nii; '''' and '''' run part A alone']);
 end
 if nargin < 3 || isempty(fineNIter)
   fineNIter = 20;

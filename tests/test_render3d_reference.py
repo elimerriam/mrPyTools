@@ -24,6 +24,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _reference import reference
 from mrpytools.core import prefs
 from mrpytools.core.mlr import close_session, open_session
@@ -39,7 +40,9 @@ from mrpytools.plot.scene3d import ImagePlane, plane_corners
 
 pytestmark = pytest.mark.matlab_reference("render3d")
 
-FLAT = "x0017b_left_WM_Flat_77_44_114_Rad45.hdr"
+#: the left Rad45 flat in the example session's Anatomy (found by the part of its name that is not
+#: the subject's ID: tests/_example_data.py)
+FLAT = "*_left_WM_Flat_77_44_114_Rad45.hdr"
 ANAT = "anat01_mr_0050.nii"
 TOL = 1e-6
 
@@ -79,6 +82,7 @@ def mview(ref, session_dir, monkeypatch):
     if os.path.getsize(path) != int(ref.corAnalFile.bytes):
         pytest.skip("Averages/corAnal/corAnal.mat is not the file render3d_check read (its size "
                     "changed): run render3d_check again")
+    flat_file = _example_data.find_name(os.path.join(session_dir, "Anatomy"), FLAT)
     open_session(session_dir)
     monkeypatch.chdir(session_dir)
     v = new_view()
@@ -95,7 +99,7 @@ def mview(ref, session_dir, monkeypatch):
     bases = {}
     load_anat(v, ANAT, os.path.join(session_dir, "Anatomy"))
     bases["vol"] = int(view_get(v, "currentBase"))
-    load_anat(v, FLAT, os.path.join(session_dir, "Anatomy"))
+    load_anat(v, flat_file, os.path.join(session_dir, "Anatomy"))
     bases["flat"] = int(view_get(v, "currentBase"))
     view_set(v, "rotate", 30)
     view_set(v, "newBase", as_list(lv["view"].baseVolumes)[0])

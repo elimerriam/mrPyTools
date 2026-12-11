@@ -1,7 +1,7 @@
 function prf_check(sessionDir, pRFv2Dir, nVox)
 % prf_check.m
 %
-%   usage: prf_check([sessionDir], [pRFv2Dir], [nVox])
+%   usage: prf_check(sessionDir, [pRFv2Dir], [nVox])
 %  purpose: MATLAB side of the validation of mrpytools' port of pRFv2's application side:
 %           the stimulus images (src/mrpytools/analysis/prf/stimulus.py), the pRF driver
 %           (driver.py, merge.py), pRFGUI (gui.py) and pRFPlot (plot/prfplot.py). Writes
@@ -52,9 +52,10 @@ function prf_check(sessionDir, pRFv2Dir, nVox)
 %              labels, limits, lines and images (size, x/y data, checksums), harvested.
 %           E. getVoxelRestriction's 'Base: ...' restrictions (cortical depths 0:0.1:1): a
 %              literal transcription of pRF.m's local function (getVoxelRestrictionCopy) on Raw
-%              scan 1 with the session's surface base (Anatomy/CBPatient4_7T_right_WM, loaded
-%              read only), a flat made in memory from every flatStep-th of its vertices, both
-%              ('Base: ALL'), a base that is not loaded, and the flat with computedVoxels.
+%              scan 1 with the session's surface base (Anatomy/*_right_WM, found by that part of
+%              its name; loaded read only), a flat made in memory from every flatStep-th of its
+%              vertices, both ('Base: ALL'), a base that is not loaded, and the flat with
+%              computedVoxels.
 %
 %           mrErrorDlg raises, askuser / questdlg answer their defaults and are noted, mrParamsDialog
 %           and buttondlg record and answer as above, saveAnalysis records: stand-ins in a
@@ -68,12 +69,13 @@ function prf_check(sessionDir, pRFv2Dir, nVox)
 %           part C's Concatenation ~3 min). ref.meta (referenceMeta.m) records the MATLAB
 %           version, the mrTools commit, the date and the arguments.
 %
-%   example:
+%   example (the 7T retinotopy session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
-%     prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')
+%     prf_check('<7T retinotopy session>')
 
 if nargin < 1 || isempty(sessionDir)
-  sessionDir = fullfile(getenv('HOME'), 'dataLocal', 'CB_data', 'CBPatient4_scan2_retinotopy');
+  error(['(prf_check) usage: prf_check(sessionDir, [pRFv2Dir], [nVox]), sessionDir the 7T ' ...
+         'retinotopy session''s folder']);
 end
 if nargin < 2 || isempty(pRFv2Dir)
   pRFv2Dir = fullfile(getenv('HOME'), 'proj', 'gru', 'plugins', 'pRFv2');
@@ -296,7 +298,7 @@ E = struct('error', '', 'flatError', '', 'cases', {{}});
 try
   v = viewGet(viewNum, 'view');
   v = viewSet(v, 'curGroup', 'Raw');
-  surfaceName = 'CBPatient4_7T_right_WM';
+  [~, surfaceName] = fileparts(findOne(fullfile(sessionDir, 'Anatomy'), '*_right_WM.img'));
   E.surfaceName = surfaceName;
   E.printedLoad = evalc('v = loadAnat(v, [surfaceName ''.img''], fullfile(sessionDir, ''Anatomy''));');
   surfNum = viewGet(v, 'baseNum', surfaceName);
@@ -925,3 +927,13 @@ clear global MLR
 if exist(tmpDir, 'dir')
   rmdir(tmpDir, 's');
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard: '*_right_WM.img'); an error
+% unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(prf_check) %d files match %s in %s: exactly one expected', numel(d), pattern, folder);
+end
+name = d(1).name;

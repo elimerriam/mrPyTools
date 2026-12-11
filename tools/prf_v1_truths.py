@@ -6,19 +6,24 @@ fitted on the full data with 'gaussian', 'gaussian-css' and 'divNorm' (hrfType '
 library') -- divNorm also from a second start, 'divNorm-gs0' (below) --, and per voxel and model
 the fitted parameters, HRF index, fit quality and noise properties recorded.
 
-    python tools/prf_v1_truths.py                      his session and FreeSurfer subject (the
-                                                       defaults below), 100 voxels per hemisphere,
-                                                       every core, the full prefit
+    python tools/prf_v1_truths.py --session <7T retinotopy session> \\
+        --subject <7T subject's FreeSurfer folder>     his session and FreeSurfer subject, 100
+                                                       voxels per hemisphere, every core, the full
+                                                       prefit
     python tools/prf_v1_truths.py --select-only        the V1 mapping, its checks, the selection
     python tools/prf_v1_truths.py --quick-prefit --workers 3 --models divNorm --start 0 \\
         --count 50 --out piece1.json                   a piece: voxels 0-49 of the sample
     python tools/prf_v1_truths.py --merge piece1.json piece2.json ... --out all.json
                                                        pieces of one run: one JSON, one summary
 
-Defaults: --session ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy, --group Concatenation,
---scan 1 (Raw 1-8: 4 wedge/ring runs of 168 frames, 4 bar runs of 143, TR 1.5 s), --subject
-~/dataLocal/freesurfer/CBPatient4_7T, --label V1_exvivo.thresh (lh.<label>.label and
-rh.<label>.label in the subject's label folder: his choice of V1).
+(The later examples leave out --session and --subject.) Defaults: --session the folder the
+environment variable MRPY_TEST_PRF_SESSION names, else tests/local_data_paths.json's entry of that
+name (where the tests find the 7T retinotopy session: tests/_example_data.py; without either
+--session must be given), --group Concatenation, --scan 1
+(Raw 1-8: 4 wedge/ring runs of 168 frames, 4 bar runs of 143, TR 1.5 s), --subject the folder
+MRPY_TEST_FREESURFER (or that entry) names (the 7T subject's FreeSurfer folder; else required),
+--label V1_exvivo.thresh (lh.<label>.label and rh.<label>.label in the subject's label folder: his
+choice of V1).
 
 **Read only.** ``mlr.read_only`` is set before the session is opened (and again after: opening
 resets it), so every writer of mrPyTools refuses (io/writeguard.py); nothing is saved -- no
@@ -188,8 +193,29 @@ LIBRARY = "GLMsingle library"
 ALGORITHMS = ("levenberg-marquardt", "nelder-mead", "nelder-mead-bnd")
 HEMIS = ("lh", "rh")
 CONTRA = {"lh": "right", "rh": "left"}          # the visual field each hemisphere represents
-DEFAULT_SESSION = "~/dataLocal/CB_data/CBPatient4_scan2_retinotopy"
-DEFAULT_SUBJECT = "~/dataLocal/freesurfer/CBPatient4_7T"
+#: --session's and --subject's defaults: the 7T retinotopy session and the 7T subject's FreeSurfer
+#: folder, where the tests find them (local_data_path; None when not configured: the options must
+#: then be given)
+SESSION_ENV = "MRPY_TEST_PRF_SESSION"
+SUBJECT_ENV = "MRPY_TEST_FREESURFER"
+
+
+def local_data_path(name):
+    """The folder the environment variable ``name`` names, else the entry ``name`` of
+    tests/local_data_paths.json (not in git: this computer's list of where the data sets are,
+    tests/_example_data.py) -- ``~`` expanded; None when neither gives one."""
+    p = os.environ.get(name)
+    if not p:
+        try:
+            with open(os.path.join(REPO, "tests", "local_data_paths.json"), encoding="utf-8") as f:
+                p = json.load(f).get(name)
+        except (OSError, ValueError, AttributeError):
+            p = None
+    return os.path.expanduser(str(p)) if p else None
+
+
+DEFAULT_SESSION = local_data_path(SESSION_ENV)
+DEFAULT_SUBJECT = local_data_path(SUBJECT_ENV)
 DEFAULT_LABEL = "V1_exvivo.thresh"
 PRFNEXT = os.path.join("pRFNextAnal", "pRFNext.mat")     # (under the group's folder)
 PRFNEXT_R2 = 0.2                                # the pRFNext check's r2 threshold
@@ -1111,6 +1137,12 @@ def print_selection(sel, out=print):
 # the run
 # ----------------------------------------------------------------------------------------------
 def _check(args):
+    if not args.session:
+        raise SystemExit("--session: the session folder (or set %s, or give it in "
+                         "tests/local_data_paths.json)" % SESSION_ENV)
+    if not args.subject:
+        raise SystemExit("--subject: the FreeSurfer subject's folder (or set %s, or give it in "
+                         "tests/local_data_paths.json)" % SUBJECT_ENV)
     args.models = [m.strip() for m in args.models.split(",") if m.strip()]
     bad = [m for m in args.models if m not in MODELS]
     if bad or not args.models or len(set(args.models)) != len(args.models):
@@ -1372,12 +1404,15 @@ def parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="See the module docstring (tools/prf_v1_truths.py).")
     ap.add_argument("--session", default=DEFAULT_SESSION,
-                    help="the session folder (read only; default %s)" % DEFAULT_SESSION)
+                    help="the session folder (read only; default: the folder the environment "
+                         "variable %s or tests/local_data_paths.json names, else required)"
+                         % SESSION_ENV)
     ap.add_argument("--group", default="Concatenation", help="(default Concatenation)")
     ap.add_argument("--scan", type=int, default=1, help="(default 1)")
     ap.add_argument("--subject", default=DEFAULT_SUBJECT,
-                    help="the FreeSurfer subject (its label and surfRelax folders; default %s)"
-                         % DEFAULT_SUBJECT)
+                    help="the FreeSurfer subject (its label and surfRelax folders; default: the "
+                         "folder the environment variable %s or tests/local_data_paths.json "
+                         "names, else required)" % SUBJECT_ENV)
     ap.add_argument("--label", default=DEFAULT_LABEL,
                     help="lh.<label>.label and rh.<label>.label (default %s)" % DEFAULT_LABEL)
     ap.add_argument("--partial-volume", action="store_true",

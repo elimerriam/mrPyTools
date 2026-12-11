@@ -29,7 +29,7 @@ All three correct MATLAB's FreeSurfer surface offset by default (io.surface.impo
 docs/differences.md): the dialogs have a checkbox for it, ticked for surfaces inside a FreeSurfer
 subject, which can be unticked to reproduce MATLAB's placement. Import flat also places the flat
 as makeFlat does, where MATLAB's File > Import flat uses mrFlatViewer's header (cbiReadNifti's,
-whose stored pixdim(6:8) -- 0 for s0017b -- moves the flat a voxel per axis):
+whose stored pixdim(6:8) -- 0 for the example subject -- moves the flat a voxel per axis):
 ``import_flat(v, fix_menu_import=False)`` reproduces MATLAB's menu (io.flat.import_flat_off).
 """
 

@@ -3,11 +3,14 @@
     pytest -m gui tests/test_gui.py
 """
 
+import glob
 import os
 import sys
 
 import numpy as np
 import pytest
+
+import _example_data       # (where the example data are: no name of theirs in the repository)
 
 pytestmark = pytest.mark.gui
 pytest.importorskip("PySide6")
@@ -96,17 +99,46 @@ def win(qtbot, session_dir, monkeypatch):
                     + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
 
 
+# The example data's names that hold the subject's ID or a date are read from the data, found by
+# the part of the name that holds neither (tests/_example_data.py).
+def _example_anatomy_name(session_dir, pattern):
+    """The name, without extension, of the example session's Anatomy file matching ``pattern`` --
+    the name of the base made from it: '*_left_WM.hdr' the left white-matter surface,
+    '*_left_WM_Flat_77_44_114_Rad45.hdr' its Rad45 flat patch."""
+    anat = os.path.join(session_dir, "Anatomy")
+    return os.path.splitext(_example_data.find_name(anat, pattern))[0]
+
+
+def _example_tseries_file(session_dir):
+    """The example session's Averages scan's file, tseries-<date>-<time>.img: without the
+    extension, the name of the tseries base."""
+    folder = os.path.join(session_dir, "Averages", "TSeries")
+    return _example_data.find_name(folder, "tseries-*.img")
+
+
+def _surfrelax_prefix(sr):
+    """The example subject's prefix in its surfRelax folder's file names: the name of its left
+    white-matter surface (*_left_WM.off) without '_left_WM.off'."""
+    return _example_data.find_name(sr, "*_left_WM.off")[:-len("_left_WM.off")]
+
+
+#: the reason the tests that need the example subject's surfRelax folder skip without it
+NO_SURFRELAX = ("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                "tests/_example_data.py)")
+
+
 @pytest.mark.session
-def test_window_opens_with_restored_state(win, qtbot):
+def test_window_opens_with_restored_state(win, qtbot, session_dir):
+    prefix = _example_anatomy_name(session_dir, "*_left_WM.hdr")[:-len("_left_WM")]
     assert win.groupPopup.currentText() == "Averages"
-    assert win.basePopup.currentText().startswith("x0017b_left_WM_Flat")
+    assert win.basePopup.currentText().startswith("x" + prefix + "_left_WM_Flat")
     assert win.stackA.currentIndex() == 1                       # flat: cortical depth rows
     assert [win.overlayList.item(i).text() for i in range(win.overlayList.count())] == ["co", "amp", "ph"]
     assert win.overlayList.selected1() == [3]
     assert win.roiList.selected1() == [1]
     assert win.imageView._shape == (361, 361)
     assert win.colorbar.isVisible()
-    assert "s001720171026" in win.windowTitle()
+    assert os.path.basename(os.path.normpath(session_dir)) in win.windowTitle()
 
 
 @pytest.mark.session
@@ -1110,9 +1142,11 @@ def test_plots_menu_spike_detection(win, qtbot, monkeypatch):
 
 
 def _local_surfrelax():
-    p = os.environ.get("MRPY_TEST_SURFRELAX",
-                       os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
-    return p if os.path.isfile(os.path.join(p, "0017b_left_WM.off")) else None
+    """The example subject's surfRelax folder (MRPY_TEST_SURFRELAX: tests/_example_data.py) if it
+    holds the left white-matter surface (*_left_WM.off), else None."""
+    p = _example_data.data_path("MRPY_TEST_SURFRELAX")
+    return p if p is not None and glob.glob(os.path.join(glob.escape(p), "*_left_WM.off")) \
+        else None
 
 
 @pytest.mark.session
@@ -1124,7 +1158,7 @@ def test_calculate_distance_picks_points_on_the_flat(win, qtbot, monkeypatch):
     from mrpytools.core.view import view_set
     surf = _local_surfrelax()
     if surf is None:
-        pytest.skip("s0017b/surfRelax not available locally (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
     view_set(win.v, "baseCoordMapPath", surf)            # (in memory; the window is read-only)
     monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
     shown = []
@@ -1552,7 +1586,7 @@ def test_calculate_distance_busy_cursor_covers_the_computation_only(win, qtbot, 
     from mrpytools.plot import calcdist as CD
     surf = _local_surfrelax()
     if surf is None:
-        pytest.skip("s0017b/surfRelax not available locally (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
     view_set(win.v, "baseCoordMapPath", surf)
     monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
     monkeypatch.setattr(QtUI, "_exec_info_dialog", lambda self, box: None)
@@ -1625,12 +1659,13 @@ def _choose_search_for_voxel(win):
 
 
 @pytest.mark.session
-def test_search_for_voxel_marks_the_voxel(win, qtbot):
+def test_search_for_voxel_marks_the_voxel(win, qtbot, session_dir):
     """A click on the flat with searchForVoxel: 'Look for voxel' opens without blocking the window
     and continuous mode's window follows the pointer over the image; OK switches to the volume
     base and the slice through the voxel and draws the dot, which the next redraw removes."""
     pytest.importorskip("pyqtgraph")
     from mrpytools.plot import searchvoxel as SV
+    tseries = os.path.splitext(_example_tseries_file(session_dir))[0]     # the volume base
     row, col = _choose_search_for_voxel(win)
     win._mouse_clicked(row, col)
     dialogs = _params_dialogs(win, "Look for voxel")
@@ -1645,7 +1680,7 @@ def test_search_for_voxel_marks_the_voxel(win, qtbot):
     assert cm.handle.spec.panels[0].image is not None
     dialogs[0].accept()                                  # OK
     assert not SV.continuous_mode_active() and cm.handle.closed
-    qtbot.waitUntil(lambda: win.basePopup.currentText() == "tseries-180216-092303", timeout=10000)
+    qtbot.waitUntil(lambda: win.basePopup.currentText() == tseries, timeout=10000)
     qtbot.waitUntil(lambda: len(win.imageView._marks) == 1, timeout=10000)
     assert win.stackA.currentIndex() == 0                # a volume: the slice rows
     win.refresh()                                        # the next redraw: the dot goes
@@ -1972,7 +2007,7 @@ def test_flat_viewer_menu_item_opens_the_viewer(win, qtbot):
     from mrpytools.plot import viewers as VW
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
     view_set(win.v, "baseCoordMapPath", sr)
     win._update_registered_actions()
     act = win._registered_actions["flatViewerMenuItem"]
@@ -2007,7 +2042,7 @@ def test_surface_viewer_menu_item_and_the_camera(win, qtbot):
     from mrpytools.plot import viewers as VW
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
     view_set(win.v, "curBase", 1)
     view_set(win.v, "baseCoordMapPath", sr)
     win._update_registered_actions()
@@ -2043,7 +2078,9 @@ def test_import_surface_shows_mrsurfviewers_preview(win, qtbot):
     from mrpytools.plot import viewers as VW
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
+    gm = _example_data.find_name(sr, "*_left_GM.off")
+    wm = _example_data.find_one(sr, "*_left_WM.off")
     seen = {}
 
     def answer():
@@ -2056,11 +2093,11 @@ def test_import_surface_shows_mrsurfviewers_preview(win, qtbot):
         seen["preview"] = h is not None and h.window is not None and h.window.isVisible()
         seen["modality"] = dlg.windowModality()
         before = h.scene if h is not None else None
-        _choose(dlg, "innerSurface", "0017b_left_GM.off")
+        _choose(dlg, "innerSurface", gm)
         seen["followed"] = h is not None and h.scene is not before
         dlg.reject()
     QtCore.QTimer.singleShot(200, answer)
-    assert SURF.import_surface(win.v, os.path.join(sr, "0017b_left_WM.off")) is None
+    assert SURF.import_surface(win.v, wm) is None
     assert seen == {"preview": True, "modality": QtCore.Qt.WindowModality.NonModal,
                     "followed": True}
     assert win._ui.current_scene(VW.SURF_PREVIEW_WINDOW) is None
@@ -2075,7 +2112,9 @@ def test_import_flat_shows_mrflatviewers_preview(win, qtbot):
     from mrpytools.plot import viewers as VW
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
+    inflated = _example_data.find_name(sr, "*_left_Inf.off")
+    flat = _example_data.find_one(sr, "*_left_WM_Flat_77_44_114_Rad45.off")
     seen = {}
 
     def answer():
@@ -2086,11 +2125,10 @@ def test_import_flat_shows_mrflatviewers_preview(win, qtbot):
         dlg = dialogs[0]
         h = win._ui.current_scene(VW.FLAT_PREVIEW_WINDOW)
         seen["preview"] = h is not None and h.window.isVisible()
-        _choose(dlg, "innerCoordsFileName", "0017b_left_Inf.off")
+        _choose(dlg, "innerCoordsFileName", inflated)
         seen["inner"] = h is not None and h.scene.items[0].vertices.shape == (140663, 3)
         dlg.reject()
     QtCore.QTimer.singleShot(200, answer)
-    flat = os.path.join(sr, "x0017b_left_WM_Flat_77_44_114_Rad45.off")
     assert SURF.import_flat(win.v, flat) is None
     assert seen == {"preview": True, "inner": True}
     assert win._ui.current_scene(VW.FLAT_PREVIEW_WINDOW) is None
@@ -2155,7 +2193,7 @@ def test_a_typed_angle_moves_the_view_back_after_a_mouse_turn(win, qtbot):
     from mrpytools.plot import viewers as VW
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
     view_set(win.v, "curBase", 1)
     view_set(win.v, "baseCoordMapPath", sr)
     win._update_registered_actions()
@@ -2189,7 +2227,8 @@ def test_import_dialog_floats_beside_its_preview(win, qtbot):
     from mrpytools.plot import viewers as VW
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
+    wm = _example_data.find_one(sr, "*_left_WM.off")
     seen = {}
 
     def answer():
@@ -2205,7 +2244,7 @@ def test_import_dialog_floats_beside_its_preview(win, qtbot):
                     preview_enabled=h is not None and h.window.isEnabled())
         dlg.reject()
     QtCore.QTimer.singleShot(200, answer)
-    assert SURF.import_surface(win.v, os.path.join(sr, "0017b_left_WM.off")) is None
+    assert SURF.import_surface(win.v, wm) is None
     assert seen == {"modality": QtCore.Qt.WindowModality.NonModal, "window_enabled": False,
                     "dialog_enabled": True, "busy": True, "can_end": False,
                     "preview_enabled": True}
@@ -2222,7 +2261,7 @@ def test_closing_the_window_closes_the_viewers(win, qtbot):
     from mrpytools.plot import viewers as VW
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip(NO_SURFRELAX)
     view_set(win.v, "baseCoordMapPath", sr)
     win._update_registered_actions()
     win._registered_actions["flatViewerMenuItem"].trigger()
@@ -2395,20 +2434,22 @@ def _mouse(kind, pos):
 
 
 @pytest.mark.session
-def test_surface_display_draws_a_multidisplayed_surface_translucent(win, qtbot):
-    """0017b_left_WM with 0017b_right_WM multiDisplayed at baseAlpha 0.5 (the mlrAnatomy panel's
-    settings): the surface display is gui/mainscene.py's scene drawn by the scene renderer -- two
-    surface meshes, the current one opaque, pickable and pushed back for what lies on it, the other
-    translucent (its colours' alpha 0.5), drawn after the opaque items without writing depth --
-    and the canvas shows it, frame after frame: the current surface itself (drawn with the other
-    one hidden, and under the middle of the view), and the translucent one over it."""
+def test_surface_display_draws_a_multidisplayed_surface_translucent(win, qtbot, session_dir):
+    """The left white-matter surface with the right one multiDisplayed at baseAlpha 0.5 (the
+    mlrAnatomy panel's settings): the surface display is gui/mainscene.py's scene drawn by the
+    scene renderer -- two surface meshes, the current one opaque, pickable and pushed back for
+    what lies on it, the other translucent (its colours' alpha 0.5), drawn after the opaque items
+    without writing depth -- and the canvas shows it, frame after frame: the current surface
+    itself (drawn with the other one hidden, and under the middle of the view), and the
+    translucent one over it."""
     from mrpytools.core.view import view_get, view_set
     from mrpytools.gui.sceneview import SurfaceMesh, visual_gl_states
+    right = _example_anatomy_name(session_dir, "*_right_WM.hdr")       # base 2
     view_set(win.v, "baseMultiDisplay", 1, 2)
     view_set(win.v, "baseAlpha", 0.5, 2)
     drawer = _show_surface(win, qtbot)
     meshes = [d for d in drawer._drawn if isinstance(d.visual, SurfaceMesh)]
-    assert [d.item.tag for d in meshes[:2]] == ["surface", "altBase:0017b_right_WM"]
+    assert [d.item.tag for d in meshes[:2]] == ["surface", "altBase:" + right]
     cur, alt = meshes[0], meshes[1]
     assert drawer._drawn[0] is cur and cur.item.pickable and not cur.item.translucent
     assert visual_gl_states(cur.visual)[0]["polygon_offset_fill"] is True
@@ -2514,14 +2555,15 @@ def test_surface_sliders_and_a_mouse_turn_move_only_the_camera(win, qtbot, monke
 
 
 @pytest.mark.session
-def test_multi_axis_3d_panel_draws_a_surface_with_the_slices(win, qtbot):
-    """The tseries volume in the multi-axis display with 0017b_left_WM multiDisplayed: the 3-D
-    panel is gui/mainscene.py's multi_axis_scene drawn by the scene renderer bound to the panel's
-    ViewBox -- the three slice planes (pushed back for their ROI lines) and the surface; the camera
-    is fixed in mode 1 and turns in the 3-D-only mode 2 (rotate3d), not while Interrogate Overlay
-    is on."""
+def test_multi_axis_3d_panel_draws_a_surface_with_the_slices(win, qtbot, session_dir):
+    """The tseries volume in the multi-axis display with the left white-matter surface
+    multiDisplayed: the 3-D panel is gui/mainscene.py's multi_axis_scene drawn by the scene
+    renderer bound to the panel's ViewBox -- the three slice planes (pushed back for their ROI
+    lines) and the surface; the camera is fixed in mode 1 and turns in the 3-D-only mode 2
+    (rotate3d), not while Interrogate Overlay is on."""
     from mrpytools.core.view import view_set
     from mrpytools.gui.sceneview import visual_gl_states
+    alt_tag = "altBase:" + _example_anatomy_name(session_dir, "*_left_WM.hdr")    # base 1
     view_set(win.v, "baseMultiDisplay", 1, 1)
     win.basePopup.setCurrentIndex(4)
     win.basePopup.activated.emit(4)                    # tseries volume
@@ -2531,17 +2573,17 @@ def test_multi_axis_3d_panel_draws_a_surface_with_the_slices(win, qtbot):
     qtbot.waitUntil(lambda: iv.multi_scene() is not None, timeout=20000)
     drawer = iv.multi.drawer
     tags = [getattr(d.item, "tag", "") for d in drawer._drawn]
-    assert tags[0] == "slice:3" and {"slice:2", "slice:1", "altBase:0017b_left_WM"} <= set(tags)
+    assert tags[0] == "slice:3" and {"slice:2", "slice:1", alt_tag} <= set(tags)
     plane = drawer._drawn[0]
     assert visual_gl_states(plane.visual)[0]["polygon_offset_fill"] is True
-    alt = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == "altBase:0017b_left_WM")
+    alt = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == alt_tag)
     assert type(alt.visual).__name__ == "SurfaceMesh"
     assert alt.visual.mesh_data.get_vertices().shape[0] > 100000
     assert drawer.view is iv.multi._views["3d"] and not drawer.cam.interactive
     win._do_set("baseMultiAxis", 2)                    # (a new grid: a new drawer)
     qtbot.waitUntil(lambda: iv.multi.drawer.cam.interactive, timeout=20000)
     drawer = iv.multi.drawer
-    assert "altBase:0017b_left_WM" in [getattr(d.item, "tag", "") for d in drawer._drawn]
+    assert alt_tag in [getattr(d.item, "tag", "") for d in drawer._drawn]
     win._interrogate_action.trigger()
     assert not drawer.cam.interactive
     win._interrogate_action.trigger()
@@ -2552,11 +2594,11 @@ def test_multi_axis_3d_panel_draws_a_surface_with_the_slices(win, qtbot):
 
 @pytest.mark.session
 def test_surface_contours_on_a_volume_slice(win, qtbot):
-    """The example session's mrLastView.mat sets baseMultiDisplayContours for 0017b_left_WM: on the
-    tseries volume (its restored slice 102 cuts the hemisphere) the image shows the surface's
-    contours (refresh_display's surfaceContours) as line strips, one line visual per colour (WM/GM
-    and GM/CSF), with line's default width, drawn under the ROI lines; in multi-axis mode 1 the
-    2-D panels draw theirs."""
+    """The example session's mrLastView.mat sets baseMultiDisplayContours for the left
+    white-matter surface: on the tseries volume (its restored slice 102 cuts the hemisphere) the
+    image shows the surface's contours (refresh_display's surfaceContours) as line strips, one
+    line visual per colour (WM/GM and GM/CSF), with line's default width, drawn under the ROI
+    lines; in multi-axis mode 1 the 2-D panels draw theirs."""
     from mrpytools.render.display import refresh_display
     from mrpytools.render.surfcontours import CONTOUR_LINE_WIDTH
     win.basePopup.setCurrentIndex(4)
@@ -2661,7 +2703,7 @@ def test_without_a_plugin_panel_the_image_keeps_the_width(win):
 
 
 @pytest.mark.session
-def test_mlranatomy_panel_is_docked_right_of_the_image(anat_win, qtbot):
+def test_mlranatomy_panel_is_docked_right_of_the_image(anat_win, qtbot, session_dir):
     """mlrAnatomy's panel as MATLAB shows it: in a column right of the image, 0.25 of the window
     wide, at its top and 0.49 of its height (size 0.5 less MATLAB's margins), each control a
     native widget at its normalized Position (y from the panel's bottom); the popup lists the
@@ -2695,7 +2737,8 @@ def test_mlranatomy_panel_is_docked_right_of_the_image(anat_win, qtbot):
         assert abs((inner.y() + inner.height() - g.y() - g.height()) / inner.height() - y) < 0.01, tag
         assert abs(g.height() / inner.height() - ht) < 0.01, tag
     combo = frame.widget("multiBaseListbox")
-    assert [combo.itemText(i) for i in range(combo.count())] == ["0017b_left_WM", "0017b_right_WM"]
+    assert [combo.itemText(i) for i in range(combo.count())] == \
+        [_example_anatomy_name(session_dir, f"*_{h}_WM.hdr") for h in ("left", "right")]
     assert combo.currentIndex() == 0
     assert frame.widget("multiBaseAlphaSlider").isVisible()
     assert not frame.widget("mlrAnatomyRotateAroundSlider").isVisible()
@@ -2703,14 +2746,16 @@ def test_mlranatomy_panel_is_docked_right_of_the_image(anat_win, qtbot):
 
 
 @pytest.mark.session
-def test_mlranatomy_panel_controls_set_the_selected_surface(anat_win, qtbot):
+def test_mlranatomy_panel_controls_set_the_selected_surface(anat_win, qtbot, session_dir):
     """The panel's widgets run the plugin's callbacks (core/panels.py user_edit) on the surface
-    the popup selects (0017b_left_WM, base 1): ticking MultiDisplay sets its baseMultiDisplay --
-    with the other surface current it is drawn with it, a second mesh --; 0.5 typed in the Alpha
-    box (Return) sets baseAlpha and moves the slider; the Overlay popup sets baseOverlay."""
+    the popup selects (the left white-matter surface, base 1): ticking MultiDisplay sets its
+    baseMultiDisplay -- with the other surface current it is drawn with it, a second mesh --; 0.5
+    typed in the Alpha box (Return) sets baseAlpha and moves the slider; the Overlay popup sets
+    baseOverlay."""
     from PySide6 import QtCore
     from mrpytools.core.view import view_get
     from mrpytools.gui.sceneview import SurfaceMesh
+    left = _example_anatomy_name(session_dir, "*_left_WM.hdr")
     w = anat_win
     frame = _panel_shown(w, qtbot)
     box = frame.widget("multiBaseCheckbox")
@@ -2724,8 +2769,8 @@ def test_mlranatomy_panel_controls_set_the_selected_surface(anat_win, qtbot):
     assert view_get(w.v, "baseMultiDisplay", 1) and box.isChecked()
     drawer = _show_surface(w, qtbot, base=2)
     tags = [d.item.tag for d in drawer._drawn if isinstance(d.visual, SurfaceMesh)]
-    assert tags[0] == "surface" and "altBase:0017b_left_WM" in tags
-    assert frame.widget("multiBaseListbox").currentText() == "0017b_left_WM"    # (kept)
+    assert tags[0] == "surface" and "altBase:" + left in tags
+    assert frame.widget("multiBaseListbox").currentText() == left               # (kept)
     edit, slider = frame.widget("multiBaseAlphaEdit"), frame.widget("multiBaseAlphaSlider")
     edit.setText("0.5")
     qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
@@ -2815,7 +2860,7 @@ def test_file_menus_hold_the_registry_sections_with_the_plugins_items(anat_win, 
 
 
 @pytest.mark.session
-def test_make_plane_and_the_plane_controls(anat_win, qtbot, monkeypatch):
+def test_make_plane_and_the_plane_controls(anat_win, qtbot, monkeypatch, session_dir):
     """File > Base anatomy > Make plane with one volume base (the tseries base): no dialog, the
     plane base '<name>Plane' installed and current; chosen in the popup, it shows the plane
     controls (X selected, 0.0). A click in the rotate slider's trough (+15 degrees: MATLAB's
@@ -2824,22 +2869,23 @@ def test_make_plane_and_the_plane_controls(anat_win, qtbot, monkeypatch):
     from PySide6 import QtWidgets
     import mrpytools.plugins.mlrAnatomy as anat
     from mrpytools.core.view import view_get
+    tseries = os.path.splitext(_example_tseries_file(session_dir))[0]
+    surfaces = [_example_anatomy_name(session_dir, f"*_{h}_WM.hdr") for h in ("left", "right")]
     w = anat_win
     frame = _panel_shown(w, qtbot)
-    assert anat.plane_dialog_list(w.v) == ["tseries-180216-092303"]
+    assert anat.plane_dialog_list(w.v) == [tseries]
     asked = []
     monkeypatch.setattr(w._ui, "params_dialog", lambda *a, **k: asked.append(a))
     n = int(view_get(w.v, "numBase"))
     w._update_registered_actions()
     w._registered_actions["mlrAnatomyMakePlaneBase"].trigger()
-    name = "tseries-180216-092303Plane"
+    name = tseries + "Plane"
     assert asked == [] and int(view_get(w.v, "numBase")) == n + 1
     assert view_get(w.v, "baseName") == name and int(view_get(w.v, "baseType")) == 2
     assert w.statusBar().currentMessage() == f"Made plane base: {name}"
     qtbot.waitUntil(lambda: w.basePopup.currentText() == name, timeout=5000)
     combo = frame.widget("multiBaseListbox")
-    assert [combo.itemText(i) for i in range(combo.count())] == \
-        ["0017b_left_WM", "0017b_right_WM", name]
+    assert [combo.itemText(i) for i in range(combo.count())] == surfaces + [name]
     assert combo.currentIndex() == 0                     # (the selection stays: MATLAB's)
     assert not frame.widget("mlrAnatomyRotateAroundSlider").isVisible()
     combo.setCurrentIndex(2)
@@ -3111,12 +3157,13 @@ def test_multi_axis_panels_map_the_pointer_to_their_slice(win, qtbot):
 
 
 @pytest.mark.session
-def test_multi_axis_translucent_surface_frames(win, qtbot):
+def test_multi_axis_translucent_surface_frames(win, qtbot, session_dir):
     """A translucent multiDisplay surface (baseAlpha 0.5) in the multi-axis display: frame after
     frame the same picture (the depth buffer clears although the surface writes no depth), and
     the surface changes the bottom-right (3-D) panel only."""
     from mrpytools.core.view import view_set
     from mrpytools.gui.sceneview import visual_gl_states
+    alt_tag = "altBase:" + _example_anatomy_name(session_dir, "*_left_WM.hdr")    # base 1
     view_set(win.v, "baseMultiDisplay", 1, 1)
     view_set(win.v, "baseAlpha", 0.5, 1)
     win.basePopup.setCurrentIndex(4)
@@ -3127,7 +3174,7 @@ def test_multi_axis_translucent_surface_frames(win, qtbot):
     qtbot.waitUntil(lambda: iv.multi_scene() is not None, timeout=20000)
     qtbot.wait(100)
     mv = iv.multi
-    alt = next(d for d in mv.drawer._drawn if getattr(d.item, "tag", "") == "altBase:0017b_left_WM")
+    alt = next(d for d in mv.drawer._drawn if getattr(d.item, "tag", "") == alt_tag)
     assert alt.item.translucent and visual_gl_states(alt.visual)[0]["depth_mask"] is False
     a, b = mv.canvas.render(), mv.canvas.render()
     assert np.array_equal(a, b)
@@ -3196,7 +3243,7 @@ def test_scene_window_drag_back_is_a_turn_not_a_click(win, qtbot):
 
 
 @pytest.mark.session
-def test_scene_mesh_vispy_draws_with_vispys_mesh(win, qtbot, monkeypatch):
+def test_scene_mesh_vispy_draws_with_vispys_mesh(win, qtbot, monkeypatch, session_dir):
     """The safety valve MRPY_SCENE_MESH=vispy (gui/sceneview.py SCENE_MESH, set here on the
     module): the surface display draws every mesh -- the surface, the translucent multiDisplay
     surface, the ROI patch -- with vispy's own MeshVisual, and the canvas shows the surface;
@@ -3206,6 +3253,7 @@ def test_scene_mesh_vispy_draws_with_vispys_mesh(win, qtbot, monkeypatch):
     from mrpytools.core.view import view_get, view_set
     from mrpytools.gui import sceneview
     from mrpytools.plot.scene3d import Mesh
+    alt_tag = "altBase:" + _example_anatomy_name(session_dir, "*_right_WM.hdr")   # base 2
     monkeypatch.setattr(sceneview, "SCENE_MESH", "vispy")
     view_set(win.v, "baseMultiDisplay", 1, 2)
     view_set(win.v, "baseAlpha", 0.5, 2)
@@ -3226,12 +3274,12 @@ def test_scene_mesh_vispy_draws_with_vispys_mesh(win, qtbot, monkeypatch):
     view_set(win.v, "overlayMax", (clip[0] + clip[1]) / 2)
     win.refresh()
     assert drawer._drawn[0].visual is visual             # recoloured (vispy uploads it again)
-    alt = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == "altBase:0017b_right_WM")
+    alt = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == alt_tag)
     old = alt.visual
     turned = (float(view_get(win.v, "rotateSurface")) + 90.0) % 360.0
     win.rotateSE.committed.emit(turned, False)           # the translucent surface's faces
     assert next(d for d in drawer._drawn
-                if getattr(d.item, "tag", "") == "altBase:0017b_right_WM").visual is not old
+                if getattr(d.item, "tag", "") == alt_tag).visual is not old
     assert drawer._drawn[0].visual is visual
 
 
@@ -3243,9 +3291,9 @@ def _make_plane(w, qtbot, monkeypatch):
     from mrpytools.core.view import view_get
     frame = _panel_shown(w, qtbot)
     monkeypatch.setattr(w._ui, "params_dialog", lambda *a, **k: None)
+    name = os.path.splitext(_example_tseries_file(view_get(w.v, "homeDir")))[0] + "Plane"
     w._update_registered_actions()
     w._registered_actions["mlrAnatomyMakePlaneBase"].trigger()
-    name = "tseries-180216-092303Plane"
     num = int(view_get(w.v, "baseNum", name))
     combo = frame.widget("multiBaseListbox")
     i = combo.findText(name)
@@ -4317,14 +4365,15 @@ def test_roi_menu_convert_cortical_depth(win, qtbot):
 
 
 @pytest.mark.session
-def test_roi_menu_convert_coordinates(win, qtbot, monkeypatch):
+def test_roi_menu_convert_coordinates(win, qtbot, monkeypatch, session_dir):
     """ROI > Convert > Convert coordinates: 'Select ROIs to convert' -- destinationSpace lists
-    the five bases and 'current scan', lV1's space reads 'Current Base (x0017b_left_...)' as
-    greyed text --; OK with 'current scan' and lV1 ticked: a copy, named in newROI's dialog
+    the five bases and 'current scan', lV1's space reads 'Current Base (<the left flat's name>)'
+    as greyed text --; OK with 'current scan' and lV1 ticked: a copy, named in newROI's dialog
     (answered lV1_scan), in the scan's voxels."""
     from mrpytools.core.roi_coords import get_roi_coordinates
     from mrpytools.core.view import view_get
     from mrpytools.roi import convert as RCV
+    flat = _example_anatomy_name(session_dir, "*_left_WM_Flat_77_44_114_Rad45.hdr")
     monkeypatch.setattr(QtUI, "ask_params",
                         lambda self, t, i, d=None: {"roiName": "lV1_scan", "replace": 0})
     seen = {}
@@ -4342,7 +4391,7 @@ def test_roi_menu_convert_coordinates(win, qtbot, monkeypatch):
     act.trigger()
     assert not pending
     assert seen["spaces"] == view_get(win.v, "baseNames") + ["current scan"]
-    assert seen["space"] == ("Current Base (x0017b_left_WM_Flat_77_44_114_Rad45)", False)
+    assert seen["space"] == (f"Current Base ({flat})", False)
     assert view_get(win.v, "roiNames") == ["lV1", "lV1_scan"]
     want, _ = get_roi_coordinates(win.v, 1, None)
     np.testing.assert_array_equal(view_get(win.v, "roiCoords", 2)[:3], want)
@@ -4502,7 +4551,7 @@ def win2(win):
 
 
 @pytest.mark.session
-def test_new_window_opens_a_second_view_of_the_session(win2, qtbot):
+def test_new_window_opens_a_second_view_of_the_session(win2, qtbot, session_dir):
     """Window > New Window is mrOpenWindow('',[]) (mrLoadRetGUI.m:1777): a second window with a
     view of its own on the same session -- the first Anatomy/*.img (the left WM surface), the
     last group (Retinotopy), no analyses or ROIs -- sharing the first window's user interface,
@@ -4518,7 +4567,7 @@ def test_new_window_opens_a_second_view_of_the_session(win2, qtbot):
     assert mlr.ui is win._ui and w2._ui is win._ui and list(win._ui.windows) == [win, w2]
     assert w2._jobs is win._jobs and w2.gui_state is not win.gui_state
     assert v2 is not v1 and v2.s.figure is w2 and v2.view_num == len(mlr.views) > v1.view_num
-    assert view_get(v2, "baseNames") == ["0017b_left_WM"]
+    assert view_get(v2, "baseNames") == [_example_anatomy_name(session_dir, "*_left_WM.hdr")]
     assert view_get(v2, "groupName") == "Retinotopy" == w2.groupPopup.currentText()
     assert view_get(v2, "numberofAnalyses") == 0 and view_get(v2, "numberofROIs") == 0
     assert w2.overlayList.count() == 0 and w2.roiList.count() == 0
@@ -5089,7 +5138,7 @@ def test_use_current_scan_and_export_surface_items(win, qtbot, monkeypatch, tmp_
     loaded = name in [view_get(win.v, "baseName", b) for b in range(1, n + 1)]
     acts["useCurrentScanMenuItem"].trigger()
     # the example session's views hold a base made from that time series already (mrLastView:
-    # tseries-180216-092303), so MATLAB's newBase asks for another name
+    # the tseries base), so MATLAB's newBase asks for another name
     assert asked == ["Choose which frame of 4D file. 0 for mean"] + ([unique] if loaded else [])
     new_name = name + "_scan" if loaded else name
     assert view_get(win.v, "numBase") == n + 1 and view_get(win.v, "baseName") == new_name
@@ -5409,7 +5458,7 @@ def _print_like_figure():
                  backgroundcolor=(0, 0, 0), fontsize=10)
     line = Trace(np.array([5.5, 5.5, np.nan, 5.5, 15.5]), np.array([5.5, 15.5, np.nan, 15.5, 15.5]),
                  "line", (1, 1, 0), width=2)
-    panel = Panel(0, 0, title="s0017: print", title_color=(1, 1, 1), image=Image(img),
+    panel = Panel(0, 0, title="s0123: print", title_color=(1, 1, 1), image=Image(img),
                   equal=True, axis_off=True, traces=[line], texts=[label], colorbar=cb)
     return FigureSpec("Print figure", 1, 1, [panel], font_size=16, bgcolor=(0, 0, 0))
 
@@ -5428,7 +5477,7 @@ def test_graph_window_draws_the_print_figure_and_saves_it(bare_ui, qtbot, tmp_pa
     qtbot.wait(200)
     assert w.layout_widget.backgroundBrush().color().getRgb()[:3] == (0, 0, 0)
     plot = w.plots[0]
-    assert plot.titleLabel.text == "s0017: print"
+    assert plot.titleLabel.text == "s0123: print"
     assert plot.titleLabel.opts["color"] == (255, 255, 255)
     bars = [it for it in w._items[0].items if isinstance(it, pg.PlotItem) and it is not plot]
     assert len(bars) == 1
@@ -5767,7 +5816,7 @@ def _field(dlg, name):
 
 
 @pytest.mark.session
-def test_view_in_mlrvol_item(win, qtbot, monkeypatch):
+def test_view_in_mlrvol_item(win, qtbot, monkeypatch, session_dir):
     """Edit > Scan > View in mlrVol on the restored Averages scan: the figure -- three views of
     the middle voxel, titled '<file>: Sagittal (54x204)' ..., labelled by the qform's directions
     -- and the 'mlrVol coordinates' dialog (X, Y, Z, Volume, Value, the 'Mag' extra fields, the
@@ -5778,6 +5827,7 @@ def test_view_in_mlrvol_item(win, qtbot, monkeypatch):
     pytest.importorskip("pyqtgraph")
     from pyqtgraph import ImageItem
     from mrpytools.plot import mlrvol as MV
+    tseries = _example_tseries_file(session_dir)          # the restored Averages scan's file
     win._update_registered_actions()
     act = win._registered_actions["scanViewInMlrVolMenuItem"]
     assert act.isEnabled() and act.text() == "View in mlrVol"
@@ -5786,11 +5836,11 @@ def test_view_in_mlrvol_item(win, qtbot, monkeypatch):
     h = disp.handle
     gw = h.window
     qtbot.waitUntil(gw.isVisible, timeout=10000)
-    assert gw.windowTitle() == "mlrVol: tseries-180216-092303.img"
+    assert gw.windowTitle() == f"mlrVol: {tseries}"
     assert [_title(p) for p in gw.plots] == [
-        "tseries-180216-092303.img: Sagittal (54x204)",
-        "tseries-180216-092303.img: Coronal (168x204)",
-        "tseries-180216-092303.img: Axial (168x54)"]
+        f"{tseries}: Sagittal (54x204)",
+        f"{tseries}: Coronal (168x204)",
+        f"{tseries}: Axial (168x54)"]
     imgs = [[it for it in p.items if isinstance(it, ImageItem)][0].image for p in gw.plots]
     assert [i.shape for i in imgs] == [(204, 54, 3), (204, 168, 3), (54, 168, 3)]
     import html
@@ -5798,7 +5848,7 @@ def test_view_in_mlrvol_item(win, qtbot, monkeypatch):
         "left <- X -> right", "inferior <- Y -> superior"]
     dlg = _mlrvol_dialog(win, "mlrVol coordinates")
     assert dlg is not None and dlg is disp.coord_dialog
-    assert dlg.windowTitle() == "mlrVol coordinates: tseries-180216-092303.img"
+    assert dlg.windowTitle() == f"mlrVol coordinates: {tseries}"
     assert [_field(dlg, n).text() for n in ("X", "Y", "Z", "Volume")] == ["84", "102", "27", "80"]
     assert _field(dlg, "Value").text() == "" and not _field(dlg, "Value").isEnabled()
     assert "Mag X" in dlg._rows and dlg._rows["animateVolume"].text() == "Animate Volume"
@@ -5988,13 +6038,14 @@ def _type_into(dlg, name, text):
 
 
 def _example_flat_with_local_surfaces(win):
-    """The restored flat base, its coordMap path set to the local s0017b surfRelax (in memory:
-    the window is read-only). Returns the folder, or skips."""
+    """The restored flat base, its coordMap path set to the example subject's local surfRelax
+    folder (in memory: the window is read-only). Returns the folder, or skips."""
     from mrpytools.core.view import view_get, view_set
     sr = _local_surfrelax()
     if sr is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
-    assert view_get(win.v, "baseName") == "x0017b_left_WM_Flat_77_44_114_Rad45"
+        pytest.skip(NO_SURFRELAX)
+    assert view_get(win.v, "baseName") == _example_anatomy_name(
+        view_get(win.v, "homeDir"), "*_left_WM_Flat_77_44_114_Rad45.hdr")
     view_set(win.v, "baseCoordMapPath", sr)
     return sr
 
@@ -6010,6 +6061,7 @@ def test_make_flat_click_shows_mrflatviewer_beside_its_dialog(win, qtbot):
     from PySide6 import QtCore
     from mrpytools.plot import viewers as VW
     sr = _example_flat_with_local_surfaces(win)
+    patch = _surfrelax_prefix(sr) + "_left_WM_Flat_%d_%d_%d_Rad45.off"   # makeFlat's name
     before = sorted(os.listdir(sr))
     row, col = _choose_make_flat(win)
     seen = {}
@@ -6027,8 +6079,7 @@ def test_make_flat_click_shows_mrflatviewer_beside_its_dialog(win, qtbot):
             seen["outer"] = h.scene.items[0].vertices.shape == (140663, 3)
             _type_into(dlg, "radius", "45")
             v = dlg.values()
-            seen["renamed"] = v["flatFileName"] == "0017b_left_WM_Flat_%d_%d_%d_Rad45.off" % (
-                v["x"], v["y"], v["z"])
+            seen["renamed"] = v["flatFileName"] == patch % (v["x"], v["y"], v["z"])
             _choose(dlg, "whichSurface", "Patch")
             cam = h.scene.camera
             n45 = h.scene.items[0].vertices.shape[0]
@@ -6038,8 +6089,7 @@ def test_make_flat_click_shows_mrflatviewer_beside_its_dialog(win, qtbot):
             _type_into(dlg, "x", "%g" % typed)
             w = dlg.values()
             seen["snapped"] = (w["x"] != typed and w["x"] == round(w["x"]),
-                               w["flatFileName"] == "0017b_left_WM_Flat_%d_%d_%d_Rad45.off" % (
-                                   w["x"], w["y"], w["z"]))
+                               w["flatFileName"] == patch % (w["x"], w["y"], w["z"]))
             seen["scene"] = h.scene.items[0].vertices.shape[0] > 0
         finally:
             dlg.reject()
@@ -6056,13 +6106,14 @@ def test_make_flat_click_shows_mrflatviewer_beside_its_dialog(win, qtbot):
 @pytest.mark.session
 def test_make_flat_viewer_values_and_the_second_dialog(win, qtbot):
     """makeFlat on the restored flat base at MATLAB's click (78, 45, 115): the dialog opens with
-    MATLAB's name and start point; radius 45 gives MATLAB's patch name (x0017b_..._Rad45 after
-    fixBadChars); OK closes the viewer before makeFlat's second dialog, whose Cancel ends
+    MATLAB's name and start point; radius 45 gives MATLAB's patch name (x<subject>_..._Rad45
+    after fixBadChars); OK closes the viewer before makeFlat's second dialog, whose Cancel ends
     makeFlat (nothing written)."""
     from PySide6 import QtCore, QtWidgets
     from mrpytools.analysis import makeflat as MF
     from mrpytools.plot import viewers as VW
     sr = _example_flat_with_local_surfaces(win)
+    prefix = _surfrelax_prefix(sr)                       # the subject's, in its file names
     before = sorted(os.listdir(sr))
     seen = {}
 
@@ -6088,8 +6139,9 @@ def test_make_flat_viewer_values_and_the_second_dialog(win, qtbot):
             QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
     QtCore.QTimer.singleShot(200, first)
     assert MF.prepare_make_flat(win.v, base_coords=[78.0, 45.0, 115.0]) is None
-    assert seen == {"start": (77.0, 44.0, 114.0, 75.0, "0017b_left_WM_Flat_77_44_114_Rad75.off"),
-                    "name": "0017b_left_WM_Flat_77_44_114_Rad45.off", "viewer closed": True}
+    assert seen == {"start": (77.0, 44.0, 114.0, 75.0,
+                              prefix + "_left_WM_Flat_77_44_114_Rad75.off"),
+                    "name": prefix + "_left_WM_Flat_77_44_114_Rad45.off", "viewer closed": True}
     assert sorted(os.listdir(sr)) == before and win.isEnabled()
 
 

@@ -1,7 +1,7 @@
 """tools/prf_v1_truths.py (true pRF parameters for the model-recovery simulation, from fits to his
-V1 voxels) on his retinotopy session, read only -- skipped unless the session and the FreeSurfer
-subject CBPatient4_7T are there (MRPY_TEST_PRF_SESSION, MRPY_TEST_FREESURFER; the sandbox's
-tools/sandbox_tests.sh sets both when they are mounted):
+V1 voxels) on his retinotopy session, read only -- skipped unless the 7T retinotopy session and
+the 7T subject's FreeSurfer folder are there (MRPY_TEST_PRF_SESSION, MRPY_TEST_FREESURFER:
+tests/_example_data.py):
 
 * the V1 conversion -- both hemispheres' labels in the Concatenation scan, the session's own
   right surface base equal to the port's import of the same surfaces (MATLAB's offset), the
@@ -38,14 +38,15 @@ def _tool():
 
 @pytest.fixture(scope="module")
 def subject_dir():
-    p = os.environ.get("MRPY_TEST_FREESURFER") or \
-        os.path.expanduser("~/dataLocal/freesurfer/CBPatient4_7T")
+    from _example_data import data_path
+    p = data_path("MRPY_TEST_FREESURFER")
     for hemi in ("lh", "rh"):
-        if not os.path.isfile(os.path.join(p, "label", "%s.V1_exvivo.thresh.label" % hemi)):
-            pytest.skip("FreeSurfer subject CBPatient4_7T with its V1 labels not available "
-                        "(MRPY_TEST_FREESURFER)")
+        if p is None or not os.path.isfile(os.path.join(p, "label",
+                                                        "%s.V1_exvivo.thresh.label" % hemi)):
+            pytest.skip("the 7T subject's FreeSurfer folder with its V1 labels not available "
+                        "(MRPY_TEST_FREESURFER: tests/_example_data.py)")
     if not os.path.isdir(os.path.join(p, "surfRelax")):
-        pytest.skip("CBPatient4_7T has no surfRelax folder")
+        pytest.skip("the 7T subject's FreeSurfer folder has no surfRelax folder")
     return p
 
 
@@ -162,6 +163,19 @@ def test_v1_truths_two_voxels(prf_session_dir, subject_dir, tmp_path, capsys):
     assert m["voxels"] == doc["voxels"] and m["summary"] == doc["summary"]
     assert len(m["merged"]) == 2 and m["missing"] == {"gaussian": 0, "gaussian-css": 0}
     assert m["dataUnchanged"] is True
+
+
+def test_session_and_subject_have_no_built_in_default(monkeypatch):
+    """--session and --subject default to the folders MRPY_TEST_PRF_SESSION and
+    MRPY_TEST_FREESURFER name (the repository names no data path); without them the tool stops
+    before reading anything, saying which option is missing."""
+    tool = _tool()
+    monkeypatch.setattr(tool, "DEFAULT_SESSION", None)
+    monkeypatch.setattr(tool, "DEFAULT_SUBJECT", None)
+    with pytest.raises(SystemExit, match="--session"):
+        tool.main(["--subject", "somewhere"])
+    with pytest.raises(SystemExit, match="--subject"):
+        tool.main(["--session", "somewhere"])
 
 
 def test_noise_helpers():

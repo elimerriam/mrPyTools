@@ -1,7 +1,7 @@
 # 02 — How mrLoadRet renders the display (engineering notes for a GPU re-implementation)
 
 Source studied: `~/proj/mrTools` (read-only). Paths below are relative to `mrTools/mrLoadRet/` unless stated
-otherwise. `file:N` = line N. Example data: `~/data/s001720171026`.
+otherwise. `file:N` = line N. Example data: the example session (a retinotopy session).
 
 Conventions used in these notes
 - **base coords** are 1-based voxel indices `[i j k]` into `base.data` (MATLAB array order, dim1 = row).
@@ -309,7 +309,7 @@ display vertex = [vtcs(:,2) vtcs(:,1) vtcs(:,3)]     # x/y swapped → plot X = 
 tris = coordMap.tris (1-based)
 ```
 **Gotcha (verified on the example)**: `innerVtcs == innerCoords` (WM), but **`outerVtcs` is the
-*display* outer surface, which here is the inflated surface** (`outerSurfaceFileName = 0017b_left_Inf.off`;
+*display* outer surface, which here is the inflated surface** (`outerSurfaceFileName = *_left_Inf.off`;
 the mean |outerVtcs − innerVtcs| is 53.7 mm, while |outerCoords − innerCoords| is 2.7 mm). So the
 cortical-depth slider **morphs the drawn mesh** from WM (depth 0) toward the inflated surface (depth 1). At
 the default 0.5 the mesh is halfway. In contrast, overlay sampling uses `innerCoords`/`outerCoords`

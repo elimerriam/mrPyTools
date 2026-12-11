@@ -19,6 +19,7 @@ import types
 import numpy as np
 import pytest
 
+import _example_data
 import _reference as R
 from mrpytools.io import matfile
 from mrpytools.io.matfile import MatStruct
@@ -29,28 +30,36 @@ HEADER = "MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Sun Nov 22 17:18:29
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
-def _write_reference(path, *, meta=True, x=1.0, header=HEADER):
+def _write_reference(path, *, meta=True, x=1.0, header=HEADER,
+                     arguments=("~/data/example_session",)):
     """A reference file as a check script saves it: ``ref`` with ``ref.meta`` (referenceMeta.m)
     or, for an old one, ref.matlabVersion and ref.homeDir."""
     ref = MatStruct(x=x)
     if meta:
         ref.meta = MatStruct(matlabVersion="25.2.0.3360999 (R2025b) Update 7",
                              date="2026-11-22 17:17:49", computer="MACA64", script="alpha_check",
-                             arguments=np.array([["~/data/s001720171026"]], dtype=object),
-                             mrToolsDir="/Users/someone/proj/mrTools", mrToolsCommit=COMMIT,
+                             arguments=np.array([list(arguments)], dtype=object),
+                             mrToolsDir="/home/someone/proj/mrTools", mrToolsCommit=COMMIT,
                              mrToolsModified=True, mrLoadRetVersion=4.7,
                              mrPyToolsCommit="fedcba9876543210fedcba9876543210fedcba98",
                              mrPyToolsModified=False)
     else:
         ref.matlabVersion = "25.2.0.3360999 (R2025b) Update 7"
-        ref.homeDir = "/Users/someone/dataLocal/s001720171026"
+        ref.homeDir = "/home/someone/data/example_session"
     matfile.savemat(str(path), {"ref": ref}, header_text=header)
+
+
+def _no_data_sets(monkeypatch):
+    """No data set configured (tests/_example_data.py): what the tests see does not depend on the
+    computer's data."""
+    for name in R.DATA_NAMES:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     """Three fake suites in a temporary validation directory; the live tracker's records are
-    put back afterwards."""
+    put back afterwards. No data set is configured."""
     suites = {s.name: s for s in (
         R.Suite("alpha", "reference_alpha.mat", "alpha_check.m", "alpha_check('~/x')",
                 ("tests/test_alpha.py",)),
@@ -65,7 +74,34 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setitem(R.CONFIG, "suites", suites)
     monkeypatch.setattr(R.TRACKER, "loaded", {})
     monkeypatch.setattr(R.TRACKER, "required", False)
+    _no_data_sets(monkeypatch)
     return vdir
+
+
+@pytest.fixture
+def data_sets(tmp_path, monkeypatch):
+    """Data sets as a computer configures them (tests/_example_data.py), in a home folder of
+    the test's own: the example session ~/data/sess (also reached through the link ~/datalink),
+    its subject's surfRelax ~/fs/s9999z/surfRelax and a FreeSurfer subject ~/fs/Subj7_7T, with
+    files named as SurfRelax and mrTools name them; the 7T sessions not configured."""
+    home = tmp_path / "home"
+    session = home / "data" / "sess"
+    surfrelax = home / "fs" / "s9999z" / "surfRelax"
+    freesurfer = home / "fs" / "Subj7_7T"
+    for f in (session / "Anatomy" / "anat01_mr_0050.nii",
+              session / "Anatomy" / "tseries-123456-654321.nii",
+              surfrelax / "9999z_mprage_pp.img", surfrelax / "9999z_left_WM.off",
+              freesurfer / "surfRelax" / "Subj7_7T_right_WM.off", freesurfer / "surf" / "lh.white"):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"")
+    os.symlink(str(home / "data"), str(home / "datalink"))
+    monkeypatch.setenv("HOME", str(home))
+    _no_data_sets(monkeypatch)
+    monkeypatch.setenv("MRPY_TEST_SESSION", str(session))
+    monkeypatch.setenv("MRPY_TEST_SURFRELAX", str(surfrelax))
+    monkeypatch.setenv("MRPY_TEST_FREESURFER", str(freesurfer))
+    return types.SimpleNamespace(home=home, session=session, surfrelax=surfrelax,
+                                 freesurfer=freesurfer)
 
 
 # ----------------------------------------------------------------------------- the registry
@@ -96,13 +132,17 @@ def test_every_reference_test_goes_through_the_registry():
     assert not bad, "\n".join(bad)
 
 
-def test_the_suites():
+def test_the_suites(tmp_path, monkeypatch):
     readme = open(os.path.join(REPO, "README.md"), encoding="utf-8").read()
     for name, s in R.SUITES.items():
         script = os.path.join(REPO, "validation", s.script)
         assert os.path.isfile(script), s.script
         for t in s.tests:
             assert os.path.isfile(os.path.join(REPO, t)), t
+        # the data sets only as placeholders: the repository is public (tests/_example_data.py)
+        text = " ".join((s.command, s.first, s.notes))
+        assert not re.search(r"~/(?!proj/|\.)|/Users/|/home/", text), (name, text)
+        assert set(re.findall(r"\{(\w+)\}", text)) <= set(R.DATA_NAMES), (name, text)
         if s.matlab:
             assert s.file == f"reference_{name}.mat" and not s.sidecar
             assert s.command.startswith(s.script[:-2]), s.command
@@ -116,9 +156,15 @@ def test_the_suites():
             assert s.command in readme, f"README.md has no procedure for {s.script}"
             text = open(script, encoding="utf-8").read()
             assert s.file in text and s.sidecar in text, s.script
+    # the command with the example session's folder on this computer, or its placeholder
+    monkeypatch.setenv("MRPY_TEST_SESSION", str(tmp_path))
     assert R.missing_reason("phase4") == (
         "MATLAB reference 'phase4' missing: validation/reference_phase4.mat -- run "
-        "phase4_check('~/data/s001720171026') in MATLAB")
+        f"phase4_check('{R._home_short(str(tmp_path))}') in MATLAB")
+    monkeypatch.delenv("MRPY_TEST_SESSION")
+    assert R.missing_reason("phase4") == (
+        "MATLAB reference 'phase4' missing: validation/reference_phase4.mat -- run "
+        "phase4_check('<MRPY_TEST_SESSION>') in MATLAB")
     assert R.missing_reason(R.Suite("x", "reference_x.nii", "x_check.tcsh",
                                     "tcsh validation/x_check.tcsh", tool="AFNI",
                                     sidecar="reference_x.json")) == (
@@ -126,9 +172,16 @@ def test_the_suites():
         "validation/x_check.tcsh in the repository's folder (AFNI on the PATH)")
 
 
+def test_the_data_sets_are_example_datas():
+    """tests/_reference.py names the data sets of tests/_example_data.py (its own copy: it
+    runs without pytest in tools/reference_manifest.py)."""
+    assert R.DATA_NAMES == _example_data.NAMES
+
+
 def test_the_committed_manifest():
     """validation/reference_manifest.json: readable, entries only for registered suites, each
-    with the fields of tests/_reference.py ENTRY_FIELDS (a sidecar suite's also its own)."""
+    with the fields of tests/_reference.py ENTRY_FIELDS (a sidecar suite's also its own); its
+    arguments name no data folder (the data sets as $MRPY_TEST_...: the repository is public)."""
     path = os.path.join(REPO, "validation", "reference_manifest.json")
     doc = json.load(open(path, encoding="utf-8"))
     assert doc["format"] == R.MANIFEST_FORMAT and "--update" in doc["about"]
@@ -141,6 +194,10 @@ def test_the_committed_manifest():
         if R.SUITES[name].sidecar:
             assert e["sidecar"] == R.SUITES[name].sidecar
             assert re.fullmatch(r"[0-9a-f]{64}", e["sidecar_sha256"])
+        for a in e["arguments"] or []:
+            assert not a.startswith(("~", "/")) or a.startswith(("~/proj/", "/tmp/")), (name, a)
+            assert not a.startswith("$") or re.fullmatch(r"\$(\w+)(/.*)?", a).group(1) \
+                in R.DATA_NAMES, (name, a)
 
 
 # ----------------------------------------------------------------------------- the helper
@@ -172,11 +229,11 @@ def test_reference_loads_and_records_the_file(fake):
     assert rec["created"] == "2026-11-22 17:18:29" and rec["platform"] == "MACA64"
     assert rec["matlab_version"].startswith("25.2") and rec["mrtools_commit"] == COMMIT
     assert rec["mrtools_modified"] is True and rec["script"] == "alpha_check.m"
-    assert rec["arguments"] == ["~/data/s001720171026"]
+    assert rec["arguments"] == ["~/data/example_session"]
     _write_reference(fake / "reference_beta.mat", meta=False)
     old = R.file_record(str(fake / "reference_beta.mat"), ref=matfile.loadmat(
         str(fake / "reference_beta.mat"))["ref"])
-    assert old["mrtools_commit"] is None and old["arguments"] == ["~/dataLocal/s001720171026"]
+    assert old["mrtools_commit"] is None and old["arguments"] == ["~/data/example_session"]
     assert old["matlab_version"].startswith("25.2") and old["script"] is None
 
 
@@ -198,7 +255,7 @@ def test_the_manifest_tool(fake):
     a, b = doc["references"]["alpha"], doc["references"]["beta"]
     assert list(doc["references"]) == ["alpha", "beta"] and list(a) == list(R.ENTRY_FIELDS)
     assert a["mrtools_commit"] == COMMIT and a["mrtools_modified"] is True
-    assert a["arguments"] == ["~/data/s001720171026"] and a["created"] == "2026-11-22 17:18:29"
+    assert a["arguments"] == ["~/data/example_session"] and a["created"] == "2026-11-22 17:18:29"
     assert b["script"] == "beta_check.m" and b["mrtools_commit"] is None
     assert re.search(r"alpha\s+recorded", tool()[1])
     # the file made again: another hash (MATLAB's header holds the time), reported, not taken
@@ -219,6 +276,99 @@ def test_the_manifest_tool(fake):
     assert "beta" in json.load(open(fake / "reference_manifest.json"))["references"]
     assert "kept: another machine has the file" in tool()[1]
     assert tool("--update", "nonsense")[0] == 2
+
+
+# ----------------------------------------------------------------------------- the data sets
+def test_the_commands_name_this_computers_folders(data_sets, monkeypatch):
+    """A suite's text names the data sets by placeholder; what is shown has this computer's
+    folders in their place (a pattern after one: the file it finds), '~' for the home folder,
+    and '<MRPY_TEST_...>' for a data set not configured here."""
+    text = ("x_check('{MRPY_TEST_SESSION}', '{MRPY_TEST_SURFRELAX}/*_mprage_pp.img', "
+            "'{MRPY_TEST_SESSION}/Anatomy/anat01_mr_0050.nii', '{MRPY_TEST_ER_SESSION}')")
+    assert R.fill(text) == ("x_check('~/data/sess', '~/fs/s9999z/surfRelax/9999z_mprage_pp.img', "
+                            "'~/data/sess/Anatomy/anat01_mr_0050.nii', '<MRPY_TEST_ER_SESSION>')")
+    # a pattern that finds no file stays a pattern; other braces are not placeholders
+    assert R.fill("{MRPY_TEST_SURFRELAX}/*_nothing.off") == "~/fs/s9999z/surfRelax/*_nothing.off"
+    assert R.fill("cellfun(@(x) {x}, {c})") == "cellfun(@(x) {x}, {c})"
+    s = R.Suite("x", "reference_x.mat", "x_check.m", "x_check('{MRPY_TEST_SESSION}')",
+                first="mrpytools roundtrip {MRPY_TEST_SESSION} /tmp/x_copy")
+    assert s.how_to_make() == ("run x_check('~/data/sess') in MATLAB, after mrpytools roundtrip "
+                               "~/data/sess /tmp/x_copy")
+    # a folder that is not there counts as not configured
+    monkeypatch.setenv("MRPY_TEST_SESSION", str(data_sets.home / "gone"))
+    assert s.how_to_make() == ("run x_check('<MRPY_TEST_SESSION>') in MATLAB, after mrpytools "
+                               "roundtrip <MRPY_TEST_SESSION> /tmp/x_copy")
+
+
+def test_the_arguments_are_recorded_without_the_data_folders(data_sets):
+    """The manifest records a path in a configured data set as $MRPY_TEST_<NAME> and the part
+    below it, the subject's ID and the scan's date taken out of the names (also when the path
+    reaches the folder through a link); the status shows this computer's folders again."""
+    P, S = R.portable_argument, R.shown_argument
+    assert P("~/data/sess") == P(str(data_sets.session)) == "$MRPY_TEST_SESSION"
+    assert P("~/datalink/sess") == P("~/data/sess/") == "$MRPY_TEST_SESSION"
+    assert P("~/data/sess/Anatomy/anat01_mr_0050.nii") == \
+        "$MRPY_TEST_SESSION/Anatomy/anat01_mr_0050.nii"
+    assert P("~/data/sess/Anatomy/tseries-123456-654321.nii") == \
+        "$MRPY_TEST_SESSION/Anatomy/tseries-*-*.nii"
+    assert P(str(data_sets.surfrelax / "9999z_mprage_pp.img")) == \
+        "$MRPY_TEST_SURFRELAX/*_mprage_pp.img"
+    assert P("~/fs/Subj7_7T/surfRelax/Subj7_7T_right_WM.off") == \
+        "$MRPY_TEST_FREESURFER/surfRelax/*_right_WM.off"
+    assert P("~/fs/Subj7_7T/surf/lh.white") == "$MRPY_TEST_FREESURFER/surf/lh.white"
+    # elsewhere: a home folder as ~, numbers and texts as they are, a recorded form kept
+    assert P("/home/someone/elsewhere/x") == "~/elsewhere/x"
+    assert P("~/proj/gru/plugins/pRFv2") == "~/proj/gru/plugins/pRFv2"
+    assert P(20.0) == "20.0" and P("Concatenation") == "Concatenation"
+    assert P("$MRPY_TEST_SESSION/Anatomy") == "$MRPY_TEST_SESSION/Anatomy"
+    # and back, with this computer's folders (a pattern: the one file it finds)
+    for given in ("~/data/sess", "~/data/sess/Anatomy/anat01_mr_0050.nii",
+                  "~/fs/s9999z/surfRelax/9999z_mprage_pp.img",
+                  "~/fs/Subj7_7T/surfRelax/Subj7_7T_right_WM.off"):
+        assert S(P(given)) == given
+    assert S("$MRPY_TEST_PRF_SESSION") == "$MRPY_TEST_PRF_SESSION"      # not configured here
+    assert S("~/proj/x") == "~/proj/x" and S("20.0") == "20.0"
+
+
+def test_the_manifest_records_the_data_sets_and_shows_this_computers_folders(fake, data_sets,
+                                                                             monkeypatch):
+    """--update records a file's arguments as $MRPY_TEST_...; the tool shows them with this
+    computer's folders, or as recorded where the data sets are not configured; the arguments
+    are for reading only (the SHA-256 decides 'recorded'); a path in no configured data set is
+    recorded with a warning."""
+    def tool(*args):
+        out = io.StringIO()
+        return R.main(list(args), out=out), out.getvalue()
+    _write_reference(fake / "reference_alpha.mat",
+                     arguments=("~/datalink/sess", "~/fs/s9999z/surfRelax/9999z_mprage_pp.img",
+                                20.0))
+    code, text = tool("--update", "alpha")
+    assert code == 0 and "alpha: recorded" in text and "WARNING" not in text
+    path = fake / "reference_manifest.json"
+    assert json.load(open(path))["references"]["alpha"]["arguments"] == [
+        "$MRPY_TEST_SESSION", "$MRPY_TEST_SURFRELAX/*_mprage_pp.img", "20.0"]
+    text = tool()[1]
+    assert re.search(r"alpha\s+recorded", text)
+    assert "alpha_check('~/data/sess', '~/fs/s9999z/surfRelax/9999z_mprage_pp.img', '20.0')" \
+        in text
+    _no_data_sets(monkeypatch)
+    text = tool()[1]
+    assert re.search(r"alpha\s+recorded", text)
+    assert "alpha_check('$MRPY_TEST_SESSION', '$MRPY_TEST_SURFRELAX/*_mprage_pp.img', '20.0')" \
+        in text
+    doc = json.load(open(path))
+    doc["references"]["alpha"]["arguments"] = ["anything else"]
+    with open(path, "w") as f:
+        json.dump(doc, f)
+    assert re.search(r"alpha\s+recorded", tool()[1])
+    _write_reference(fake / "reference_beta.mat", arguments=("/srv/lab/data/sess", "/tmp/copy"))
+    code, text = tool("--update", "beta")
+    warnings = [line for line in text.splitlines() if "WARNING" in line]
+    assert code == 0 and len(warnings) == 1, text
+    assert warnings[0].startswith("beta: WARNING: /srv/lab/data/sess lies in no data set "
+                                  "configured here") and "/tmp/copy" not in warnings[0]
+    assert json.load(open(path))["references"]["beta"]["arguments"] == ["/srv/lab/data/sess",
+                                                                        "/tmp/copy"]
 
 
 # ----------------------------------------------------------------------------- the tracker
@@ -342,6 +492,7 @@ def fake_mixed(tmp_path, monkeypatch):
     monkeypatch.setitem(R.CONFIG, "suites", suites)
     monkeypatch.setattr(R.TRACKER, "loaded", {})
     monkeypatch.setattr(R.TRACKER, "required", False)
+    _no_data_sets(monkeypatch)
     return vdir
 
 

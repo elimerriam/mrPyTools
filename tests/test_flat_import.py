@@ -1,15 +1,17 @@
 """importFlatOFF (io/flat.py) and File > Base anatomy > Import flat (edit/surfaces.import_flat).
 
 The strong test is test_reimport_reproduces_the_stored_flat_bases: the example session's
-Anatomy/x0017b_*_WM_Flat_*_Rad45 bases were made by MATLAB (makeFlat -> importFlatOFF, flatRes 4,
-thresholded) from the flat patches of the same names in s0017b/surfRelax, so re-importing those
-must reproduce them. Measured on 2026-11-24 with blur_toolbox="matlabPyrTools" (the blur.m the
-MATLAB that made them used): the files saveAnat writes (.hdr and .img) are byte-identical, i.e.
-data and NaN mask bit-identical, and the interpolated coordMap.innerCoords/outerCoords agree to
-8.6e-14 voxels (28% of their entries differ at all), with identical zero masks. That blur.m is
-the default (the owner's choice); with mrTools' own blur.m the data are exactly 4x larger. Those tests skip unless the session
-(MRPY_TEST_SESSION) and a local copy of s0017b/surfRelax (MRPY_TEST_SURFRELAX) are there;
-MRPY_TEST_FREESURFER (CBPatient4_7T) adds a sub-millimetre smoke test of the offset correction.
+Anatomy/*_WM_Flat_*_Rad45 bases were made by MATLAB (makeFlat -> importFlatOFF, flatRes 4,
+thresholded) from the flat patches of the same names in the example subject's surfRelax folder,
+so re-importing those must reproduce them. Measured on 2026-11-24 with
+blur_toolbox="matlabPyrTools" (the blur.m the MATLAB that made them used): the files saveAnat
+writes (.hdr and .img) are byte-identical, i.e. data and NaN mask bit-identical, and the
+interpolated coordMap.innerCoords/outerCoords agree to 8.6e-14 voxels (28% of their entries
+differ at all), with identical zero masks. That blur.m is the default (the owner's choice); with
+mrTools' own blur.m the data are exactly 4x larger. Those tests skip unless the session
+(MRPY_TEST_SESSION) and a local copy of the example subject's surfRelax folder
+(MRPY_TEST_SURFRELAX) are there; MRPY_TEST_FREESURFER (the 7T subject) adds a sub-millimetre
+smoke test of the offset correction (tests/_example_data.py).
 
 The synthetic tests always run: the Delaunay triangulation, griddata, blur, nanmedian, and the
 import on a small synthetic surfRelax directory whose white matter is a known linear function of
@@ -25,6 +27,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _session_factory import make_session
 from mrpytools.core.mlr import mlr
 from mrpytools.core.ui import UserInterface
@@ -40,7 +43,9 @@ from mrpytools.mlab import mcolon, mround
 from test_freesurfer_import import _fs_subject
 from test_surface_import import _surfrelax, _write_off
 
-FLATS = ["x0017b_left_WM_Flat_77_44_114_Rad45", "x0017b_right_WM_Flat_114_53_118_Rad45"]
+#: the example session's two flat bases (Anatomy/<name>.hdr/.img/.mat, made from the surfRelax
+#: patches <name>.off), by the part of their names after the subject's: <name> = '*_' + this
+FLATS = ["left_WM_Flat_77_44_114_Rad45", "right_WM_Flat_114_53_118_Rad45"]
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -501,7 +506,7 @@ def test_flat_viewer_choices(tmp_path):
               "curvFileName", "anatFileName"):
         assert p[f] == params[f], f
     assert F.flat_viewer_choices(os.path.join(info["path"], "s_left_WM.off")) is None
-    assert F.flat_base_name("0017b_left_Flat.off") == "x0017b_left_Flat"   # fixBadChars
+    assert F.flat_base_name("12ab_left_Flat.off") == "x12ab_left_Flat"     # fixBadChars
 
 
 def test_import_by_file_name_asks_for_the_flat_parameters(tmp_path, headless_ui):
@@ -732,8 +737,15 @@ def test_import_flat_menu_says_where_matlab_would_put_it(view, tmp_path, monkeyp
 def surfrelax():
     p = _surfrelax()
     if p is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     return p
+
+
+def _flat_name(session_dir, flat):
+    """The name of the example session's flat base '*_<flat>' (FLATS), as its Anatomy/.mat."""
+    an = os.path.join(session_dir, "Anatomy")
+    return os.path.splitext(_example_data.find_name(an, f"*_{flat}.mat"))[0]
 
 
 def _stored(session_dir, name):
@@ -753,8 +765,9 @@ def _params_of(stored, surfrelax):
 
 
 @pytest.mark.session
-@pytest.mark.parametrize("name", FLATS)
-def test_reimport_reproduces_the_stored_flat_bases(surfrelax, session_dir, name, tmp_path):
+@pytest.mark.parametrize("flat", FLATS)
+def test_reimport_reproduces_the_stored_flat_bases(surfrelax, session_dir, flat, tmp_path):
+    name = _flat_name(session_dir, flat)
     stored, an = _stored(session_dir, name)
     scm = stored.coordMap
     base, _ = _import(_params_of(stored, surfrelax), blur_toolbox="matlabPyrTools")
@@ -793,8 +806,8 @@ def test_reimport_reproduces_the_stored_flat_bases(surfrelax, session_dir, name,
 
 @pytest.mark.session
 def test_mrflatviewer_finds_the_files_matlab_used(surfrelax, session_dir):
-    for name in FLATS:
-        stored, _ = _stored(session_dir, name)
+    for flat in FLATS:
+        stored, _ = _stored(session_dir, _flat_name(session_dir, flat))
         p = F.flat_viewer_params(os.path.join(surfrelax, str(stored.coordMap.flatFileName)))
         for f in ("flatFileName", "innerCoordsFileName", "outerCoordsFileName", "curvFileName",
                   "anatFileName"):
@@ -803,18 +816,17 @@ def test_mrflatviewer_finds_the_files_matlab_used(surfrelax, session_dir):
 
 @pytest.mark.session
 def test_import_flat_menu_on_real_data(view, surfrelax):
-    flat = os.path.join(surfrelax, FLATS[0] + ".off")
-    if not os.path.isfile(flat):
-        pytest.skip("flat patch not in surfRelax")
+    flat = _example_data.find_one(surfrelax, f"*_{FLATS[0]}.off")    # the left Rad45 patch
     base = SURF.import_flat(view, flat)
-    assert base is not None and view_get(view, "baseName") == FLATS[0]
+    assert base is not None                                   # named as the patch's file
+    assert view_get(view, "baseName") == os.path.splitext(os.path.basename(flat))[0]
     assert np.asarray(base.data).shape == (181, 181)        # flatRes 2
     assert "offsetCorrection" not in base.coordMap         # 1 mm: nothing to correct
 
 
 @pytest.mark.session
 def test_freesurfer_flat_offset_matches_the_surface_import():
-    """CBPatient4_7T (0.7 mm): the corrected flat's coordinates are the corrected surface
+    """The 7T subject (0.7 mm): the corrected flat's coordinates are the corrected surface
     import's vertex coordinates interpolated on the flat grid, exactly; MATLAB's are 1/0.7 - 1
     voxels further on every axis inside the patch, and 0 outside in both."""
     subj = _fs_subject()
@@ -851,12 +863,12 @@ def test_freesurfer_flat_offset_matches_the_surface_import():
 
 @pytest.mark.session
 def test_matlabs_menu_import_of_the_example_flat_is_a_voxel_low(surfrelax, session_dir):
-    """s0017b's anatomy header stores pixdim(6:8) = 0. MATLAB's File > Import flat of the example
-    session's patch (fix_menu_import=False) puts every coordinate exactly one voxel below the
-    stored base, which makeFlat made (with mlrImageReadNiftiHeader's header), and stores the raw
-    header; the default reproduces the stored base, and correct_header_origin moves the menu's
-    base onto it."""
-    name = FLATS[0]
+    """The example subject's anatomy header stores pixdim(6:8) = 0. MATLAB's File > Import flat
+    of the example session's patch (fix_menu_import=False) puts every coordinate exactly one voxel
+    below the stored base, which makeFlat made (with mlrImageReadNiftiHeader's header), and stores
+    the raw header; the default reproduces the stored base, and correct_header_origin moves the
+    menu's base onto it."""
+    name = _flat_name(session_dir, FLATS[0])
     stored, _ = _stored(session_dir, name)
     hdr = nifti.read_header(os.path.join(surfrelax, str(stored.coordMap.anatFileName)))
     np.testing.assert_array_equal(np.ravel(hdr.pixdim)[5:8], [0, 0, 0])

@@ -5,8 +5,7 @@
                                                          bars sweeping in 8 directions
     python tools/prf_elliptical_recovery.py --stimulus bars4 --ratios 2 --noise 0,1
     python tools/prf_elliptical_recovery.py --session SESSION --group Concatenation --scan 1
-                                (SESSION: a session's folder, e.g.
-                                ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy)
+                                (SESSION: a session's folder, e.g. <7T retinotopy session>)
     python tools/prf_elliptical_recovery.py --merge a.json b.json      (pieces of one design: one
                                                          table and one JSON; no fits)
 
@@ -24,13 +23,14 @@ two marginal variances, a one-parameter family of sigmaRatio and theta -- give t
 course; --stimulus bars4 against bars8 shows what that does to the estimates.
 
 Stimulus
-  bars8 (default): synthetic bars like the user's bar runs (CBPatient4_scan2_retinotopy's
-      240228_stim09-12: bars 3 deg wide moving in 8 directions -- in his order --, 16 positions
-      per sweep, 7 blank frames at the start and after the second sweep, 143 frames, TR 1.5 s,
-      0.15 deg pixels, single precision), on a square field of +-10.5 deg so that centres up to 8
-      deg eccentricity lie inside every sweep (his bars sweep +-7.1 deg: positions -9 to 9 deg,
-      1.2 deg apart, where his are 0.75 deg apart). A scan, not a concatenation: pRFFit converts
-      the series to percent signal change (percentTSeries) and detrends the model.
+  bars8 (default): synthetic bars like the user's bar runs (the 7T retinotopy session's Raw
+      scans 5-8, stimfiles *_stim09 to *_stim12: bars 3 deg wide moving in 8 directions -- in his
+      order --, 16 positions per sweep, 7 blank frames at the start and after the second sweep,
+      143 frames, TR 1.5 s, 0.15 deg pixels, single precision), on a square field of +-10.5 deg
+      so that centres up to 8 deg eccentricity lie inside every sweep (his bars sweep +-7.1 deg:
+      positions -9 to 9 deg, 1.2 deg apart, where his are 0.75 deg apart). A scan, not a
+      concatenation: pRFFit converts the series to percent signal change (percentTSeries) and
+      detrends the model.
   bars4: the same, with the four cardinal directions twice each (the same frames otherwise).
   --session PATH --scan N [--group G]: the stimulus of a scan of a real session as pRF builds it
       (analysis/prf/driver.py first_fit_concat_info, stimulus.py get_stim: the stimfiles' saved

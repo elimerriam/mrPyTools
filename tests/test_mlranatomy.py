@@ -13,6 +13,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _session_factory import make_session
 from mrpytools.core import panels as P
 from mrpytools.core.lastview import mr_open_window, mr_save_view
@@ -696,6 +697,13 @@ def test_plane_base_saves_and_loads_back(tmp_path, anat, headless_ui):
 def test_on_the_example_session(session_dir, anat, headless_ui):
     """mrLastView.mat's surfaces and tseries base on a view with the plugin: the popup lists the
     two surfaces; a plane through the 168 x 54 x 204 tseries base (the only volume), rotated."""
+    # the bases' names, from the files they were made from (the part of the name without the
+    # subject's ID or a date: tests/_example_data.py)
+    anat_dir = os.path.join(session_dir, "Anatomy")
+    left, right = (os.path.splitext(_example_data.find_name(anat_dir, f"*_{h}_WM.hdr"))[0]
+                   for h in ("left", "right"))
+    tseries = os.path.splitext(_example_data.find_name(
+        os.path.join(session_dir, "Averages", "TSeries"), "tseries-*.img"))[0]
     open_session(session_dir)
     try:
         v = new_view()
@@ -703,17 +711,17 @@ def test_on_the_example_session(session_dir, anat, headless_ui):
         anat.install(v)
         lv = matfile.loadmat(os.path.join(session_dir, "mrLastView.mat"), variable_names=["view"])
         byname = {b.name: b for b in as_list(lv["view"].baseVolumes)}
-        for name in ("0017b_left_WM", "0017b_right_WM", "tseries-180216-092303"):
+        for name in (left, right, tseries):
             view_set(v, "newBase", byname[name])
         del lv, byname
         lb = ctl(v, "multiBaseListbox")
-        assert lb.get("String") == ["0017b_left_WM", "0017b_right_WM"]
+        assert lb.get("String") == [left, right]
         # the left surface's stored settings (mrLastView: multiDisplayContours = 1)
         assert ctl(v, "multiBaseContoursCheckbox").get("Value") == \
             float(view_get(v, "baseMultiDisplayContours", 1))
-        assert anat.plane_dialog_list(v) == ["tseries-180216-092303"]
+        assert anat.plane_dialog_list(v) == [tseries]
         b = anat.mlr_anatomy_make_plane_base(v)
-        assert b.name == "tseries-180216-092303Plane" and b.data.shape == (1, 168 * 54)
+        assert b.name == tseries + "Plane" and b.data.shape == (1, 168 * 54)
         assert b.plane.canonical is view_get(v, "baseVolume", 3).data
         P.user_edit(lb, 3)
         P.user_edit(ctl(v, "mlrAnatomyRotateAroundEdit"), "20")

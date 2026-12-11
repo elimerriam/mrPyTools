@@ -20,6 +20,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 import _reference
 from _reference import reference
 from mrpytools.core.mlr import close_session, mlr, open_session
@@ -323,10 +324,14 @@ def _answering(monkeypatch, answers, seen):
     monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
 
 
-def test_depth_dialogs(ref, view, last_view, monkeypatch):
+def test_depth_dialogs(ref, view, last_view, session_dir, monkeypatch):
     part = _part(ref, "depthDialogs")
     lv1 = as_list(last_view.ROIs)[0]
-    bad_name = _renamed(lv1, "lh.V1_x", "x0017b_left_WM_Flat_77_44_114_Rad45")
+    # created on the left Rad45 flat, as roimenu_check.m's rBad: the flat's name, from its file
+    # in the session's Anatomy (found by the part of the name that is not the subject's ID)
+    flat = os.path.splitext(_example_data.find_name(os.path.join(session_dir, "Anatomy"),
+                                                    "*_left_WM_Flat_77_44_114_Rad45.hdr"))[0]
+    bad_name = _renamed(lv1, "lh.V1_x", flat)
     problems = {}
     for case in _cells(part.cases):
         label = _text(case.label)

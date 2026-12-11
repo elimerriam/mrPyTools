@@ -323,7 +323,10 @@ def sess(session_dir):
 @pytest.mark.session
 def test_session_basic(sess, session_dir):
     v = sess
-    assert view_get(v, "subject") == "s0017"
+    from mrpytools.io import matfile
+    stored = matfile.loadmat(os.path.join(session_dir, "mrSession.mat"))["session"]
+    assert isinstance(stored.subject, str) and stored.subject      # (the file's own subject code)
+    assert view_get(v, "subject") == stored.subject
     assert view_get(v, "datadir", 1) == os.path.join(session_dir, "Raw")   # not created
     assert view_get(v, "tseriesdir", "Raw") is not None
     assert view_get(v, "groupname", 3) == "Averages"

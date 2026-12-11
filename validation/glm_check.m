@@ -1,7 +1,7 @@
 function glm_check(sessionPath)
 % glm_check.m
 %
-%   usage: glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+%   usage: glm_check(sessionPath)   (sessionPath: the 7T event-related session's folder)
 %  purpose: MATLAB side of the mrpytools GLM validation. Runs the real mrTools functions that
 %           eventRelatedGlm runs -- loadScan, getStimvol, hrfDiffGamma, makeglm, getr2 and
 %           getGlmContrast -- on the event-related example session and writes
@@ -18,13 +18,13 @@ function glm_check(sessionPath)
 %           version, the mrTools commit, the date and the arguments for
 %           validation/reference_manifest.json.
 %
-%   example:
+%   example (the 7T event-related session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl'));
 %     addpath ~/proj/mrPyTools/validation
-%     glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+%     glm_check('<7T event-related session>')
 
 if ieNotDefined('sessionPath')
-  sessionPath = '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3';
+  error('(glm_check) usage: glm_check(sessionPath), the 7T event-related session''s folder');
 end
 
 GROUP   = 'Concatenation';

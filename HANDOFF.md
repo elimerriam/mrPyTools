@@ -9,7 +9,19 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-09, session 19 part 2: **the upside-down stimulus corrected** (his
+Last updated: 2026-12-11, session 20: **the repository is public (his step, 2026-12-10):
+every subject code, scan date, data path and personal detail taken out of the current files**
+(his request; his clarification: the coded identifiers cannot be linked to a person, but he wants
+them out of the repository -- the git history need not be rewritten). The tests find the data
+through five environment variables or tests/local_data_paths.json (not in git;
+tests/_example_data.py) and derive every name that carries an ID or a date from the data at run
+time; the MATLAB check scripts find their files by pattern (validation/*.m, `findOne`); the
+reference commands and the manifest's arguments name the data by placeholders, filled in from
+the computer's configuration when shown; this computer's private notes are in HANDOFF.local.md
+(not in git); **tests/test_public_repo.py fails when such a detail comes back** (it computes the
+data's names from the configured data). Every test outcome unchanged; the sandbox suite with all
+five data sets: 4858 passed ('What session 20 did'; his runs: Open items 00000 (l)). Before:
+2026-12-09, session 19 part 2: **the upside-down stimulus corrected** (his
 request): Display stimulus shows the images as presented (MATLAB's flips them once more), and
 pRFPlot's / dispModelFit's RF and stimulus panels number their y axis upwards (MATLAB's labels
 are upside down); `matlab=True` keeps MATLAB's ("What session 19 part 2 did"). Before:
@@ -188,7 +200,7 @@ cap of 8 (his Mac: an M1 Ultra, 20 cores), BLAS pinned in each worker, no barrie
 skipped ("What session 13 did"; his runs: Open items 0000). Before: 2026-12-02 (night), session 12 part 8: his re-runs checked -- **pRF (v2) is
 validated against his MATLAB**: every prf and prffit test passes on his Mac (22:00; five test
 tolerances derived again on the way), only the click-through left -- and the example session's mrLastView.mat, rewritten by
-mrPyTools at 17:10:46 (his GUI run without --read-only), restored from Box at 21:13: the suite
+mrPyTools at 17:10:46 (his GUI run without --read-only), restored from his backup at 21:13: the suite
 passes whole, 3701 passed, 35 skipped (Open items 000, 00.2; "What session 12 part 8 did"). Before: 2026-12-02 (afternoon), session 12 part 7: his GUI tests and MATLAB runs checked --
 interp_check's F2f agrees, one GUI test's own error fixed, both pRF scripts fixed for two
 MATLAB-side problems and to be run again, MATLAB's mgl 3 redraws equal the port's 'metal'
@@ -203,7 +215,7 @@ Analysis (v2); not run on the Mac or in MATLAB yet) and his three re-runs compar
 compared and fixed, his three answers implemented ("What session 12 part 4 did"); three MATLAB
 re-runs and session 12 part 1's GUI tests are Open items 00. Before: 2026-12-01 (midday), session 12 part 3: his GUI tests and the three mrAlign MATLAB
 scripts ran; the 22 differences fixed; the example anatomy anat01_mr_0050.nii, overwritten by
-Claude's copy command, was restored by him from Box and verified (the phase1 / phase2 references
+Claude's copy command, was restored by him from his backup and verified (the phase1 / phase2 references
 compare again); the full suite passes (3346 passed, 48 skipped) and part 3 is committed ("What
 session 12 part 3 did"). Before: 2026-12-01 (early morning), session 12 part 2: **the full port of mrAlign** (done
 overnight while the user slept, at his request; see "What session 12 part 2 did"), commit "mrAlign:
@@ -217,11 +229,19 @@ MATLAB's to 3e-16); next the click-through.
 ## Start here (a fresh session)
 
 1. Read this section, "Where things stand", "Open items", "How we work", "Decisions agreed with
-   the user" and "Facts about the user's setup". The rest is reference. This file is the whole
-   state: Claude's memory notes stay on the computer where they were written, so a session on
-   another computer starts from here alone. ~/proj/CLAUDE.md, which the app may load when ~/proj
-   is connected, describes a different project (mrtools-python): its conventions (scipy, nibabel,
-   black/ruff, tests/unit, ...) do NOT apply here; this repository's CLAUDE.md says so too.
+   the user" and "Facts about the user's setup" -- and **HANDOFF.local.md** in the repository's
+   root (not in git: this computer's private notes -- where the data are, the sandbox's folders,
+   the backups, the git identity): read it too. The rest is reference. **The repository is
+   public since 2026-12-10: never write subject codes, scan dates, data paths or personal
+   details into tracked files (code, tests, docs, HANDOFF.md, commit messages)** -- they go into
+   HANDOFF.local.md; this file names the data by their roles (step 3), and **the tests find the
+   data through environment variables or tests/local_data_paths.json (not in git):
+   tests/_example_data.py**. Apart from those private notes this file is the whole state:
+   Claude's memory notes stay on the computer where they were written, so a session on another
+   computer starts from here alone (and asks the user where the data are). ~/proj/CLAUDE.md,
+   which the app may load when ~/proj is connected, describes a different project
+   (mrtools-python): its conventions (scipy, nibabel, black/ruff, tests/unit, ...) do NOT apply
+   here; this repository's CLAUDE.md says so too.
 2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-5
    there; **first the Mac/MATLAB runs of session 12** -- mrAlign's three MATLAB scripts, its GUI
    tests and click-through (Open items 0), and session 12 part 1's two scripts, GUI tests and
@@ -235,24 +255,43 @@ MATLAB's to 3e-16); next the click-through.
    the example data and the MATLAB reference files ("Setting up another machine"); is MATLAB
    R2025b with mrTools there.
 3. Connect the folders you need (request_cowork_directory; only ~/proj/mrPyTools is mounted at
-   the start): `~/proj` (the MATLAB sources: mrTools, mgl, matlabPyrTools, jgMatlab), the example
-   session, the 7T session and the FreeSurfer subjects. On the work Mac these are
-   `~/dataLocal/s001720171026` (`~/data/s001720171026` is a symlink to it),
-   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3`,
-   `~/dataLocal/CB_data/CBPatient4_scan2_retinotopy` (the pRF tests' 7T retinotopy session: part
-   prf1 skips without it) and
-   `~/dataLocal/freesurfer`; on another computer ask where they are -- tests that need missing
-   data skip. **Never** connect the NFS path `/System/Volumes/Data/misc/...` (listing it hung the
-   sandbox's file share for good), and never `/home/...`: the user's home is `/Users/merriamep`,
-   and /home can be a network automount.
+   the start): `~/proj` (the MATLAB sources: mrTools, mgl, matlabPyrTools, jgMatlab) and the
+   data, which this file names by their roles (each with the environment variable the tests read):
+   - **the example session**: a retinotopy session -- groups Raw, MotionComp, Averages,
+     Retinotopy; MATLAB-made corAnal, flat bases and ROIs (`MRPY_TEST_SESSION`);
+   - **the example subject**: its SurfRelax / FreeSurfer subject (`MRPY_TEST_SURFRELAX` = its
+     surfRelax folder);
+   - **the 7T event-related session** (`MRPY_TEST_ER_SESSION`; MATLAB's erAnal);
+   - **the 7T retinotopy session** (`MRPY_TEST_PRF_SESSION`; the pRF tests' data: part prf1
+     skips without it);
+   - **the 7T subject** (`MRPY_TEST_FREESURFER` = its FreeSurfer folder);
+   - **the cloud-linked subject**: a third FreeSurfer subject beside the other two -- leave it
+     alone.
+
+   Where they are on the work Mac, which folders to connect and their names in the sandbox:
+   HANDOFF.local.md ("Where the data are", "Connecting folders in the sandbox"); on another
+   computer ask where they are -- tests that need missing data skip. Commands in this file write
+   the data's folders as placeholders -- `<example session>`, `<example subject>` (its FreeSurfer
+   folder), `<7T event-related session>`, `<7T retinotopy session>`, `<7T subject>`, and
+   `<session copy>` / `<7T copy>` for the click-throughs' copies -- and files inside the data by
+   the part of their names that carries no subject code or date (`*_left_WM`,
+   `*_mprage_pp.img`, `tseries-<date>-<time>`, `<date>_stim04.mat`): put the real paths in
+   (HANDOFF.local.md) before giving such a command to the user. **Never** connect the NFS master
+   copy of the FreeSurfer subjects (HANDOFF.local.md, "Never connect": listing it hung the
+   sandbox's file share for good), and never `/home/...`: the user's home is not there, and
+   /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
    `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf1`,
    `... prf2`, `... prf3`, `... prf4`, `... q-r`, `... s-s`, `... t-z`, `... tut`, `... tut6`, `... tut7`, `... tut7f` as twenty separate shell commands (since 2026-12-08: t-z leaves out
    test_tutorial*.py -- tut is test_tutorials.py, tut6 tutorial 6's file, tut7 / tut7f tutorial 7's;
    `MRPY_SANDBOX_PYTHONPATH=<folder>` puts a folder of one's own first on the path, e.g. one holding
-   the fsync sitecustomize.py, instead of /tmp/pp-<uid>; with the 7T retinotopy session connected,
-   `MRPY_TEST_PRF_SESSION=<mnt>/CBPatient4_scan2_retinotopy` lets prf1 compare the four pRF
-   references) (`<mnt>` is the sandbox's
+   the fsync sitecustomize.py, instead of /tmp/pp-<uid>; the script finds the connected data
+   sets itself, from tests/local_data_paths.json: each entry's longest trailing part that exists
+   under `<mnt>`, a variable already set wins -- **with all five connected, a-d, g2, g4, s-s and
+   h-m run past the limit: run `a-b`, `c1`, `c2`, `d-d`, `g2a`, `g2b`, `g4a`, `g4b`, `s1`, `s2`,
+   `h-l`, `m-m` in their place (26 parts)**, and t-z's test_session_copy_scan_and_group_ops
+   copies the example session's Averages (1.2 GB): with less than ~1.5 GB free add
+   `--deselect tests/test_viewset_session.py::test_session_copy_scan_and_group_ops`) (`<mnt>` is the sandbox's
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-150 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01; prf1 /
@@ -261,6 +300,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-10/11 (session 20, the public-repository scrub): all pass with **all five data sets connected**, as the 26 parts above: 4858 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle), 1 deselected (the 1.2 GB copy: 0.85 GB free); all 32 MATLAB / AFNI references present compared, = manifest. fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
    On 2026-12-09 (session 19, tutorials 6-7 and the pRF fixes): all twenty parts pass, 4463 passed, 422 skipped (the 7T retinotopy session connected: prffit, prf, hrflib and afniprf6 compared; the other data folders not). fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
    On 2026-12-08 (session 18 part 2, the guide page; his runs read): all sixteen parts pass, 4314 passed, 511 skipped (no data folders; dispoverlay compared: 71 of 71). fsync slow again: the sitecustomize.py below, removed afterwards.
    On 2026-12-07 (session 18, mrDispOverlay): all sixteen parts pass, 4228 passed, 582 skipped (no data folders; the 71 dispoverlay reference tests wait for his MATLAB run). The VM's fsync was slow again: the sitecustomize.py of the next line, removed afterwards.
@@ -301,8 +341,10 @@ MATLAB's to 3e-16); next the click-through.
    and pulls on the next one. Before any git command, ask for delete permission on the repository
    (allow_cowork_file_delete with the sandbox path `<mnt>/mrPyTools/.git/index.lock`); use `git
    --no-optional-locks` for read-only commands and `rm -f .git/index.lock` before each commit;
-   commit as `-c user.name=merriamep -c user.email=merriamep@nih.gov`. `git rev-list --count
-   origin/main..HEAD` = the commits not yet pushed (as of the last pull; 0 = pushed).
+   commit as the user (`-c user.name=... -c user.email=...`: his name and email are in
+   HANDOFF.local.md, "Git identity"); commit messages follow step 1's rule too.
+   `git rev-list --count origin/main..HEAD` = the commits not yet pushed (as of the last pull;
+   0 = pushed).
 6. Safety rules for the main session too (sub-agents get them in their briefs): never save into
    the example data -- no analysis driver, save_analysis or makeFlat on the real sessions, also
    not from a quick script (they save by default); the GUI on a real session only with
@@ -318,8 +360,85 @@ MATLAB's to 3e-16); next the click-through.
    with a warning; `open_session(folder, read_only=False)` undoes it; and since 2026-12-08, once
    any session closed read-only, mr_globals / new_view open EVERY folder read-only); scripts and
    IPython belong outside session folders; ask before deleting anything in
-   his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
-   sub-agents.
+   his data folders; leave the cloud-linked subject alone; no git in sub-agents; and no subject
+   code, scan date, data path or personal detail in anything tracked (step 1).
+
+## What session 20 did (2026-12-10/11): the public repository scrubbed
+
+- **His request** (2026-12-10): "I've made the mrPyTools git repo public. Can you please edit out
+  all mention of our subject ID numbers, scan date, and your data paths in tests, docs and
+  HANDOFF.md, and any other potentially PPI." Then: the coded identifiers cannot be linked to a
+  person; he wants every mention out of the repository, but rewriting the git history is not
+  critical (Decisions, "His decision on the public repository").
+- **The mechanism**: tests/_example_data.py -- `NAMES` (MRPY_TEST_SESSION, MRPY_TEST_ER_SESSION,
+  MRPY_TEST_PRF_SESSION, MRPY_TEST_SURFRELAX, MRPY_TEST_FREESURFER), `load_local_paths`
+  (tests/local_data_paths.json, not in git: the computer's own list; an environment variable
+  wins; an unknown key is refused), `data_path`, `require`, `find_one` / `find_name` (exactly one
+  glob match of the part of a name without ID or date; a skip when none, a failure when several),
+  `linked_stimfile` (a scan's stimfile from mrSession.mat). tests/conftest.py loads the file and
+  has no default paths any more. tools/sandbox_tests.sh maps the file's entries to the sandbox's
+  mounts (`data_sets`); tools/reference_manifest.py, prf_v1_truths.py and glmv2_null_simulation.py
+  (prf_model_comparison_sim.py through prf_v1_truths) read it too. README, "Where the tests find
+  the data".
+- **The rule for every edited test**: the same files and the same checks -- a name with an ID or
+  a date derived at run time (a glob of the part without them, a subject prefix from a found
+  surface, mrSession.mat's links and subject, a stimfile's myscreen, the recorded reference);
+  synthetic values that only copied a real date got neutral synthetic ones (`260102_stim01`,
+  '02-Jan-2026 10:00:00', label headers "from subject bert"); test names, ids, docstrings and
+  comments without IDs (`test_older_patch_used_the_old_header`, ids like
+  `left_WM_Flat_77_44_114_Rad45`). Six Fable agents, disjoint files; each ran its files before and
+  after with all five data sets: the same outcomes. One difference without the data:
+  test_editstimfile_reference's `test_smooth_colors_and_datenum` reads its probe date (stimfile
+  17's end time, a literal before) from the 7T event-related session -- without it the colours
+  are checked, then it skips.
+- **References**: tests/_reference.py's commands are templates (`phase1_check('{MRPY_TEST_SESSION}')`;
+  a pattern after a placeholder = the one file it finds), filled in when shown from the
+  computer's configuration (`fill`; a data set not configured shows `<MRPY_TEST_SESSION>`); the
+  manifest records a path argument as `$MRPY_TEST_...` plus the part below it (`*_` for an ID or
+  date at the start of a name; folders compared by real path too: `portable_argument` /
+  `shown_argument`); `--update` warns about a path in no configured data set. Every suite's state
+  unchanged (the sha256 decides). phase0's scratch folder: /tmp/mrpy_phase0_copy.
+- **MATLAB scripts** (validation/*.m; none run since: **his read before any re-run**): usage lines
+  with placeholders; default data paths became required arguments (export, glmv2tools, mrprint,
+  roimenu, glm, prffit; prf (its pRFv2 folder default kept); mralign (both; '' '' runs part A
+  alone)); local functions `findOne(folder, pattern)` / `oneName(names, pattern)` find the
+  surfaces, flats, anatomy, stimfile 17 and mrLastView's bases, and the names are built from
+  them (`['x' strrep(leftWMName,'_left_WM','') '_notLoaded']`), so the recorded references stay
+  valid (the 19 lookups emulated in Python on the data: each = the literal it replaced);
+  editstimfile_check's probe datenum from the copied stimfile's myscreen.endtime (= the old
+  literal); anatomy_check's label header "from subject bert" (mrTools reads and discards that
+  line; no test compares it); phase1_check's synthetic stimfiles `261204_stim01/02` with December
+  2026 times (a re-run records new mrInit values; no test depends on the old ones). A lookup that
+  finds no file or several now stops at that line.
+- **Docs, src, notes, HANDOFF**: docstrings, comments, help texts and docs/differences.md name the
+  data by their roles ("the example session", ...) and files by patterns
+  (`*_left_WM_Flat_77_44_114_Rad45`, `tseries-<date>-<time>`, "stimfile 17"); one runtime message
+  changed (`check-session`: "(old SurfRelax .hdr files store 0)"); docs/gui_mockup.html with
+  neutral names; a lab member's path and an operator's initials out of the notes. This file names
+  the data by their roles; HANDOFF.local.md (repository root, not in git) holds the paths, the
+  codes as they appear in file names, the backups, the git identity and the commands with the
+  real paths; CLAUDE.md and "Start here" step 1 say so.
+- **tests/test_public_repo.py** reads every file git would publish (tracked, and new files
+  .gitignore does not hide: `git ls-files`) and fails on a `/Users/<name>` or `/home/<name>` path
+  (the examples' `you` / `someone` excepted), a cloud-storage folder, the commits' e-mail
+  addresses and their user names, this computer's user name -- and, computed from the configured
+  data so that the repository names none of them, on the data folders' names, the folders above
+  them in tests/local_data_paths.json, the subject codes and dates in those names (yymmdd,
+  yyyymmdd, yyyy-mm-dd, dd-Mon-yyyy), the stimfiles' date prefixes, the surfaces' subject
+  prefixes, mrSession.mat's subject and the tseries files' dates. The two private files must be
+  ignored and untracked. It found one leftover the agents' pattern had missed (a tseries name
+  with a processing date in test_glmv2_dialogs.py; fixed).
+- **Found on the way**: the example session's mrSession.mat names a Siemens 7T magnet (the briefs
+  had called it 3T: now "a retinotopy session"); the two 7T sessions' name a GE MR750 (mrInit's
+  preference default, probably): the roles' names kept. docs/gui_mockup.html embeds two renders
+  of the example session (a flat map and a functional slice, no face): left (his call).
+- **Left as is**: the git history (his call) -- the old commits still hold the details; the
+  commits' author e-mail is public metadata of every commit; ignored files (the reference .mat
+  files with real paths in ref.meta, the AFNI reference's history with a hostname, egg-info,
+  __pycache__) are not published.
+- **Tests**: the 26 parts with all five data sets: 4858 passed, 39 skipped, 1 deselected ("Start
+  here" step 4); tools/sandbox_tests.sh got the smaller parts (a-b, c1, c2, g2a, g2b, g4a, g4b,
+  s1, s2) the full-data run needs.
 
 ## What session 19 part 2 did (2026-12-09): the upside-down stimulus corrected
 
@@ -353,8 +472,8 @@ MATLAB's to 3e-16); next the click-through.
   of runs (168 frames, 8 junk, TR 1.5 s), two blocks of 6x6x4 voxels with pRFs (polar angle along
   x, eccentricity along y, sigma = 0.5 + 0.2*ecc), mglRetinotopy stimfiles written as mgl writes
   them (7-step first trial, cycles from volume 8) -- **checked volume by volume against his 7T
-  stimfiles** (240228_stim04-07, the same parameters: he connected
-  ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy) --, responses from the port's pRF_gaussian and
+  stimfiles** (stimfiles 4-7 of the 7T retinotopy session, the same parameters: he connected
+  that session) --, responses from the port's pRF_gaussian and
   canonical HRF through the reader's own images (noise-free fits return the truth).
 - **docs/tutorials/06_retinotopy.md** (729 lines; tests/test_tutorial_retinotopy.py): what corAnal
   computes, the stimulus' timing, corAnal of single runs, the shift for the reversed runs derived
@@ -1217,7 +1336,7 @@ read-only GUI tests (17:02-17:04).
   (in code blocks), as "Commands for the user" asks.
 - Suite (with the rewritten mrLastView.mat): 3675 passed, 35 skipped, 17 failed, 9 errors.
 - Later that night: he had opened the GUI on the real session without --read-only (his words) and
-  restored MATLAB's mrLastView.mat from Box (21:13); his confirmation run (21:13): 14 of 15, the
+  restored MATLAB's mrLastView.mat from his backup (21:13); his confirmation run (21:13): 14 of 15, the
   prefit correlations of a divNorm voxel 4e-5 from MATLAB's at one of 196 grid points, over
   PREFIT_R_ATOL 2e-5 -- a value set from the sandbox's OpenBLAS alone (within 2.6e-6) --: now
   1e-4, the model time courses' 1e-4 carried to the correlation. Suite: **3701 passed, 35
@@ -1311,7 +1430,7 @@ version 2, which is currently a plugin" (gru/plugins/pRFv2, ~6100 MATLAB lines).
 scope "Core + Levenberg-Marquardt" (no cluster splitting: pRFSplit, pRFRunSplits, pRFController,
 mlrRunPRF, machines/, pRFMergeSplits); stimulus images both read (a stimfile's saved
 pRFStimImage) and drawn in numpy (mglRetinotopy's wedges / rings / bars, no mgl); validation on
-his 7T retinotopy session (~/dataLocal/CB_data/CBPatient4_scan2_retinotopy, read only: Raw 1-8
+his 7T retinotopy session (read only: Raw 1-8
 mglRetinotopy runs whose stimfiles hold MATLAB's pRFStimImage, Raw 9-10 an MT localizer,
 Concatenation 1 = Raw 1-8; tests: fixture `prf_session_dir`, env MRPY_TEST_PRF_SESSION, watched by
 the data guard); "exact model, derived tolerance" for the fits. Main session: the skeleton
@@ -1423,11 +1542,10 @@ mraligndisplay 41 -- and the three reference files were recorded in the manifest
   default for every image window).
 - **Data incident (Claude's fault)**: the click-through's copy command, a two-wildcard `cp` that
   HANDOFF printed split after its first wildcard, ran as `cp anat01_mr_0050.mat anat01_mr_0050.nii`
-  at 11:03 and overwrote ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.nii (the .nii became the
+  at 11:03 and overwrote the example session's Anatomy/anat01_mr_0050.nii (the .nii became the
   648-byte .mat; nothing else changed; the MATLAB references were made before). He restored it from
-  Box the same day: `cp -p ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/Anatomy/anat01_mr_0050.nii
-  ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.nii` (one command line; 45875552 bytes, dated
-  2018-02-16 09:42:32, sha256 5894b274ba19...); verified: header 320 x 320 x 224, 0.7 mm, int16,
+  his backup the same day (the one-line command, and the original's size, date and checksum:
+  HANDOFF.local.md, "Backups"); verified: header 320 x 320 x 224, 0.7 mm, int16,
   codes 1, values 0 to 4028, and the phase1 / phase2 / export / anatomy / render3d / mrprint /
   multibase references -- all made from the original -- compare again. The rule that prevents it
   now: "Commands for the user" in "How we work".
@@ -1464,7 +1582,7 @@ Qt-free tests (sandbox part `al`) and 27 GUI tests (tests/test_gui_align.py, onl
   estMotion3's mask (analysis/registration.py est_motion3, bit-identical to before for motion
   compensation; the phase flag kept the imaginary part only since this session -- a port bug),
   checkAlignment, the mosaic, hist2, mutualInformation, clipRange. On the real pair (the example
-  session's anat01_mr_0050.nii onto s0017b's 0017b_mprage_pp.img), in the sandbox: coarse 3.7 s
+  session's anat01_mr_0050.nii onto the example subject's `*_mprage_pp.img`), in the sandbox: coarse 3.7 s
   (6 iterations), fine 8-14 s per iteration (not converged after 8; within ~0.25 mm of the stored
   alignment).
 - **Menus** (align/manual.py, fileops.py, session_export.py): all of File (loads with the base
@@ -1557,7 +1675,7 @@ and ~/proj connected). **Nothing of it has run on the Mac or in MATLAB yet.**
 - **New Mac-side items** (add to Open items 1): run `interp_check` and `combinebase_check` in
   MATLAB (README commands), run the GUI tests (`python -m pytest -m gui tests/test_gui.py -rs`), and
   the click-through (since session 12 part 6 a --read-only window refuses Average and Motion
-  Compensation before their dialogs: do these two in s0017_copy, ending with Cancel): Analysis > Average Time Series (figure: `<` `>` Copy, shift, reverse; Return
+  Compensation before their dialogs: do these two in a copy of the example session, ending with Cancel): Analysis > Average Time Series (figure: `<` `>` Copy, shift, reverse; Return
   keeps it open); Analysis > Motion Compensation > Full Motion Comp (per-scan rows; tick
   gradIntensityCorrection, 'Set crop region': first slice, last slice, an image, two corners,
   Confirm; compare the crop numbers with MATLAB's selectCropRegion on a volume whose smallest
@@ -1584,7 +1702,7 @@ click-through are Open items 1 and "MATLAB-side validation".
   filters run their callbacks through `mlr.ui.params_set`). Fixed by default: Restrict removes
   only the voxels the base shows -- each pixel's inner-to-outer segment followed exactly -- where
   MATLAB removes every ROI voxel and adds back the reference depth, against its own help (his
-  question); a surface's swapped coordMap dims (s0017b's voxels with y > 176 were dropped); Undo
+  question); a surface's swapped coordMap dims (the example subject's voxels with y > 176 were dropped); Undo
   after Project with excludeOtherVoxels; crashes.
 - **File and Edit items**: File > Base anatomy > Use current scan and Export surface (mlrExportOFF's
   .obj / .stl: edit/baseanatomy.py, io/surfexport.py); File > ROI > Load from volume directory and
@@ -1670,7 +1788,7 @@ flatviewer_check).
 - **makeFlat's 3-D viewer** (plot/viewers.py FlatViewer's radius branch, analysis/makeflat.py): a
   click with the makeFlat interrogator opens 'makeFlat (mrFlatViewer)' -- the patch on the surfaces
   -- beside the floating dialog 'Set parameters for flat patch' (the import previews' pattern);
-  makeFlatFromRadius bit for bit (Dijkstra on the parent surface: 0.2 s on s0017b, 0.5 s on the
+  makeFlatFromRadius bit for bit (Dijkstra on the parent surface: 0.2 s on the example subject, 0.5 s on the
   0.7 mm 7T surface; a new radius 5 ms); setFlatRadius / setFlatStartPoint live (snapping, the
   automatic name), whichSurface, patchColoring, displayROIs, rotate/tilt; Cancel ends makeFlat;
   scripts get the same params as before. Fixed: the patch's ROI overlay per patch, a rotation
@@ -1821,7 +1939,7 @@ their four failures):
    a click-through of tutorials 2 and 3 on a COPY of a session (one run or two, copied with
    `cp -n` into a new folder as tutorial 1 shows, then `mrpytools init`): Full Motion Comp with
    sliceTimeCorrection unticked, Plots > Motion Correction Matrices, then the alignment with a
-   copy of a canonical volume (never ~/dataLocal/freesurfer's own files: Set Base Coordinate Frame
+   copy of a canonical volume (never the FreeSurfer subjects' own files: Set Base Coordinate Frame
    and Import FreeSurfer subject write there); check that Save Alignment with a MotionComp run as
    source is refused with the new message; his read of both tutorials.
    (f) **Session 15 part 3 (setStimfile, Scan Info)**. DONE 2026-12-05 ("What session 15 part 4
@@ -1928,18 +2046,18 @@ their four failures):
    IPython is not in his venv -- `pip install ipython`, `rehash`, then `ipython`, and in it
    `import numpy as np`, `from mrpytools.core.mlr import open_session`, `from mrpytools.core.view
    import new_view, view_get`, `from mrpytools.analysis.dispoverlay import mr_disp_overlay,
-   get_mlr_view`, `open_session("~/data/s001720171026", read_only=True)`, `v = new_view()`, `m =
+   get_mlr_view`, `open_session("<example session>", read_only=True)`, `v = new_view()`, `m =
    np.random.rand(*[int(d) for d in np.ravel(view_get(v, "scanDims", 1, 3))])`, `mr_disp_overlay(m,
    1, 3)` (the window opens, the line "Qt's event loop turned on", the prompt returns, the window
    stays live; Interrogate Overlay on a click), `mr_disp_overlay(-m, 1, 3, get_mlr_view(),
    overlayName="minus")` (into the same window); close the window, then `open_session(
-   "~/data/s001720171026")` (warns: read-only again) and `mr_disp_overlay(m, 1, 3)` (a read-only
-   window); `ls -l ~/data/s001720171026/mrLastView.mat` unchanged. A plain script:
+   "<example session>")` (warns: read-only again) and `mr_disp_overlay(m, 1, 3)` (a read-only
+   window); `ls -l <example session>/mrLastView.mat` unchanged. A plain script:
    `python validation/out/dispov_script.py` (written for this; validation/out is ignored by git)
    -- waits until the window is closed; once more with Ctrl-C in the terminal instead. The CLI,
    after a map is written in IPython (`from mrpytools.io import nifti`, `nifti.write_nifti(
    "/tmp/randmap.nii", m.astype(np.float32), view_get(v, "niftiHdr", 1, 3), "float32")`):
-   `mrpytools disp-overlay --read-only ~/data/s001720171026 /tmp/randmap.nii --scan 1 --group
+   `mrpytools disp-overlay --read-only <example session> /tmp/randmap.nii --scan 1 --group
    Averages --name myMap`. **The osx experiment**: in a new IPython `%gui osx`, then the block
    above with `mr_disp_overlay(m, 1, 3, block=False)`: is the window drawn and does it answer
    clicks while the prompt waits? (If yes, 'osx' on macOS could be treated as 'qt'.) Open to his
@@ -1985,6 +2103,23 @@ their four failures):
    polygons, the Min field, "Choose scans" / "Continue existing analysis?", mlrVol and Display HDR,
    the progress bar and Cancel, pRFPlot and Shift-click refits, File > Analysis / ROI > Load).
    Open to his veto: the calls in Decisions, "His answers on tutorials 6-7".
+
+   (l) **Session 20 (the public-repository scrub)**: on his Mac, venv active. Nearly every
+   real-data test now finds its files by pattern and the data through tests/local_data_paths.json
+   (in his repository folder, not in git: its five paths should be right); this run also covers
+   (k)'s:
+   ```
+   python -m pytest -m "not gui" -rs --junitxml=validation/out/session20.xml
+   ```
+   ```
+   python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui20.xml
+   ```
+   (test_gui.py cannot run in the sandbox: its derived names were checked against the data
+   through its helpers only). Then (1) his read of the MATLAB scripts' changes ("What session 20
+   did") before any re-run; (2) his call on the git history: leave it (his first answer), or one
+   new commit in place of main's history (as for dofmricnap: the history kept in a local branch
+   that is never pushed), or a rewrite of the old commits (git filter-repo; clones and forks would
+   need cloning again); (3) optionally GitHub's noreply address as the commits' e-mail from now on.
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2093,10 +2228,10 @@ their four failures):
    ranges, no restart for nelder-mead-bnd on the R = 1 bound; part 3's: hrfType saved in every new
    analysis (also 'canonical'), the float32 joint prefit, the re-check on every voxel (noise ones
    included), the kernels as one frame's response, the overlay's summer colormap.
-000. DONE 2026-12-02 21:13: **the example session's mrLastView.mat restored from Box** (found
-   rewritten by mrPyTools at 17:10:46 that day: he had opened the GUI on the real session without
-   --read-only and quit -- his words; the read-only rule held). The file back is MATLAB's
-   (header "Platform: MACI64, Created on: Thu Nov 19 21:48:45 2026", 219,203,680 bytes); the 26
+000. DONE 2026-12-02 21:13: **the example session's mrLastView.mat restored from his backup**
+   (found rewritten by mrPyTools at 17:10:46 that day: he had opened the GUI on the real session
+   without --read-only and quit -- his words; the read-only rule held). The file back is MATLAB's
+   (its MAT header and size: HANDOFF.local.md, "Backups"); the 26
    tests that read it pass again (the whole suite: 3701 passed, 35 skipped). Five commands in
    this file that had `--read-only` wrapped onto their next line are on one line now all the
    same.
@@ -2126,12 +2261,13 @@ their four failures):
       earlier steps, for the record: (i) the two pRF scripts
       once more -- README "pRF (v2)"; mrLoadRet not running; `addpath(genpath('~/proj/mrTools'))`,
       `addpath(genpath('~/proj/mgl'))`, `addpath ~/proj/mrPyTools/validation`, then
-      `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~10 min) and
-      `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~5 min; opens an mgl window
+      `prffit_check('<7T retinotopy session>')` (~10 min) and
+      `prf_check('<7T retinotopy session>')` (~5 min; opens an mgl window
       nine times: leave it alone); both read only on the session; then `python
       tools/reference_manifest.py --update prffit prf`; (ii) the reference tests with
       `--junitxml=validation/out/prf_ref.xml`; (iii) `python -m pytest -m gui tests/test_gui.py
-      -k read_only_window -rs`. The click-through:
+      -k read_only_window -rs`. The click-through (these lines with the real paths:
+      HANDOFF.local.md, "Commands with the real paths"):
       ```
       mkdir ~/prfcopy
       mkdir ~/prfcopy/Raw
@@ -2139,15 +2275,15 @@ their four failures):
       mkdir ~/prfcopy/Etc
       mkdir ~/prfcopy/ROIs
       mkdir ~/prfcopy/Anatomy
-      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/mrSession.mat ~/prfcopy/
-      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Raw/TSeries/Reg01.nii ~/prfcopy/Raw/TSeries/
-      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Etc/240228_stim04.mat ~/prfcopy/Etc/
-      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/ROIs/brainRestrict.mat ~/prfcopy/ROIs/
-      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Anatomy/CBPatient4_7T_right_WM.hdr ~/prfcopy/Anatomy/
-      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Anatomy/CBPatient4_7T_right_WM.img ~/prfcopy/Anatomy/
-      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Anatomy/CBPatient4_7T_right_WM.mat ~/prfcopy/Anatomy/
+      cp -n <7T retinotopy session>/mrSession.mat ~/prfcopy/
+      cp -n <7T retinotopy session>/Raw/TSeries/Reg01.nii ~/prfcopy/Raw/TSeries/
+      cp -n <7T retinotopy session>/Etc/<date>_stim04.mat ~/prfcopy/Etc/
+      cp -n <7T retinotopy session>/ROIs/brainRestrict.mat ~/prfcopy/ROIs/
+      cp -n <7T retinotopy session>/Anatomy/*_right_WM.hdr ~/prfcopy/Anatomy/
+      cp -n <7T retinotopy session>/Anatomy/*_right_WM.img ~/prfcopy/Anatomy/
+      cp -n <7T retinotopy session>/Anatomy/*_right_WM.mat ~/prfcopy/Anatomy/
       ```
-      (a) `python -m mrpytools.gui ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy --read-only`,
+      (a) `python -m mrpytools.gui <7T retinotopy session> --read-only`,
       Analysis > pRF Analysis (v2): refused in the status bar, no dialog. (b)
       `python -m mrpytools.gui ~/prfcopy`, group Raw, scan 1, load ROI brainRestrict; Analysis > pRF Analysis
       (v2) (right after Correlation Analysis): the dialog (restrict ROI: brainRestrict, quickPrefit
@@ -2161,7 +2297,7 @@ their four failures):
       warning (it fits pRF_DoG_CSS.m; MATLAB's pRFv2 fits divNorm for it, and MATLAB's pRFPlot and
       Continue cannot use the analysis); seven parameters; with diffOfGamma ticked and
       levenberg-marquardt the fits finish. Delete ~/prfcopy in the Finder afterwards.
-      Read-only click-through (part 6), `python -m mrpytools.gui ~/data/s001720171026 --read-only`:
+      Read-only click-through (part 6), `python -m mrpytools.gui <example session> --read-only`:
       Analysis > Correlation Analysis, GLM analysis (v2), Average Time Series, Motion Compensation >
       Full Motion Comp, pRF Analysis (v2): no dialog, the status-bar message; File > Analysis > Save
       and Edit > Group > New Group: the message; View/Modify Params & Recompute on the corAnal: its
@@ -2182,7 +2318,7 @@ their four failures):
    1. Three MATLAB re-runs, each adding cases (README; mrLoadRet and mrAlign not running,
       `addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation`):
       `mralignfile_check` (initSform / initCodes0 through the Advanced menu's button, 15 more
-      str2double texts), `interp_check` (part F), `combinebase_check('~/data/s001720171026')`
+      str2double texts), `interp_check` (part F), `combinebase_check('<example session>')`
       (parts A2, B2). Then `python tools/reference_manifest.py --update mralignfile interp
       combinebase` and the three suites' tests (`-rs`: read the skip reasons).
    2. DONE 2026-12-01: the GUI tests of session 12 part 1 pass on the work Mac -- the Average and
@@ -2212,18 +2348,19 @@ their four failures):
       (`MATLAB_CHAR_SIZE` in src/mrpytools/align/runner.py; a test pins it).
    4. The click-through. Copies only for anything that writes -- one file per command, `cp -n`
       (see "Commands for the user"; on 2026-12-01 the earlier two-wildcard version of this
-      command, split at its line break, overwrote ~/dataLocal/s001720171026/Anatomy/
-      anat01_mr_0050.nii with its .mat; it was restored from Box):
+      command, split at its line break, overwrote the example session's Anatomy/
+      anat01_mr_0050.nii with its .mat; it was restored from his backup; the lines with the real
+      paths: HANDOFF.local.md, "Commands with the real paths"):
       ```
       mkdir /tmp/mralign2
-      cp -n ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.nii /tmp/mralign2/
-      cp -n ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.mat /tmp/mralign2/
-      cp -n ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.hdr /tmp/mralign2/
-      cp -n ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img /tmp/mralign2/
-      cp -n ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.mat /tmp/mralign2/
-      python -m mrpytools.align /tmp/mralign2/0017b_mprage_pp.img /tmp/mralign2/anat01_mr_0050.nii
+      cp -n <example session>/Anatomy/anat01_mr_0050.nii /tmp/mralign2/
+      cp -n <example session>/Anatomy/anat01_mr_0050.mat /tmp/mralign2/
+      cp -n <example subject>/surfRelax/*_mprage_pp.hdr /tmp/mralign2/
+      cp -n <example subject>/surfRelax/*_mprage_pp.img /tmp/mralign2/
+      cp -n <example subject>/surfRelax/*_mprage_pp.mat /tmp/mralign2/
+      python -m mrpytools.align /tmp/mralign2/*_mprage_pp.img /tmp/mralign2/anat01_mr_0050.nii
       ```
-      (title "mrAlign: anat01_mr_0050.nii -> 0017b_mprage_pp.img"; `python -m mrpytools.align`
+      (title "mrAlign: anat01_mr_0050.nii -> `*_mprage_pp.img`"; `python -m mrpytools.align`
       alone: "mrAlignGUI" and a white square). Controls: the Slice slider (arrow keys 1, trough
       10), Alpha (0.01 / 0.1), the radio buttons (slice direction and slider range), Overlay /
       Transpose / Flip, the fields (Return or Tab), the arrows (click 1, Shift-click 10, Cmd-click
@@ -2240,17 +2377,18 @@ their four failures):
       recompute buttons, OK), Joint Histogram (any key closes it). Talairach: Set Talairach
       Tranform (three views + 'Set Talairach Points': a click moves the red point, setPoint stores
       a yellow one, the currentZ arrows move the axial slice, displayPlane cyan, straighten,
-      showPoint; OK **writes** /tmp/mralign2/0017b_mprage_pp.mat and enables Export Talairach;
+      showPoint; OK **writes** `/tmp/mralign2/*_mprage_pp.mat` and enables Export Talairach;
       Cancel or the dialog's close button saves nothing); load another destination while it is
       open: the tool ends, nothing saved; Load Source while the crop selector is open: the crop is
       not set. File (all **write**: /tmp paths only): Save Alignment (only the sform bytes change;
       reload shows the moved alignment), Save Alignment to File(s), Save Resampled Source /
       Destination, Export Alignment and Import Alignment of it (round trip), Export to
       mrLoadRet-3.1 then Import from mrAlign-4.2 (one voxel off, as MATLAB), Set Base Coordinate
-      Frame (/tmp/mralign2/0017b_mprage_pp.hdr and .mat), Write Tif Image; Edit > Preferences (OK
-      writes ~/.mrDefaults.mat). The session exports only on a copy (`cp -Rc ~/dataLocal/s001720171026
-      ~/dataLocal/s0017_copy`), mrAlign started in that folder: Export > Export to mrLoadRet-4.5
-      -> "Save alignment to s0017_copy?" -> Yes -> the groups dialog -> every scan header gets the
+      Frame (`/tmp/mralign2/*_mprage_pp.hdr` and .mat), Write Tif Image; Edit > Preferences (OK
+      writes ~/.mrDefaults.mat). The session exports only on a copy
+      (`cp -Rc <example session> <session copy>`), mrAlign started in that folder: Export > Export
+      to mrLoadRet-4.5 -> "Save alignment to ...?" (the copy's name) -> Yes -> the groups dialog ->
+      every scan header gets the
       sform -> "Choose bases to remove" (choose one: afterwards `load('mrLastView.mat')` in MATLAB in
       the copy must work -- README); Talairach > Export Talairach to mrLR4.5 (after a vol2tal).
       `--read-only`: Save Alignment and Set Talairach Tranform refuse in the status bar, before any
@@ -2270,13 +2408,13 @@ their four failures):
    seven reference entries passed; the last, mrprint's figures, was the test, fixed in 783cb86).
    Left: the click-through. Viewing only (the left flat, group Averages, ROI lV1), one line:
    ```
-   python -m mrpytools.gui ~/data/s001720171026 --read-only
+   python -m mrpytools.gui <example session> --read-only
    ```
    1. ROI > Convert > Convert cortical depth (enabled on a flat or surface base): 'ROI cortical
       depth conversion' (conversionType, referenceDepth, minDepth, depthStep, maxDepth,
       excludeOtherVoxels), then 'Select ROIs to convert cortical depth', lV1. Project through
       depth: lV1 takes the voxels at every depth; ROI > Undo puts it back. Restrict to reference
-      depth: only the voxels at the reference depth stay; Undo. On base 0017b_left_WM, Restrict
+      depth: only the voxels at the reference depth stay; Undo. On base `*_left_WM`, Restrict
       keeps 986 voxels (MATLAB 963: question (b)). Cancel in the first dialog ends the command.
    2. ROI > Convert > Convert coordinates: 'Select ROIs to convert' (conversionType Convert
       coordinates / Only adopt xform, destinationSpace -- the loaded bases and 'current scan' --,
@@ -2287,7 +2425,7 @@ their four failures):
       dialog stays open --; OK: only that group is drawn.
    4. File > Base anatomy > Use current scan: 'Choose which frame of 4D file. 0 for mean' -> 1: a
       new current base named after the scan's file (0, the mean of every frame, takes longer).
-      File > Base anatomy > Export surface (enabled on a surface base: choose 0017b_left_WM): the
+      File > Base anatomy > Export surface (enabled on a surface base: choose `*_left_WM`): the
       save dialog starts in the session's folder -- **save outside the session**, e.g.
       /tmp/lwm.obj --: a text file of `v` and `f` lines, x mirrored as 256 - x (MATLAB's).
    5. File > ROI > Load from volume directory: the file dialog in the volumeDirectory
@@ -2297,7 +2435,7 @@ their four failures):
    6. Edit > Scan > Dicom Info (Cmd-D): 'Dicom parameters', read-only: RepetitionTime 1500,
       EchoTime 22.600000, FlipAngle 65, ... (the scan's dicomInfo, as MATLAB writes it).
    7. Edit > Base Anatomy > Transforms: Paste sform and Copy sform head the submenu (Paste
-      first). On anat01_mr_0050 Copy sform, then on tseries-180216-092303 Paste sform: a
+      first). On anat01_mr_0050 Copy sform, then on `tseries-<date>-<time>` Paste sform: a
       status-bar warning (the pasted matrix implies other voxel sizes, or it is not used until the
       sform code is 1) -- in memory only, not saved. Edit > Base Anatomy > Transforms > sform: the
       4 x 4 grid and sformCode, editable; Cancel.
@@ -2307,7 +2445,7 @@ their four failures):
       bar, the title. Its File menu (in the screen's menu bar while it is in front): Save As...
       /tmp/flat.pdf (vectors) and /tmp/flat.png; Print... (macOS's print dialog; its PDF button
       saves too); Close Window.
-   9. Window > New Window: a second window, 30 px down and right, on 0017b_left_WM (MATLAB's
+   9. Window > New Window: a second window, 30 px down and right, on `*_left_WM` (MATLAB's
       mrOpenWindow: the first anatomy, no analyses, no ROIs). Change its base and scan: the first
       window keeps its own. In the first window start Plots > Calculate Distance (point picking);
       in the second Window > New Window -> 'Another window is in the middle of a command ...' in
@@ -2322,9 +2460,9 @@ their four failures):
        coordinate dialog's close button closes the viewer.
    11. Edit > Scan > Edit Stimfile: "(editStimfile) No stimfiles to load" in the status bar (the
        example session has none).
-   Viewing only on the 7T session, one line:
+   Viewing only on the 7T event-related session, one line:
    ```
-   python -m mrpytools.gui ~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3 --read-only
+   python -m mrpytools.gui <7T event-related session> --read-only
    ```
    12. Group Raw, scan 1, Edit > Scan > Edit Stimfile: the 'editStimfile' window (the volume trace,
        every tenth volume numbered, volume 1 in red; the segment traces numbered with the volume
@@ -2332,20 +2470,20 @@ their four failures):
        zooms in twofold, Shift-click out, a double click shows the whole run; Delete volume: the
        later volumes move one back (the axis range kept); Cancel closes both, nothing written.
        Group Concatenation: the dialog's popup lists the ten stimfiles.
-   In copies (these save; `cp -Rc ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy`, and the 7T
-   copy CB7T_copy of item 2):
-   13. s0017_copy, Edit > Scan > Transforms > sform: change nothing, OK -> 'Are you sure you want
+   In copies (these save; `cp -Rc <example session> <session copy>`, and the 7T
+   copy `<7T copy>` of item 2):
+   13. `<session copy>`, Edit > Scan > Transforms > sform: change nothing, OK -> 'Are you sure you want
        to change the sform ...' -> Yes: mrSession.mat saved. Edit > Base Anatomy > Transforms >
        base2scan, OK, Yes: the status bar says the base's change stays in memory until File > Base
        anatomy > Save.
-   14. s0017_copy, Window > New Window; both windows on group Raw, the second on scan 16. In the
+   14. `<session copy>`, Window > New Window; both windows on group Raw, the second on scan 16. In the
        first, Edit > Scan > Delete Scan, scan 1: the second window's scan box reads 15 (the same
        file, renumbered) and it redraws.
-   15. CB7T_copy, Raw scan 1, Edit > Scan > Edit Stimfile: Delete volume, then Save -> the
-       question (No preselected) names Etc/240228_stim17.mat, its backup and the file written ->
-       Yes: the stimfile rewritten, 240228_stim17_backup_<date>.mat beside it.
+   15. `<7T copy>`, Raw scan 1, Edit > Scan > Edit Stimfile: Delete volume, then Save -> the
+       question (No preselected) names `Etc/<date>_stim17.mat`, its backup and the file written ->
+       Yes: the stimfile rewritten, `<date>_stim17_backup_<backup date>.mat` beside it.
    The dialog gaps' round 1:
-   16. In s0017_copy (since session 12 part 6 a --read-only window refuses the makeFlat click):
+   16. In `<session copy>` (since session 12 part 6 a --read-only window refuses the makeFlat click):
        Plots > Interrogate Overlay, makeFlat in
        the interrogator popup, click inside lV1 on the flat: the window 'makeFlat (mrFlatViewer)'
        (the outer surface, the patch in red) and the dialog 'Set parameters for flat patch'
@@ -2356,7 +2494,7 @@ their four failures):
        with dots; displayROIs with the Inner surface: lV1; close the 3-D window and change a
        popup: it comes back. **End with Cancel** (OK through both dialogs writes a patch into the
        surfRelax folder -- at work the NFS master copy).
-   17. s0017_copy: Analysis > Concatenate Time Series, group Raw, tick projectOutMeanVector (the
+   17. `<session copy>`: Analysis > Concatenate Time Series, group Raw, tick projectOutMeanVector (the
        last row), scans 1 and 2; then 'Select source roi(s) from which mean vector will be
        computed' ('Whole scan' first; tick lV1) and 'Select target roi(s) from which mean vector
        will be projected out' (Whole scan): a progress bar, then a new Concatenation scan. In
@@ -2379,7 +2517,7 @@ their four failures):
    and glmv2_check, glmv2plots_check and glmv2tools_check agree with the port ("MATLAB-side
    validation"). Still to do: the click-through below and his questions; optionally
    glmv2plots_check once more (its section N gained 15 num2str probes). The click-through:
-   Viewing only, `python -m mrpytools.gui ~/data/s001720171026 --read-only`:
+   Viewing only, `python -m mrpytools.gui <example session> --read-only`:
    1. ROI menu: Create, Add, Subtract, Combine, Transform, Restrict, ... Transform → expandROI,
       additionalArgs `2,cube` → the ROI list ('All' last, lV1 ticked) → a name (lV1_big): a larger
       ROI; divideROI `2,2,1`, roiSpace Current scan: lV1_001 to lV1_004; `1,disc` grows lV1 in the
@@ -2388,15 +2526,14 @@ their four failures):
       roiHistogram (click in lV1: "lV1 (602/1572 voxels)"; with ph the x axis runs 0-2π),
       findMaxRoi (a text window), computeTemporalSNR (lV1: "Scan 1: 857 (+/- 10) 92.9 (+/- 30.0)"),
       computeImageSNR (lV1 twice; closing the grey-matter list's window stops it, its Cancel goes
-      back to the white-matter list), dummy, roiBaseOverlayPlot (Base tseries-180216-092303 first:
+      back to the white-matter list), dummy, roiBaseOverlayPlot (Base `tseries-<date>-<time>` first:
       "ROI anatomy: lV1"; co and ph together: a 2x2 grid whose titles end "[n=...]"; on the flat
       base an error dialog), getMaxRoiHrf ("Wrong type of analysis" with the corAnal).
    3. View > Remove Many Overlays (and Analyses, Base Anatomies): "Select overlays to remove",
       'All' last, the current one ticked; Cancel. Edit > Overlay > Edit Overlay, its 'Set many
       overlays': "Select overlays to modify", the same kind of list.
-   In a copy of the 7T session (these save): `cp -Rc
-   ~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3
-   ~/dataLocal/CB7T_copy`, then `python -m mrpytools.gui ~/dataLocal/CB7T_copy`:
+   In a copy of the 7T event-related session (these save):
+   `cp -Rc <7T event-related session> <7T copy>`, then `python -m mrpytools.gui <7T copy>`:
    4. Analysis menu: "GLM analysis (v2)" right after "GLM Analysis". Choose it, group
       Concatenation, design variable location_x_orientation: the dialogs in MATLAB's order (GLM
       parameters, scans, design, statistics; tick "show advanced" for the advanced one, TFCE greyed
@@ -2449,24 +2586,22 @@ their four failures):
    - A `mrpytools check-session` check for scans MATLAB's Apply MotionComp Transforms made from
      within-scan motion compensations (they carry another scan's sform -- misplaced by 5.4 mm in
      the test; the port gives the motion-compensated scan's)?
-3. The example data. Done 2026-11-27: the Averages corAnal is MATLAB's again (restored from Box),
-   as the MATLAB check scripts that load it expect. Still open, on the work Mac:
-   - **Do not delete** `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/
-     CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off` (an earlier note here called it a stray):
+3. The example data. Done 2026-11-27: the Averages corAnal is MATLAB's again (restored from his
+   backup), as the MATLAB check scripts that load it expect. Still open, on the work Mac:
+   - **Do not delete** the 7T subject's `surfRelax/*_left_WM_Flat_106_27_84_Rad75.off` (an
+     earlier note here called it a stray):
      tests/test_flatmesh.py and test_makeflat.py compare mrPyTools with it as MATLAB's patch, but
      it was rewritten on 2026-11-24 23:54, after those tests were committed, and its
-     `#parent_surface` line names /tmp/fx/out_cb75 -- a sandbox path: an agent's mrFlatMesh run
-     wrote over MATLAB's file (before the data guard existed). Restore MATLAB's from the NFS
-     master copy, on the Mac: `set FS = /System/Volumes/Data/misc/data58/merriamep/data/freesurfer`,
-     `ls -l $FS/CBPatient4_7T/surfRelax/*106_27_84*`, then `rsync -a
-     $FS/CBPatient4_7T/surfRelax/CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off
-     ~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/` and run tests/test_flatmesh.py and
+     `#parent_surface` line names a sandbox scratch path (/tmp/fx/...; HANDOFF.local.md): an
+     agent's mrFlatMesh run wrote over MATLAB's file (before the data guard existed). Restore
+     MATLAB's from the NFS master copy, on the Mac (three commands -- `set FS`, `ls -l`, one
+     `rsync -a` --: HANDOFF.local.md, "FreeSurfer subjects"), and run tests/test_flatmesh.py and
      tests/test_makeflat.py. If the NFS copy does not exist, the patch was never MATLAB's: then
      "the 20 MATLAB-made patches" (docs/differences.md, the validation record) are 19, and the two
      tests need another reference.
-   - A 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/x0017b_left_WM_Flat_68_91_124_
-     Rad205.off` (2026-11-22, in a doubled s0017b/s0017b folder: an agent's path mistake; no test
-     uses it) can be deleted with that folder.
+   - A 0-byte `*_left_WM_Flat_68_91_124_Rad205.off` (2026-11-22) in a doubled subject folder
+     inside the example subject's folder (an agent's path mistake; no test uses it; the path:
+     HANDOFF.local.md) can be deleted with that folder.
 4. **The GUI check (sessions 8 and 9).** The GUI tests pass on the work Mac: all 97 of
    tests/test_gui.py on 2026-11-28 (the 25 of session 9 -- the scene renderer under the main
    window's 3-D views, real mouse events on its canvases, the plugin panel, the registry-built File
@@ -2475,7 +2610,7 @@ their four failures):
    3-D panel, a viewer, the 3D Viewer, an import preview; vispy logs an OpenGL error -- start the
    window with (one line)
    ```
-   env MRPY_SCENE_MESH=vispy python -m mrpytools.gui ~/data/s001720171026 --read-only
+   env MRPY_SCENE_MESH=vispy python -m mrpytools.gui <example session> --read-only
    ```
    every mesh is then drawn with vispy's own MeshVisual (the same pictures, slower
    recolours: ~24 MB uploaded per overlay change on a hemisphere instead of ~2 MB); tell Claude
@@ -2486,14 +2621,14 @@ their four failures):
    cannot judge whether a plot looks right or a dialog makes sense. Window for viewing (it opens on
    the left flat, group Averages, ROI lV1), one line:
    ```
-   python -m mrpytools.gui ~/data/s001720171026 --read-only
+   python -m mrpytools.gui <example session> --read-only
    ```
-   for the items that save, a copy of the real folder (on the work Mac
-   `cp -Rc ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy` -- not of the ~/data symlink, which
-   cp would copy as a link), then `python -m mrpytools.gui ~/dataLocal/s0017_copy`. The surface
+   for the items that save, a copy of the real folder (`cp -Rc <example session> <session copy>`
+   -- of the folder itself, not of the symlink to it (HANDOFF.local.md), which cp would copy as a
+   link), then `python -m mrpytools.gui <session copy>`. The surface
    and flat bases name the NFS surfRelax folder (their coordMap.path): at work they read the
-   surfaces from there; elsewhere a viewer asks for the folder: ~/dataLocal/freesurfer/s0017b/
-   surfRelax. An error opens a dialog whose
+   surfaces from there; elsewhere a viewer asks for the folder: the example subject's local
+   surfRelax folder (`$MRPY_TEST_SURFRELAX`). An error opens a dialog whose
    Details hold the traceback (also in ~/Library/Logs/mrpytools/mrpytools.log).
    Session 8, viewing only:
    1. Plots > Mean Time Series > Current ROI, Current Scan: window "Mean timeseries, group
@@ -2504,14 +2639,14 @@ their four failures):
    3. Plots > Display EPI Images: a dialog and an image window; step slice and frame, tick
       displayAllSlices (a montage), Animate over frames (press again to stop).
    4. Plots > Flat Viewer: a 3-D window (the folded surface, the patch marked) and a dialog; drag to
-      rotate. Then Base popup 0017b_left_WM and Plots > Surface Viewer.
+      rotate. Then Base popup `*_left_WM` and Plots > Surface Viewer.
    5. Plots > 3D Viewer: lV1 and the voxels of the co overlay inside its clip, in 3-D, with a
       dialog; try Alpha 0.5, roiDisplay Opaque, then rotate (the base slices and ROI lines stay).
    6. Plots > Interrogate Overlay, interrogator searchForVoxel (the field at the bottom right), click
       the image: "Look for voxel"; OK jumps to the volume base and marks the voxel with a dot.
    7. Overlays > Combine/Transform Overlays: coherenceToP with additionalArgs empty, OK: a warning
       and the dialog back with 150.6 filled in; OK, pick co: overlay coherenceToP(co,150.6).
-   8. File > Base anatomy > Import surface, 0017b_left_WM.off from the surfRelax folder: the dialog
+   8. File > Base anatomy > Import surface, `*_left_WM.off` from the surfRelax folder: the dialog
       beside a 3-D preview that follows its choices; Cancel. Same for Import flat.
    9. Edit > Select Plugins: Default and GLM_v2 built in, mlrAnatomy a ticked checkbox (ported in
       session 9), his other MATLAB plugins "not ported"; Cancel.
@@ -2521,25 +2656,25 @@ their four failures):
    11. Edit > Scan > Copy scan(s)..., Paste Scan (a scan is added), Delete Scan.
    12. File > Export > Overlay to /tmp/co.nii, then File > Import > Overlay of it (a new overlay);
        File > Export > Export Images (writes <session>/Images, shows the montage).
-   13. Base 0017b_left_WM, interrogator makeFlat, click the cortex, flattenMethod conformal: a
+   13. Base `*_left_WM`, interrogator makeFlat, click the cortex, flattenMethod conformal: a
        progress bar, then a new flat base. Its patch file is written into the base's surfRelax
        folder -- at work the NFS master copy, elsewhere the local copy the tests use: delete the
        new `*_conformal.off` afterwards (or skip this item).
    Optional: Motion Correction Matrices on the 7T session's MotionComp group (three panels);
-   Import FreeSurfer subject... (~/dataLocal/freesurfer/CBPatient4_7T); the session guard (the copy
+   Import FreeSurfer subject... (the 7T subject's folder); the session guard (the copy
    open in MATLAB and in mrPyTools: New Group in MATLAB, then New Group in mrPyTools -> a question
    naming MATLAB's group; Cancel -> a status-bar warning; Cmd-Q -> the quit question).
    Session 9 (his ~/.mrDefaults.mat selects mlrAnatomy, so the window loads it at start), viewing
    only:
    14. A column right of the image, about a quarter of the window: the Multiple base display panel
-       in its top half (etched border, no title): popup 0017b_left_WM, MultiDisplay off, Contours
+       in its top half (etched border, no title): popup `*_left_WM`, MultiDisplay off, Contours
        ticked, the Alpha slider at the right with 1 in the box, Overlay none, Overlay Alpha; no
        plane rows; nothing clipped. Resize: the column keeps a quarter and narrows to ~200 px
        before the window stops shrinking. With Plots > Interrogate Overlay on, moving over the
        image does not widen the window.
    15. View menu: a separator after Remove All Overlays, then Multiple base display (checked):
        unchecking it hides the column and the image widens; check it again.
-   16. Base 0017b_right_WM; in the panel choose 0017b_left_WM and tick MultiDisplay: the left
+   16. Base `*_right_WM`; in the panel choose `*_left_WM` and tick MultiDisplay: the left
        hemisphere is drawn too. Drag its Alpha slider and release: translucent on release, the box
        shows the value; with the slider focused the arrow keys step by 0.1, a click in the trough
        by 0.25; typing 2 puts the old value back. Overlay red, then its Overlay Alpha. The colour
@@ -2553,7 +2688,7 @@ their four failures):
        halo around it). ROI > Add > Polygon on the surface: clicks add white dots and paths drawn on
        top; a drag turns without adding a vertex; a double click adds one; Esc clears.
    19. The tseries volume: the left hemisphere's contours on the slice (pink WM, blue GM; the
-       panel's Contours box, with 0017b_left_WM chosen, shows and hides them). Multi: the
+       panel's Contours box, with `*_left_WM` chosen, shows and hides them). Multi: the
        contours on the 2-D panels; readout and clicks in all three panels. 3D: the panel turns
        with the mouse; a multiDisplayed surface is drawn with the slices.
    20. File > Base anatomy: Load, Load from volume directory, Use current scan (grey), --, Export
@@ -2561,17 +2696,17 @@ their four failures):
        --, Save, Save As.... File > ROI: Load, Load from volume directory (grey), --, Import (grey),
        Import Freesurfer Label, --, Save selected ROI(s), Save Many, Save All.
    21. Make plane (one volume base, the tseries: no dialog): a new current base
-       tseries-180216-092303Plane. Choose it in the panel: the Rotate around and Center rows (X,
+       `tseries-<date>-<time>Plane`. Choose it in the panel: the Rotate around and Center rows (X,
        0.0). Click Y: only Y selected, "0" in the box. A click in the rotate slider's trough: 15.0;
        pressing on the thumb without dragging changes nothing; typing 30 + Return turns the plane;
        Center 10 shifts it; choosing another base hides the rows.
-   22. File > ROI > Import Freesurfer Label, ~/dataLocal/freesurfer/s0017b/label/lh.V1_exvivo.label,
-       then the left GM surface of s0017b's surfRelax folder: a new ROI lh.V1_exvivo on the left
+   22. File > ROI > Import Freesurfer Label, `<example subject>/label/lh.V1_exvivo.label`,
+       then the left GM surface of the example subject's surfRelax folder: a new ROI lh.V1_exvivo on the left
        hemisphere (9,786 voxels; it is not saved unless you save ROIs).
    23. Start ROI > Add > Rectangle, then click MultiDisplay: the tool ends (as for any command).
    24. Optional (one line) -- looks the same, slower recolours:
        ```
-       env MRPY_SCENE_MESH=vispy python -m mrpytools.gui ~/data/s001720171026 --read-only
+       env MRPY_SCENE_MESH=vispy python -m mrpytools.gui <example session> --read-only
        ```
    In the copy (these save): 25. Uncheck View > Multiple base display, quit, reopen the copy: the
    panel comes back hidden, the item unchecked. 26. File > Import > Group, choose a session,
@@ -2656,13 +2791,13 @@ manifest).
   tests pass: every printed image equals MATLAB's to 3.3e-16 (details: "Session 11, part 3").
   Nothing of session 11 is left to run in MATLAB.
 - **Optionally**, with mrLoadRet not running, after `addpath(genpath('~/proj/mrTools')); addpath
-  ~/proj/mrPyTools/validation`: `glmv2plots_check('~/data/s001720171026',
-  '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` once more
+  ~/proj/mrPyTools/validation`: `glmv2plots_check('<example session>',
+  '<7T event-related session>')` once more
   (section N gained 15 probes: large whole numbers in arrays, non-integer arrays with Inf), then
   `--update glmv2plots` and tests/test_glmv2plots_reference.py tests/test_mlab.py.
 - Done 2026-11-28 on the work Mac (R2025b Update 7, mrTools 987169c094): anatomy_check (the
-  mlrAnatomy port; `anatomy_check('~/data/s001720171026',
-  '~/dataLocal/freesurfer/s0017b/surfRelax')`), recorded in the manifest. All 56 contour sets
+  mlrAnatomy port; `anatomy_check('<example session>',
+  '<example subject>/surfRelax')`), recorded in the manifest. All 56 contour sets
   agree bit for bit (numpy's solve gives MATLAB's mldivide here; the tests would still compare the
   geometry within 1e-9 and the chaining on MATLAB's own points if a platform differed); section E
   showed that a uicontrol writes a number given as its String with '%g', not num2str's text as
@@ -2680,7 +2815,8 @@ manifest).
   comparison of 2026-11-21 predates warpAffine3's edge move of 765e537, so compare it again);
   phase4 and
   phase5 (never run). phase0 first needs, in the venv, one line:
-  `mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy`; phase4 runs twice (README.md).
+  `mrpytools roundtrip <example session> /tmp/mrpy_phase0_copy` (the folder phase0_check reads);
+  phase4 runs twice (README.md).
 - Optionally re-run phase1, phase2 and glm so the manifest records the mrTools commit.
 - Load files written by mrPyTools in mrLoadRet (never checked for analyses): corAnal.mat,
   erAnal.mat, glmAnal.mat, GLM_v2's glmAnalStats/<name>.mat (with glmPlot on it) and a Recompute's
@@ -2859,9 +2995,12 @@ manifest).
   -n` (never overwrite), no wildcard that can expand to two files of the same folder, never a
   command wrapped over two lines in a message or this file, no `rm -rf` on a path that a cut could
   shorten; copies into a NEW folder (`mkdir` without -p). Why: on 2026-12-01 Claude's
-  `cp ~/data/.../anat01_mr_0050.* ~/dataLocal/.../0017b_mprage_pp.* /tmp/mralign/` was split
-  after its first wildcard (this file printed it on two lines), which ran `cp anat01_mr_0050.mat
-  anat01_mr_0050.nii` in his example session (restored from Box).
+  `cp <example session>/.../anat01_mr_0050.* <example subject>/.../*_mprage_pp.* /tmp/mralign/`
+  was split after its first wildcard (this file printed it on two lines), which ran `cp
+  anat01_mr_0050.mat anat01_mr_0050.nii` in his example session (restored from his backup).
+  The data's folders appear in this file's commands as placeholders ("Start here", step 3): put
+  in the real path (HANDOFF.local.md) before giving him a command -- never a placeholder (in
+  tcsh, `<` and `>` redirect).
 - Every deviation from MATLAB goes into docs/differences.md.
 - The package uses numpy only (its own MAT-file layer, griddata, sparse solvers, Dijkstra, special
   functions): scipy is a compiled package the sandbox cannot get. Tests use scipy for a few
@@ -3012,7 +3151,7 @@ manifest).
   Instead, I want to port version 2, which is currently a plugin" (gru/plugins/pRFv2), with Fable
   agents; scope "Core + Levenberg-Marquardt" (no cluster splitting); stimulus images saved and
   drawn ("Both"); validation on his retinotopy session
-  ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy (read only); fits checked "exact model, derived
+  (the 7T retinotopy session, read only); fits checked "exact model, derived
   tolerance" (model time courses, HRFs, prefit grid and objective to rounding, the same prefit
   point, parameters and r2 within derived tolerances, parameter recovery on synthetic data).
 - **His six answers of 2026-12-02** (session 12 part 6; asked again after an accidental 'go back'
@@ -3233,6 +3372,13 @@ manifest).
   them once more: upside down in mlrVol), `matlab=True` keeps MATLAB's; with it, a call of mine
   open to his veto: pRFPlot's and dispModelFit's RF / stimulus panels number their y axis upwards
   (MATLAB's imagesc of flipud(...') in axis ij: right-side-up pictures, y ticks upside down).
+- **His decision on the public repository, 2026-12-10** (session 20): the repository is public;
+  no subject code, scan date, data path or personal detail in any tracked file (code, tests, docs,
+  this file, commit messages) -- the data are named by their roles, the private details live in
+  HANDOFF.local.md and tests/local_data_paths.json (both not in git). His words on the coded
+  identifiers: they are impossible to link to an actual individual, he wants every mention out of
+  the repository, but "its not absolutly critical to remove them from the git history": the
+  history is left unless he asks (Open items 00000 (l)).
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;
@@ -3248,37 +3394,37 @@ manifest).
 
 ## Facts about the user's setup
 
-- MATLAB **R2025b**; tcsh; NIH vision lab. Prefers concise answers with exact commands to run.
+- MATLAB **R2025b**; tcsh; a vision-science lab (HANDOFF.local.md). Prefers concise answers with
+  exact commands to run.
   Wants design-level judgment too, not only the next port.
 - The work Mac (tools/prf_bench.py, 2026-12-03): **Apple M1 Ultra, 20 cores (16 performance + 4
   efficiency), 128 GB**, macOS 27.2; numpy's BLAS is Accelerate -- pinning BLAS to one thread per
   process changes nothing there (within ~5 %), unlike OpenBLAS in the sandbox (10x); pRF fits
   scale to all 20 cores (old objective, gaussian nelder-mead, synthetic: 98.6 ms/voxel with 1
   worker, 18.5 with 8, 12.1 with 16, 10.9 with 20).
-- Home `/Users/merriamep`. On the work Mac: FreeSurfer installed; mrPyTools' venv
+- On the work Mac (his home folder: HANDOFF.local.md): FreeSurfer installed; mrPyTools' venv
   `~/proj/mrPyTools/.venv` (miniforge's Python 3.13; numpy 2.5.5, PySide6 6.12, pyqtgraph 0.14.0,
   vispy 0.17, pytest-qt 4.5). The GUI writes its log to `~/Library/Logs/mrpytools/mrpytools.log`.
 - Data on the work Mac (local copies; the originals of the FreeSurfer subjects are on the NFS
-  mount; the example session's master copy is in Box): `~/data/s001720171026` is a symlink to
-  `~/dataLocal/s001720171026`
+  mount; the example session's master copy is in his cloud backup; the paths, and the symlink the
+  MATLAB commands use for the example session: HANDOFF.local.md): **the example session**
   (retinotopy, corAnal, two MATLAB-made flat bases; **its Raw and MotionComp groups list 16 scans
   each whose files are not in the work Mac's copy** -- no Raw/ or MotionComp/ folder; only
   Averages (1 scan) and Retinotopy (2 scans) hold time series: a test that reads Raw data fails
   there with "File .../Raw/TSeries/... not found" -- tests/test_gui.py `_use_group_with_data`
   picks a group with data, 2026-12-01);
-  `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` (7T event-related,
-  carries MATLAB's erAnal, has a MotionComp group);
-  `~/dataLocal/CB_data/CBPatient4_scan2_retinotopy` (7T retinotopy, 36 GB, the pRFv2 port's data
+  **the 7T event-related session** (carries MATLAB's erAnal, has a MotionComp group);
+  **the 7T retinotopy session** (36 GB, the pRFv2 port's data
   since 2026-12-01: Raw 1-8 mglRetinotopy runs, 120x120x52, 4 x 168 + 4 x 143 frames, TR 1.5 s,
-  stimfiles Etc/240228_stim04..12 with MATLAB-saved pRFStimImage; Raw 9-10 an MT localizer;
+  stimfiles `Etc/<date>_stim04`..12 with MATLAB-saved pRFStimImage; Raw 9-10 an MT localizer;
   Concatenation 1 = Raw 1-8, 3.7 GB float32; ROIs brain, brainRestrict; a pRFNext analysis --
   another plugin's; read only for the tests: fixture prf_session_dir, the data guard watches it;
-  connect it in the sandbox; never load a whole scan there); `~/dataLocal/freesurfer/s0017b` (1 mm; its
-  anatomy header stores pixdim(6:8) = 0) and `CBPatient4_7T` (0.7 mm): FreeSurfer subjects with
-  MATLAB-made surfRelax folders and flat patches. `~/dataLocal/freesurfer/s0108cm/surfRelax` is a
-  symlink into Box: leave it alone.
-- `~/.mrDefaults.mat` is shared with MATLAB: it sets e.g. magnet 'GE Discovery MR750', coil 'Nova
-  Medical 32-channel', pulseSequence 'epi', selectedROIColor 'black' (the tests use MATLAB's
+  connect it in the sandbox; never load a whole scan there); **the example subject** (1 mm; its
+  anatomy header stores pixdim(6:8) = 0) and **the 7T subject** (0.7 mm): FreeSurfer subjects with
+  MATLAB-made surfRelax folders and flat patches. The cloud-linked subject's surfRelax folder is a
+  symlink into cloud storage: leave it alone.
+- `~/.mrDefaults.mat` is shared with MATLAB: it sets e.g. his scanner's magnet and coil names
+  (HANDOFF.local.md), pulseSequence 'epi', selectedROIColor 'black' (the tests use MATLAB's
   defaults instead), selectedPlugins = Default, GLM_v2, mlrAnatomy, pRF, pRFNext, gru, pRFv2 (so
   the GUI loads mrPyTools' mlrAnatomy at start: the panel shows; the others are MATLAB-only).
   core/prefs.py save_prefs re-reads the file and replaces only the named preferences; Select
@@ -3308,13 +3454,17 @@ about 2834 passed (2670, the 5 scipy cross-checks, the 159 GUI tests), 25 skippe
 missing suites' 22 tests and the 3 roisConfidenceInterval comparisons MATLAB itself fails (its
 figures, its deconvolution path).
 
-The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
-`MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
-(.../CBPatient4_7T); `MRPY_TEST_ER_FULL=1` checks every slice of the 7T event-related analysis.
+The tests find the data through five environment variables -- `MRPY_TEST_SESSION` (the example
+session), `MRPY_TEST_ER_SESSION` and `MRPY_TEST_PRF_SESSION` (the 7T event-related and
+retinotopy sessions), `MRPY_TEST_SURFRELAX` (the example subject's surfRelax folder) and
+`MRPY_TEST_FREESURFER` (the 7T subject's folder) -- or, for any not set, the entries of
+tests/local_data_paths.json (not in git; on the work Mac it holds all five: HANDOFF.local.md;
+its format: tests/_example_data.py); a data set not configured, or not there: its tests skip.
+`MRPY_TEST_ER_FULL=1` checks every slice of the 7T event-related analysis.
 tests/conftest.py sets `MRPY_STRICT_ARRAYS`, `MRPY_MRDEFAULTS` and `MRPY_LOG_FILE` itself, prints
 the MATLAB reference status at the end, and fails the run if a test changed anything in the
-example session, the 7T session or the two FreeSurfer subjects (s0017b, CBPatient4_7T) --
-`MRPY_CHECK_DATA=0` turns that off. If test_gui.py reports only
+example session, the 7T sessions or the two FreeSurfer subjects (the example subject, the 7T
+subject) -- `MRPY_CHECK_DATA=0` turns that off. If test_gui.py reports only
 "1 skipped", the venv is not active.
 
 In the Claude sandbox (Ubuntu VM, Python 3.10, no pytest, no PyPI): `bash <mnt>/mrPyTools/
@@ -3350,30 +3500,22 @@ recorded ones.
    rehash
    python -m pytest              # data/MATLAB tests skip until steps 3-5
    ```
-3. Example session (3.7 GB, not in git; master copy in Box), into ~/dataLocal with the same
-   ~/data symlink as on the work Mac (the tests and the MATLAB commands use ~/data/s001720171026):
-   ```
-   mkdir -p ~/dataLocal ~/data
-   rsync -a --exclude MotionComp ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/ ~/dataLocal/s001720171026/
-   ln -s ~/dataLocal/s001720171026 ~/data/s001720171026
-   ```
-   Open the GUI with `python -m mrpytools.gui ~/data/s001720171026 --read-only` (without
+3. Example session (3.7 GB, not in git; master copy in his cloud backup): copy it from there,
+   without its MotionComp folder, into the same layout as on the work Mac -- a local folder and
+   a symlink to it, which the MATLAB commands use (the three commands: HANDOFF.local.md,
+   "Backups") --, then tell the tests where it is (and where the other data sets are):
+   tests/local_data_paths.json (not in git; its format: tests/_example_data.py) or the
+   environment variables ("Running the tests").
+   Open the GUI with `python -m mrpytools.gui <example session> --read-only` (without
    --read-only, quitting saves mrLastView.mat, and the tests rely on the original file). The 7T
-   session (13 GB) goes to `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/
-   CBPatient4_20240228_scan3` (ask the user where its master copy is).
+   event-related session (13 GB) goes into the same layout as on the work Mac (HANDOFF.local.md;
+   ask the user where its master copy is).
 4. FreeSurfer subjects, local copies of what the tests and imports need (from the NFS mount, on
-   the Mac, never from the sandbox -- away from work, copy the work Mac's
-   ~/dataLocal/freesurfer/s0017b and CBPatient4_7T instead; s0108cm is a Box link, leave it):
-   ```
-   mkdir -p ~/dataLocal/freesurfer/s0017b ~/dataLocal/freesurfer/CBPatient4_7T/mri
-   set FS = /System/Volumes/Data/misc/data58/merriamep/data/freesurfer
-   rsync -a $FS/s0017b/surfRelax ~/dataLocal/freesurfer/s0017b/
-   rsync -a $FS/s0017b/surf ~/dataLocal/freesurfer/s0017b/
-   rsync -a $FS/s0017b/mri ~/dataLocal/freesurfer/s0017b/
-   rsync -a $FS/CBPatient4_7T/surf ~/dataLocal/freesurfer/CBPatient4_7T/
-   rsync -a $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
-   rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
-   ```
+   the Mac, never from the sandbox -- away from work, copy the work Mac's local copies of the
+   example subject and the 7T subject instead; the cloud-linked subject is a cloud link, leave
+   it): the example subject's surfRelax, surf and mri folders, the 7T subject's surf and
+   surfRelax folders and its mri/T1.mgz -- the commands (one `mkdir -p`, `set FS` to the NFS
+   master copy, then one rsync per source): HANDOFF.local.md, "FreeSurfer subjects".
    (One source per line on purpose: cut after a second source, a three-source rsync would copy
    into $FS, the NFS master copy -- see "Commands for the user" in "How we work".)
 5. MATLAB reference files (git-ignored, about 170 MB): the work Mac has nineteen,
@@ -3392,11 +3534,11 @@ recorded ones.
 
 ## Claude sandbox notes (for the assistant)
 
-- The NFS warning in "Start here" is not theoretical: connecting
-  `/System/Volumes/Data/misc/data58/merriamep/data/freesurfer` and listing it wedged the VM's
+- The NFS warning in "Start here" is not theoretical: connecting the NFS master copy of the
+  FreeSurfer subjects (HANDOFF.local.md, "Never connect") and listing it wedged the VM's
   virtiofs share ("the VM's host file share is not responding"); only a restart cleared it, and
-  until then only the host-side file tools worked. Box folders cannot be mounted in the shell
-  either: use local copies.
+  until then only the host-side file tools worked. Cloud-storage folders (his backups, the
+  cloud-linked subject) cannot be mounted in the shell either: use local copies.
 - Every shell command is cut off at ~180 s (whatever timeout_ms says); `/tmp` does not survive a
   VM restart (re-run `tools/sandbox_tests.sh setup`). pytest's tmp is `$TMPDIR` (`/sessions/<id>/
   tmp`), not /tmp; one full run leaves ~1.5 GB and the disk has ~3 GB free, and a full disk shows
@@ -3465,9 +3607,9 @@ recorded ones.
 | corAnal | the session's stored corAnal.mat | co 2.3e-10, amp 1.1e-13, ph 3.3e-12 |
 | event-related deconvolution | the 7T session's stored erAnal.mat | r2 bit-identical; ehdr within one float32 ulp |
 | GLM (canonical HRF) | glm_check.m | hrf 4.7e-16, design 9.4e-16, ehdr 2.8e-14, r2 1.7e-14 (contrast SEs differ by the documented dof fix) |
-| .off surface import | the session's stored 0017b_left_WM.mat | coordMap within 1e-6 |
-| FreeSurfer import | CBPatient4_7T's MATLAB-made surfRelax | .off and curvature vertex for vertex; volume data, qform, sform identical |
-| importFlatOFF | the session's two stored flat bases (made by makeFlat) | files byte-identical; coordinates within 8.6e-14 voxel (MATLAB's File > Import flat menu path is one voxel off for s0017b: fixed on purpose, docs/differences.md) |
+| .off surface import | the session's stored `*_left_WM.mat` | coordMap within 1e-6 |
+| FreeSurfer import | the 7T subject's MATLAB-made surfRelax | .off and curvature vertex for vertex; volume data, qform, sform identical |
+| importFlatOFF | the session's two stored flat bases (made by makeFlat) | files byte-identical; coordinates within 8.6e-14 voxel (MATLAB's File > Import flat menu path is one voxel off for the example subject: fixed on purpose, docs/differences.md) |
 | mrFlatMesh / makeFlat | the 20 MATLAB-made patches | vertex sets and triangles identical; 19 files byte-identical (but for the parent path line) |
 | Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, Calculate Distance | plots_check.m (2026-11-27) | 5 tests, values within 1e-10 relative; titles identical |
 | spike detection, Display EPI Images | spikes_check.m | the same spikes (773, 524, 75, 40 in four cases); z within 1.7e-13; the figure and the composed EPI images |
@@ -3476,7 +3618,7 @@ recorded ones.
 | 3D Viewer (renderIn3D) | render3d_check.m | 9 tests: the cubes, edges and faces, colours and alphas, base slices and surfaces |
 | Flat / Surface Viewer | the stored bases | coordinates equal the bases' coordMaps |
 | mlrAnatomy: Make plane, surface contours, getBaseSurface, the label import, uicontrol defaults (session 9) | anatomy_check.m (2026-11-28); before it, literal transcriptions of the MATLAB code inside the tests and the real surfRelax files (lh.V1_exvivo.label: 9,786 voxels, as an independent computation) | 11 tests: plane vertices and resliced data, the installed plane base, the label ROIs' voxels in MATLAB's order, all 56 contour sets bit for bit, the multiDisplay surface's vertices, the controls' defaults; a number as a uicontrol's String and num2str's 16-digit cap fixed after the first run |
-| SurfaceMesh, the scene renderer's mesh (session 9) | vispy's own MeshVisual, both drawn on Mesa in the sandbox (tools/sandbox_gl) | 0 of 307,200 pixels differ on 0017b_left_WM |
+| SurfaceMesh, the scene renderer's mesh (session 9) | vispy's own MeshVisual, both drawn on Mesa in the sandbox (tools/sandbox_gl) | 0 of 307,200 pixels differ on `*_left_WM` |
 | GLM_v2: the core, dialogs' params, glmAnalysis, glmPlot, the interrogators, ROI > Transform, Apply MotionComp Transforms (session 10) | glmv2_check, glmv2plots_check and glmv2tools_check (2026-11-29: glmAnalysis end to end in 12 configurations, ROI runs, three-block and three-batch runs, the dialogs' params, glmPlot's figures and controls; the interrogators' texts and figures; expandROI, divideROI, transformROIs, applyMotionCompTransform); before them literal transcriptions of the MATLAB code inside the tests, the 7T session's stored erAnal and MATLAB's own motion compensation of it | all agree (one documented difference: quoted text in ROI > Transform's arguments). Apply MotionComp Transforms: the transforms MATLAB stored beside each MotionComp scan, applied to its Raw scan, give that scan -- 1 of 377.4 million values differs, by one float32 step (a halfway case) |
 | GLM_v2 statistics fixes (session 10) | null simulations: tools/glmv2_null_simulation.py (the 7T design through concatTSeries' preprocessing, 200,000 voxels), tools/roibaseoverlay_null_simulation.py (4000 runs per condition) | effective df: every T and F test 4.9-5.1% at p < .05 (MATLAB's n-p-1: 5.2-8.8%); roiBaseOverlayPlot's modified t-test 3.0-5.2% (MATLAB's p: 52-89% for smooth images) |
 | ROI > Convert, Show > Set Group (session 11) | roimenu_check.m (his run, 2026-11-29 21:34: 26 conversions, the dialogs, convertROI, Set Group with MATLAB's own callbacks); before it literal transcriptions of convertROICorticalDepth.m inside the tests (synthetic flats and surfaces; lV1 on its flat and on the left surface) | 6 tests pass: every conversion, dialog and Set Group state as MATLAB's (with the documented fixes reproduced by `matlab=True`) |
@@ -3486,7 +3628,7 @@ recorded ones.
 | Edit Stimfile (session 11) | hand computations of makeTraces.m; the 7T session's ten stimfiles; a save round trip read back by getTaskParameters' logic; Save's writer on hand-built, compressed and MCOS-holding MAT files; editstimfile_check.m (his run, 2026-11-30) | 10 tests pass (after 226e081: the R2025a+ default colour of the trigger line, the figure size R2025b chooses, the automatic y limits' interval counts) |
 | View in mlrVol (session 11) | transcriptions of mlrVol.m (every pixel of every view maps back to its voxel, six kinds of qform); mlrvol_check.m (his run, 2026-11-30) | 8 tests pass (after 226e081: two steps' second row redrawn outside the harvested figure compared on row 1; adjustAlignment without MATLAB's assumed error) |
 | Concatenate's projectOutMeanVector, mrDispOverlay, projectOutMeanVectorPlot (session 11 part 2) | literal transcriptions of projectOutMeanVector.m and concatTSeries' order inside the tests (synthetic sessions: warped, unequal runs, concatenations of concatenations, ROI and whole-scan targets), GLM_v2's noise model applied to the voxels' input (float32 precision); projection_check.m (his run, 2026-11-30 afternoon: 11 concatenations, the dialogs, 18 figures) | 14 tests pass (after 765e537: warpAffine3's 1e-8 edge move reproduced -- the warped concatenation's data then equal MATLAB's to the bit, its projection magnitudes to 3e-13 --; the legend's trailing blank) |
-| makeFlat's 3-D viewer (session 11 part 2) | makeFlatFromRadius on s0017b against an independent Dijkstra and patch cut (distances bit for bit; radii 75, 45, 1, below eps); makeFlat's params unchanged (tests/test_makeflat.py); flatviewer_check.m (his run, 2026-11-30: A the radius patches, B mrFlatViewer driven through its dialog, C a real flat's view states) | 5 tests pass: A bit for bit; B and C the same pictures at every step (the test now reads MATLAB's camera with its YDir) |
+| makeFlat's 3-D viewer (session 11 part 2) | makeFlatFromRadius on the example subject against an independent Dijkstra and patch cut (distances bit for bit; radii 75, 45, 1, below eps); makeFlat's params unchanged (tests/test_makeflat.py); flatviewer_check.m (his run, 2026-11-30: A the radius patches, B mrFlatViewer driven through its dialog, C a real flat's view states) | 5 tests pass: A bit for bit; B and C the same pictures at every step (the test now reads MATLAB's camera with its YDir) |
 | pRF (v2): the stimulus redraw (session 12 parts 5-8) | prf_check.m part A (his runs, 2026-12-02 12:53 and 16:04: MATLAB R2025b, mgl 3) | the port's 'metal' renderer equals MATLAB's redraw on stim04-07: 0 of 3,483,648 pixels differ each; the saved mgl 2 images against the 'opengl' renderer: 0.007-0.040 % (docs/differences.md) |
 | pRF (v2): the fitting core and the application (session 12 parts 5-8) | prffit_check.m and prf_check.m (his runs, 2026-12-02 15:36 and 16:04) | HRFs, model files, scaleAndOffset, filtering, residuals to 1e-11-1e-12; fminsearchbnd, lsqnonlin; 26 voxels x 3 algorithms and 7 rfTypes x 5 voxels within the derived tolerances (tests/test_prf_fit_reference.py); pRF_DoG_CSS.m directly; the probe = the original pRFFit; stim cells, dialogs, pRF on both groups, pRFPlot, getVoxelRestriction (tests/test_prf_reference.py) |
 | interpolation: the Inf rules inferred from F2e (session 12 part 6) | interp_check.m part F2f (his run, 2026-12-02 12:49) | every probe as inferred |
@@ -3689,7 +3831,7 @@ test-side failures, fixed; all eight reference suites present now compare and pa
     for 160 frames / 10 cycles; 5.01% below 0.05 in 10 million simulated voxels); the dialog
     proposes it. Also PtoZ, rmHotellingT2, spatialSmooth, clusterComMax.
   - MATLAB's File > Import flat (importFlatOFF via mrFlatViewer) places the surfaces one voxel off
-    for anatomies whose header stores pixdim(6:8) = 0 (s0017b); makeFlat's placement is the right
+    for anatomies whose header stores pixdim(6:8) = 0 (the example subject's anatomy); makeFlat's placement is the right
     one (sharpest white/grey boundary). `mrpytools check-session` lists such bases; `mrpytools
     fix-base-origin Anatomy/<flat>.img` writes a corrected copy.
   - importTSeries never saved its frame-period correction (a TR in ms stayed in mrSession.mat);
@@ -3697,10 +3839,10 @@ test-side failures, fixed; all eight reference suites present now compare and pa
     auxParams to every imported scan; mlrExportROI on a flat wrote zeros; plotMeanFourierAmp used
     the first scan's frame count for every scan; the spike detector showed the wrong frame with
     junk frames; renderIn3D dropped ROI voxels by comparing scan coordinates with base dimensions.
-- **The example corAnal**: `~/dataLocal/s001720171026/Averages/corAnal/corAnal.mat` was found
+- **The example corAnal**: the example session's `Averages/corAnal/corAnal.mat` was found
   replaced on 2026-11-25 14:38 by a corAnal mrPyTools computed -- the user had run Correlation
-  Analysis in the window to try it (not a test, not an agent). He restored MATLAB's file from Box
-  on 2026-11-27; the sandbox suite passes against it as it did against the recomputed one (the
+  Analysis in the window to try it (not a test, not an agent). He restored MATLAB's file from his
+  backup on 2026-11-27; the sandbox suite passes against it as it did against the recomputed one (the
   GUI tests read the analyses stored in mrLastView.mat). Kept as safety nets: the suite fails any
   run that changes the example data, and briefs forbid saving on the real session.
 
@@ -3729,7 +3871,7 @@ test-side failures, fixed; all eight reference suites present now compare and pa
 - **Flats**: importFlatOFF (MATLAB's griddata and blur without scipy), mrFlatMesh and the makeFlat
   interrogator, run in the background (d011ff1); flats as dark as the user's MATLAB makes them
   (1514ed8); conformal and distance-preserving flattening and a distortion readout (953166b).
-  Fixed on purpose: makeFlat centred patches one voxel per axis off the click for s0017b (the
+  Fixed on purpose: makeFlat centred patches one voxel per axis off the click for the example subject (the
   anatomy header's stored origin; `fix_start_point=False` reproduces MATLAB).
 - **Handoff**: tools/sandbox_tests.sh; the corAnal acceptance test turned out to run and pass in
   the sandbox (Phase 6 validated).
@@ -3805,7 +3947,7 @@ projectOutMeanVector, crop-region picking with the mouse.
 - `analysis/coranal.py`: `cor_anal` (dialog -> reconcile -> compute slice by slice -> merge with
   the old analysis -> install analysis + co/amp/ph overlays -> save `<group>/corAnal/corAnal.mat`),
   `gui/coranaldialog.py` (per-scan table). `test_recompute_reproduces_the_stored_coranal`
-  recomputes each Retinotopy scan with the stored parameters (needs `Retinotopy/TSeries`).
+  recomputes each Retinotopy scan with the stored parameters (needs the Retinotopy group's TSeries folder).
 - `core/paramsinfo.py` (parser for mrTools paramsInfo lists) + `gui/paramsdialog.py`;
   `edit/`: `overlay.py` (Edit Overlay), `objects.py` (Edit Base/Analysis/Group/Session, New
   Analysis/Group, copy/paste, remove many/all), `info.py`, `prefs.py` (mrEditPrefs),

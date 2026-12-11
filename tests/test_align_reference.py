@@ -37,12 +37,14 @@ Tolerances, from where the two computations can differ:
   fits (the coarse run's result to 0.25 voxel, the counts reported).
 """
 
+import glob
 import os
 import re
 
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _reference import SUITES, reference
 from mrpytools import mlab
 from mrpytools.align import compute as C
@@ -347,15 +349,17 @@ def _part_b(ref):
 
 
 def _real(ref):
+    """Part B's record, the example session's Anatomy/anat01_mr_0050.nii and the example
+    subject's canonical volume (its surfRelax folder's *_mprage_pp.img): MRPY_TEST_SESSION,
+    MRPY_TEST_SURFRELAX (tests/_example_data.py)."""
     b = _part_b(ref)
-    session = os.environ.get("MRPY_TEST_SESSION", os.path.expanduser("~/data/s001720171026"))
-    surf = os.environ.get("MRPY_TEST_SURFRELAX",
-                          os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
-    src = os.path.join(session, "Anatomy", "anat01_mr_0050.nii")
-    dst = os.path.join(surf, "0017b_mprage_pp.img")
-    if not (os.path.isfile(src) and os.path.isfile(dst)):
+    session = _example_data.data_path("MRPY_TEST_SESSION")
+    surf = _example_data.data_path("MRPY_TEST_SURFRELAX")
+    src = os.path.join(session, "Anatomy", "anat01_mr_0050.nii") if session else ""
+    dst = sorted(glob.glob(os.path.join(glob.escape(surf), "*_mprage_pp.img"))) if surf else []
+    if not (os.path.isfile(src) and len(dst) == 1):
         pytest.skip("the real pair is not available here")
-    return b, src, dst
+    return b, src, dst[0]
 
 
 def _in_recorders(path):

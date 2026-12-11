@@ -41,9 +41,9 @@ function render3d_check(sessionDir)
 %           Run it with mrLoadRet not running. ref.meta (referenceMeta.m) records the MATLAB
 %           version, the mrTools commit, the date and the arguments.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     render3d_check('~/data/s001720171026')
+%     render3d_check('<example session>')
 
 if nargin < 1, help render3d_check; return; end
 metaArgs = {sessionDir};
@@ -118,7 +118,8 @@ ref.clipAcrossOverlays = viewGet(v, 'clipAcrossOverlays');
 ref.alpha = viewGet(v, 'alpha');
 v = loadAnat(v, 'anat01_mr_0050.nii', fullfile(sessionDir, 'Anatomy'));
 volBase = viewGet(v, 'currentBase');
-v = loadAnat(v, 'x0017b_left_WM_Flat_77_44_114_Rad45.hdr', fullfile(sessionDir, 'Anatomy'));
+v = loadAnat(v, findOne(fullfile(sessionDir, 'Anatomy'), '*_left_WM_Flat_77_44_114_Rad45.hdr'), ...
+             fullfile(sessionDir, 'Anatomy'));
 flatBase = viewGet(v, 'currentBase');
 v = viewSet(v, 'rotate', 30);
 v = viewSet(v, 'newBase', l.view.baseVolumes(1));
@@ -685,3 +686,14 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard:
+% '*_left_WM_Flat_77_44_114_Rad45.hdr'); an error unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(render3d_check) %d files match %s in %s: exactly one expected', numel(d), pattern, ...
+        folder);
+end
+name = d(1).name;

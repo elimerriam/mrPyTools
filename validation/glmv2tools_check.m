@@ -1,7 +1,7 @@
 function glmv2tools_check(sessionDir)
 % glmv2tools_check.m
 %
-%   usage: glmv2tools_check([sessionDir])
+%   usage: glmv2tools_check(sessionDir)
 %  purpose: MATLAB side of the validation of mrpytools' ROI > Transform (src/mrpytools/roi/
 %           transform.py: GLM_v2's transformROIs, expandROI, divideROI) and Analysis > Motion
 %           Compensation > Apply MotionComp Transforms (src/mrpytools/analysis/applymotioncomp.py:
@@ -48,11 +48,13 @@ function glmv2tools_check(sessionDir)
 %           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the date
 %           and the arguments for validation/reference_manifest.json.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     glmv2tools_check('~/data/s001720171026')
+%     glmv2tools_check('<example session>')
 
-if nargin < 1, sessionDir = '~/data/s001720171026'; end
+if nargin < 1
+  error('(glmv2tools_check) usage: glmv2tools_check(sessionDir), the example session''s folder');
+end
 metaArgs = {sessionDir};
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));

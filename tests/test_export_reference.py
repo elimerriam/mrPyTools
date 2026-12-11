@@ -16,6 +16,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _reference import reference
 from mrpytools.core import prefs
 from mrpytools.core.mlr import close_session, open_session
@@ -29,7 +30,8 @@ from mrpytools.io.matfile import MatStruct, as_list, is_empty
 
 pytestmark = pytest.mark.matlab_reference("export")
 
-FLAT = "x0017b_left_WM_Flat_77_44_114_Rad45.hdr"
+#: the example session's left Rad45 flat base, found in its Anatomy folder by this pattern
+FLAT_PATTERN = "*_left_WM_Flat_77_44_114_Rad45.hdr"
 ANAT = "anat01_mr_0050.nii"
 
 
@@ -112,6 +114,8 @@ def mview(ref, session_dir, monkeypatch):
     if os.path.getsize(path) != int(ref.corAnalFile.bytes):
         pytest.skip("Averages/corAnal/corAnal.mat is not the file export_check read (its size "
                     "changed): run export_check again")
+    anat = os.path.join(session_dir, "Anatomy")
+    flat_file = _example_data.find_name(anat, FLAT_PATTERN)
     open_session(session_dir)
     monkeypatch.chdir(session_dir)
     v = new_view()
@@ -122,10 +126,9 @@ def mview(ref, session_dir, monkeypatch):
     lv = matfile.loadmat(os.path.join(session_dir, "mrLastView.mat"), variable_names=["view"])
     view_set(v, "newROI", as_list(lv["view"].ROIs)[0])
     view_set(v, "currentROI", 1)
-    anat = os.path.join(session_dir, "Anatomy")
     load_anat(v, ANAT, anat)
     vol = int(view_get(v, "currentBase"))
-    load_anat(v, FLAT, anat)
+    load_anat(v, flat_file, anat)
     flat = int(view_get(v, "currentBase"))
     assert view_get(v, "overlayName") == ref.view.overlayName
     yield v, vol, flat

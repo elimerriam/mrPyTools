@@ -157,10 +157,10 @@ def _clicked_world_point(v, start_point, hdr, path, fix_start_point):
     ``hdr`` and array2world from cbiReadNiftiHeader, i.e. the pixdim(6:8) stored in the anatomy's
     header. The surface and flat bases, however, were made with mlrImageReadNiftiHeader's header,
     where pixdim(6:8) is 1 (importSurfaceOFF, importFlatOFF), so for an anatomy whose header holds
-    0 there (SurfRelax/old mlrImportFreeSurfer .hdr files, e.g. s0017b) MATLAB's patch is centred
-    one voxel (per axis) away from the point clicked; and a base whose FreeSurfer offset was
-    corrected (``coordMap.offsetCorrection``), or a click on the volume anatomy of a FreeSurfer
-    subject, is a further 1/d - 1 voxels off MATLAB's surface coordinates. With
+    0 there (SurfRelax/old mlrImportFreeSurfer .hdr files, e.g. the example subject's) MATLAB's
+    patch is centred one voxel (per axis) away from the point clicked; and a base whose FreeSurfer
+    offset was corrected (``coordMap.offsetCorrection``), or a click on the volume anatomy of a
+    FreeSurfer subject, is a further 1/d - 1 voxels off MATLAB's surface coordinates. With
     ``fix_start_point`` (the default) the point is mapped where the surfaces really are:
     ``array2world_mlr * (c + delta)``, delta the base's offsetCorrection plus, for a base made
     with a header storing pixdim(6:8) other than 1 (a flat from MATLAB's File > Import flat:

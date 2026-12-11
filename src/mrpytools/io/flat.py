@@ -39,8 +39,8 @@ Deviations (docs/differences.md, "Flat patch import"):
   mrFlatViewer's surfaces, which mrFlatViewer put in array coordinates with the anatomy's header
   as cbiReadNifti reads it, and keeps that header as the base's: the header's stored pixdim(6:8)
   is then the origin, where makeFlat (importFlatOFF(params)) and importSurfaceOFF use
-  mlrImageReadNiftiHeader's copy, whose pixdim(6:8) is 1. For an anatomy storing 0 there --
-  s0017b's since October 2017 -- MATLAB's menu import puts the flat one voxel per axis below
+  mlrImageReadNiftiHeader's copy, whose pixdim(6:8) is 1. For an anatomy storing 0 there -- the
+  example subject's does -- MATLAB's menu import puts the flat one voxel per axis below
   the surfaces' place (:func:`header_origin_offset`). Every import here places flats as makeFlat
   does; ``fix_menu_import=False`` reproduces the menu's placement and header, and
   :func:`correct_header_origin` (``mrpytools fix-base-origin``) moves an existing base.
@@ -1001,16 +1001,16 @@ def header_origin_offset(hdr) -> np.ndarray:
     ``hdr`` -- its array2world has the origin ``-pixdim(6:8) - 1`` -- instead of with
     mlrImageReadNiftiHeader's copy of it, whose pixdim(6:8) is 1: the header importSurfaceOFF,
     makeFlat and mrPyTools make bases with, and the placement that puts FreeSurfer's surfaces
-    where FreeSurfer has them (s0017b: the white/grey boundary is twice as sharp along lh.white
-    there as one voxel lower). Zeros for a header storing 1 there, or none (None, no or a short
-    pixdim, voxel sizes that are not positive).
+    where FreeSurfer has them (the example subject: the white/grey boundary is twice as sharp
+    along lh.white there as one voxel lower). Zeros for a header storing 1 there, or none (None,
+    no or a short pixdim, voxel sizes that are not positive).
 
     A base keeps the header its coordinates were made with (importFlatOFF: ``base.hdr =
     flat.hdr``; importSurfaceOFF: ``base.hdr`` itself), so for a base's ``hdr`` this is how far
     its coordinates lie below mrTools' placement: one voxel per axis for a flat that MATLAB's File
-    > Import flat made over s0017b's anatomy, whose header stores 0 (cbiReadNifti's raw pixdim,
-    which mrFlatViewer reads), and zeros for every base importSurfaceOFF, makeFlat or mrPyTools
-    made."""
+    > Import flat made over the example subject's anatomy, whose header stores 0 (cbiReadNifti's
+    raw pixdim, which mrFlatViewer reads), and zeros for every base importSurfaceOFF, makeFlat or
+    mrPyTools made."""
     if hdr is None or is_empty(hdr) or not isinstance(hdr, (MatStruct, dict)) or "pixdim" not in hdr:
         return np.zeros(3)
     pd = np.ravel(np.asarray(hdr["pixdim"], dtype=float))
@@ -1063,9 +1063,9 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
     importSurfaceOFF put them, and that header is the base's. False reproduces MATLAB's File >
     Import flat (importFlatOFF without params, which takes mrFlatViewer's surfaces and header):
     the anatomy's header as cbiReadNifti reads it, whose stored pixdim(6:8) is then the origin --
-    :func:`header_origin_offset` voxels lower on each axis (one for s0017b, whose header stores
-    0; none for a header storing 1) -- and that header, raw pixdim(5:8) included, is the base's.
-    makeFlat's own call (params) is MATLAB's with the default.
+    :func:`header_origin_offset` voxels lower on each axis (one for the example subject, whose
+    header stores 0; none for a header storing 1) -- and that header, raw pixdim(5:8) included,
+    is the base's. makeFlat's own call (params) is MATLAB's with the default.
 
     ``blur_toolbox``: which MATLAB ``blur`` makes the two-tone image. "matlabPyrTools"
     (default) is matlabPyrTools' blur.m (:func:`blur_pyrtools`), which MATLAB runs when that
@@ -1326,7 +1326,8 @@ def correct_header_origin(base, hdr=None):
     the same surfaces (mlrImageReadNiftiHeader's header: pixdim(6:8) = 1). MATLAB's File > Import
     flat makes such bases: importFlatOFF without params takes mrFlatViewer's surfaces, which
     mrFlatViewer put in array coordinates with cbiReadNifti's header, and keeps that header as
-    the base's (:func:`header_origin_offset`: one voxel per axis for s0017b's anatomy).
+    the base's (:func:`header_origin_offset`: one voxel per axis for the example subject's
+    anatomy).
 
     ``hdr``: the base's header (default ``base.hdr``; for a saved base, whose .mat holds no
     header, the header of its .hdr/.nii file). The coordinates in coordMap's ``innerCoords``,

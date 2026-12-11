@@ -6,11 +6,13 @@ sessions, read-only); every test here skips while the reference file is absent (
 tests/_reference.py).
 """
 
+import glob
 import os
 
 import numpy as np
 import pytest
 
+import _example_data
 from _reference import reference
 from mrpytools.analysis.signalproc import mean_tseries, tseries_roi
 from mrpytools.core.mlr import mlr, open_session
@@ -141,9 +143,11 @@ def test_plotted_fourier_amplitudes_match_matlab(ref, example):
 
 
 def _surfrelax():
-    p = os.environ.get("MRPY_TEST_SURFRELAX",
-                       os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
-    return p if os.path.isfile(os.path.join(p, "0017b_left_WM.off")) else None
+    """The example subject's surfRelax folder (MRPY_TEST_SURFRELAX: tests/_example_data.py) if it
+    holds the left white-matter surface (*_left_WM.off), else None."""
+    p = _example_data.data_path("MRPY_TEST_SURFRELAX")
+    return p if p is not None and glob.glob(os.path.join(glob.escape(p), "*_left_WM.off")) \
+        else None
 
 
 @pytest.mark.session
@@ -151,7 +155,8 @@ def test_calc_dist_matches_matlab(ref, example):
     c = ref.calcDist
     surf = _surfrelax()
     if surf is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     v = example
     names = view_get(v, "baseNames")
     view_set(v, "curBase", names.index(str(c.base)) + 1)

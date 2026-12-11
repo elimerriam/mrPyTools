@@ -21,6 +21,7 @@ from mrpytools.plot.scene3d import ImagePlane, Mesh, Points, axis_signs, matlab_
 
 from test_flat_import import _SHIFT, _flat_layout
 from test_surface_import import _fs_layout, _surfrelax, _write_off
+from _example_data import find_name, find_one
 
 GRAY = mlab.gray(256)
 
@@ -492,9 +493,10 @@ def _views_along(fv, headless_ui, steps):
 
 
 def test_a_real_flats_views_are_matlabs(tmp_path, headless_ui):
-    """A real flat's views through the sequence flatviewer_check part C ran in MATLAB on s0017b's
-    x0017b_left_WM_Flat_77_44_114_Rad45 (FlatViewer's ``_held`` / ``_top`` / ``_ydir``; the same
-    pictures MATLAB showed at each step, tests/test_flatviewer_reference.py): the patch from above
+    """A real flat's views through the sequence flatviewer_check part C ran in MATLAB on the
+    example subject's left flat *_left_WM_Flat_77_44_114_Rad45 (FlatViewer's ``_held`` / ``_top``
+    / ``_ydir``; the same pictures MATLAB showed at each step,
+    tests/test_flatviewer_reference.py): the patch from above
     with y down (dispSurface's view([0 90]), then imagesc(0) on axes not held: View [0 90], YDir
     'reverse', CameraUpVector [0 -1 0] -- imagesc's own 2-D view); the 3-D anatomy (dispVolume:
     'hold on', for good; its slice as imagesc shows it); a surface turned by setViewAngle (YDir
@@ -568,14 +570,25 @@ def test_flat_viewer_distortion_title_and_file_switches(tmp_path, headless_ui, m
 
 
 # ----------------------------------------------------------------------------------------------
-# the example data: the session's bases and s0017b's surfRelax
+# the example data: the session's bases and the example subject's surfRelax folder (files named by
+# the part of their names after the subject's code: *_left_WM, *_left_WM_Flat_77_44_114_Rad45, ...)
 # ----------------------------------------------------------------------------------------------
 @pytest.fixture
 def surfrelax():
     p = _surfrelax()
     if p is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     return p
+
+
+def _base_name(session_dir, pattern):
+    """The session's base whose file in Anatomy matches ``pattern`` + '.hdr' (``'*_left_WM'``):
+    its name (the file's, without the extension)."""
+    return os.path.splitext(find_name(os.path.join(session_dir, "Anatomy"), pattern + ".hdr"))[0]
+
+
+LEFT_FLAT = "*_left_WM_Flat_77_44_114_Rad45"     # the left flat MATLAB's makeFlat made
 
 
 def _view_with(session_dir, names, surfrelax, monkeypatch):
@@ -601,17 +614,17 @@ def _link(src, dst, names):
 @pytest.mark.session
 def test_surface_viewer_of_the_example_surface_base(session_dir, surfrelax, headless_ui,
                                                     monkeypatch):
-    """Plots > Surface Viewer on 0017b_left_WM: the four surfaces in array coordinates are the
-    base's coordMap (made by MATLAB's importSurfaceOFF) exactly -- MATLAB's own viewer puts them
-    a voxel off on each axis (cbiReadNifti's pixdim(6:8) = 0 for this anatomy); the colours are
-    the base's curvature through MATLAB's caxis rule."""
+    """Plots > Surface Viewer on the left white-matter surface base (*_left_WM): the four surfaces
+    in array coordinates are the base's coordMap (made by MATLAB's importSurfaceOFF) exactly --
+    MATLAB's own viewer puts them a voxel off on each axis (cbiReadNifti's pixdim(6:8) = 0 for
+    this anatomy); the colours are the base's curvature through MATLAB's caxis rule."""
     try:
-        v = _view_with(session_dir, ["0017b_left_WM"], surfrelax, monkeypatch)
+        v = _view_with(session_dir, [_base_name(session_dir, "*_left_WM")], surfrelax, monkeypatch)
         cm = view_get(v, "baseCoordMap")
         sv = VW.flat_viewer_command(v)
         assert isinstance(sv, VW.SurfViewer) and sv.ok
-        assert sv.surfaces["outerSurface"][0] == "0017b_left_Inf.off"
-        assert sv.surfaces["outerCoords"][0] == "0017b_left_GM.off"
+        assert sv.surfaces["outerSurface"][0] == find_name(surfrelax, "*_left_Inf.off")
+        assert sv.surfaces["outerCoords"][0] == find_name(surfrelax, "*_left_GM.off")
         pairs = {"outerSurface": cm.outerVtcs, "outerCoords": cm.outerCoords,
                  "innerSurface": cm.innerVtcs, "innerCoords": cm.innerCoords}
         for field, stored in pairs.items():
@@ -646,22 +659,23 @@ def test_surface_viewer_of_the_example_surface_base(session_dir, surfrelax, head
 
 @pytest.mark.session
 def test_flat_viewer_of_the_example_flat_base(session_dir, surfrelax, headless_ui, monkeypatch):
-    """Plots > Flat Viewer on x0017b_left_WM_Flat_77_44_114_Rad45: the patch's parent vertices
-    are its .off's patch2parent, the surfaces in the base's array coordinates, the patch red over
-    the surface where those vertices are."""
+    """Plots > Flat Viewer on the left flat base (*_left_WM_Flat_77_44_114_Rad45): the patch's
+    parent vertices are its .off's patch2parent, the surfaces in the base's array coordinates,
+    the patch red over the surface where those vertices are."""
     try:
-        v = _view_with(session_dir, ["0017b_left_WM", "x0017b_left_WM_Flat_77_44_114_Rad45"],
+        flat = _base_name(session_dir, LEFT_FLAT)
+        v = _view_with(session_dir, [_base_name(session_dir, "*_left_WM"), flat],
                        surfrelax, monkeypatch)
         surf_cm = view_get(v, "baseCoordMap", 1)
         fv = VW.flat_viewer_command(v)
         assert isinstance(fv, VW.FlatViewer) and fv.ok and fv.view is v
-        true = load_surf_off(os.path.join(surfrelax, "x0017b_left_WM_Flat_77_44_114_Rad45.off"))
+        true = load_surf_off(find_one(surfrelax, LEFT_FLAT + ".off"))
         np.testing.assert_array_equal(fv.patch_vertices + 1, true.patch2parent[:, 1])
         np.testing.assert_array_equal(fv.arrays["inner"].vtcs,
                                       np.asarray(surf_cm.innerCoords).reshape(-1, 3))
         np.testing.assert_array_equal(fv.arrays["outer"].vtcs,
                                       np.asarray(surf_cm.outerCoords).reshape(-1, 3))
-        assert fv.flat_list == ["x0017b_left_WM_Flat_77_44_114_Rad45"]   # parent has a path
+        assert fv.flat_list == [flat]                                    # parent has a path
         assert "Current overlay" in fv.coloring_types
         (mesh,) = headless_ui.scenes[-1].scene.items
         p = fv.patch_vertices
@@ -685,13 +699,13 @@ def test_quick_flat_of_the_example_flat_base(session_dir, surfrelax, monkeypatch
     holds every one of the patch's vertices (and a border); MATLAB's comparison of array with
     world coordinates (two voxels apart here) misses some of them."""
     try:
-        v = _view_with(session_dir, ["x0017b_left_WM_Flat_77_44_114_Rad45"], surfrelax,
+        v = _view_with(session_dir, [_base_name(session_dir, LEFT_FLAT)], surfrelax,
                        monkeypatch)
         cm = view_get(v, "baseCoordMap")
-        parent = load_surf_off(os.path.join(surfrelax, "0017b_left_WM.off"))
-        true = set(np.asarray(load_surf_off(os.path.join(
-            surfrelax, "x0017b_left_WM_Flat_77_44_114_Rad45.off")).patch2parent[:, 1], int))
-        xform, _ = VW.anatomy_xform(os.path.join(surfrelax, "0017b_mprage_pp.hdr"))
+        parent = load_surf_off(find_one(surfrelax, "*_left_WM.off"))
+        true = set(np.asarray(load_surf_off(find_one(
+            surfrelax, LEFT_FLAT + ".off")).patch2parent[:, 1], int))
+        xform, _ = VW.anatomy_xform(find_one(surfrelax, "*_mprage_pp.hdr"))
         np.testing.assert_allclose(xform[:3, 3], [2, 2, 2])
         fixed = VW.quick_flat_surface(cm, parent, world2array=xform)
         matlab = VW.quick_flat_surface(cm, parent)
@@ -710,15 +724,17 @@ def test_quick_flat_of_the_example_flat_base(session_dir, surfrelax, monkeypatch
 def test_the_menu_builds_the_quick_flat_when_the_patch_is_missing(session_dir, surfrelax,
                                                                   headless_ui, monkeypatch,
                                                                   tmp_path):
-    work = _link(surfrelax, str(tmp_path / "surfRelax"), [
-        "0017b_left_WM.off", "0017b_left_GM.off", "0017b_left_Inf.off", "0017b_left_Curv.vff",
-        "0017b_mprage_pp.hdr", "0017b_mprage_pp.img"])
+    # the parent surface's files without the patch's .off (the first: the left white matter)
+    linked = [find_name(surfrelax, "*" + end) for end in (
+        "_left_WM.off", "_left_GM.off", "_left_Inf.off", "_left_Curv.vff", "_mprage_pp.hdr",
+        "_mprage_pp.img")]
+    work = _link(surfrelax, str(tmp_path / "surfRelax"), linked)
     try:
-        v = _view_with(session_dir, ["x0017b_left_WM_Flat_77_44_114_Rad45"], work, monkeypatch)
+        v = _view_with(session_dir, [_base_name(session_dir, LEFT_FLAT)], work, monkeypatch)
         fv = VW.flat_viewer_command(v)
         assert isinstance(fv, VW.FlatViewer) and fv.ok
         assert fv.flat_name == "" and fv.flat.filename == "" and fv.path == work
-        assert fv.flat.parentSurfaceName == os.path.join(work, "0017b_left_WM.off")
+        assert fv.flat.parentSurfaceName == os.path.join(work, linked[0])
         assert any("quick flat" in m for m in headless_ui.messages)
         assert 8096 <= len(fv.patch_vertices) < 9000
         names = [r[0] for r in fv.params_info()]
@@ -735,7 +751,8 @@ def test_the_menu_builds_the_quick_flat_when_the_patch_is_missing(session_dir, s
 def test_the_menu_asks_for_a_missing_surface_folder(session_dir, surfrelax, headless_ui,
                                                     monkeypatch, tmp_path):
     try:
-        v = _view_with(session_dir, ["0017b_left_WM"], str(tmp_path / "gone"), monkeypatch)
+        v = _view_with(session_dir, [_base_name(session_dir, "*_left_WM")],
+                       str(tmp_path / "gone"), monkeypatch)
         assert VW.flat_viewer_command(v) is None                    # headless: no folder chosen
         asked = headless_ui.calls_to("get_directory")
         assert asked and asked[-1].args[0] == "Find anatomy folder from which this flat was created"
@@ -759,7 +776,7 @@ def test_current_overlay_and_rois_colour_the_patch(session_dir, surfrelax, headl
     open_session(session_dir)
     try:
         v = mr_open_window(figure=1.0)
-        assert view_get(v, "baseName") == "x0017b_left_WM_Flat_77_44_114_Rad45"
+        assert view_get(v, "baseName") == _base_name(session_dir, LEFT_FLAT)
         view_set(v, "baseCoordMapPath", surfrelax)
         fv = VW.flat_viewer_command(v)
         fv.dialog_callback(dict(fv.params, patchColoring="Current overlay"))
@@ -798,26 +815,29 @@ def test_the_menu_item_is_registered_with_its_rules():
 
 
 def test_surface_viewer_of_a_07mm_freesurfer_subject(headless_ui):
-    """CBPatient4_7T (0.7 mm, a FreeSurfer subject's surfRelax): the viewer removes MATLAB's
+    """The 7T subject (0.7 mm, a FreeSurfer subject's surfRelax): the viewer removes MATLAB's
     FreeSurfer offset as the import does by default -- its coordinates are the corrected surface
     base's -- and puts the nodes 1/0.7 - 1 voxels further with MATLAB's coordinates."""
     from test_freesurfer_import import _fs_subject
     subject = _fs_subject()
     if subject is None or not os.path.isdir(os.path.join(subject, "surfRelax")):
-        pytest.skip("CBPatient4_7T not available (set MRPY_TEST_FREESURFER)")
+        pytest.skip("the 7T subject's FreeSurfer folder not available (MRPY_TEST_FREESURFER: "
+                    "tests/_example_data.py)")
     sr = os.path.join(subject, "surfRelax")
-    wm = os.path.join(sr, "CBPatient4_7T_left_WM.off")
+    wm = find_one(sr, "*_left_WM.off")
+    wm_name = os.path.basename(wm)
+    gm_name = find_name(sr, "*_left_GM.off")
     p = surf_viewer_params(wm)
     base = import_surface_off(None, params=p)
     assert np.allclose(np.ravel(base.coordMap.offsetCorrection), 1 / 0.7 - 1, atol=1e-4)
-    sv = VW.mr_surf_viewer("CBPatient4_7T_left_GM.off", None, "CBPatient4_7T_left_WM.off", None,
+    sv = VW.mr_surf_viewer(gm_name, None, wm_name, None,
                            p.curv, p.anatomy, path=sr, show=False)
     assert sv is not None and sv.ok
     np.testing.assert_allclose(sv.arrays["innerSurface"].vtcs,
                                np.asarray(base.coordMap.innerCoords).reshape(-1, 3), atol=1e-9)
     np.testing.assert_allclose(sv.arrays["outerSurface"].vtcs,
                                np.asarray(base.coordMap.outerCoords).reshape(-1, 3), atol=1e-9)
-    mv = VW.mr_surf_viewer("CBPatient4_7T_left_GM.off", None, "CBPatient4_7T_left_WM.off", None,
+    mv = VW.mr_surf_viewer(gm_name, None, wm_name, None,
                            p.curv, p.anatomy, path=sr, show=False, matlab_coords=True)
     shift = mv.arrays["innerSurface"].vtcs - sv.arrays["innerSurface"].vtcs
     np.testing.assert_allclose(shift, np.tile(np.ravel(base.coordMap.offsetCorrection), (len(shift), 1)),
@@ -830,7 +850,7 @@ def test_surface_viewer_of_a_07mm_freesurfer_subject(headless_ui):
 @pytest.fixture
 def flat_view(tmp_path, monkeypatch):
     """A session view and the synthetic flat layout (1 mm) whose anatomy header stores
-    pixdim(6:8) = 0, as s0017b's does."""
+    pixdim(6:8) = 0, as the example subject's anatomy does."""
     from _session_factory import make_session
     from test_flat_import import _store_origin
     v = make_session(str(tmp_path / "sess"), [np.ones((4, 4, 3, 5), np.float32)], junk=0,

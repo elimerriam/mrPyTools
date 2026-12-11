@@ -5,8 +5,9 @@ tests/test_multibase_reference.py).
 
 Run ``anatomy_check`` in MATLAB first; every test here skips while the reference file is absent.
 The view is anatomy_check's, built in the same order: the session opened read-only, load_anat of
-Anatomy/anat01_mr_0050.nii, then mrLastView.mat's 0017b_left_WM, 0017b_right_WM and
-tseries-180216-092303 installed with viewSet newBase (bases 1-4).
+Anatomy/anat01_mr_0050.nii, then mrLastView.mat's left and right white-matter surfaces
+(``*_left_WM``, ``*_right_WM``) and its ``tseries-<date>-<time>`` base installed with viewSet
+newBase (bases 1-4).
 
 A. ref.plane: the plane base made from anat01_mr_0050 (320 x 320 x 224) at its default placement
    and three others, and from the 168 x 54 x 204 tseries base at two -- the vertices
@@ -14,7 +15,8 @@ A. ref.plane: the plane base made from anat01_mr_0050 (320 x 320 x 224) at its d
    the resliced data (interp3 'linear', 0 outside) within 1e-9 -- and what viewSet newBase
    installs: the base's fields, coordMap and plane fields and sizes, the canonical kept as the
    volume's data. Also the order of Make plane's dialog list (the volume with most voxels first).
-D. ref.label: mlrGetSurfaceNames('surfPath', <surfRelax>/0017b_left_GM.off), and
+D. ref.label: mlrGetSurfaceNames('surfPath', <surfRelax>/*_left_GM.off) (the example subject's
+   left grey-matter surface), and
    mlrImportFreesurferLabel of the two label files anatomy_check writes (the left GM vertices
    within 10 mm of a vertex): the ROI's coordinates exactly, in MATLAB's order, its voxelSize,
    xform, name, createdBy, colour and field names. No error is expected for either region:
@@ -35,11 +37,13 @@ E. ref.uicontrol: uicontrols made in an invisible figure as mlrAdjustGUI's addCo
    these tests skip for a reference file made before section E existed.
 """
 
+import fnmatch
 import os
 
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _reference import reference
 from mrpytools.core import prefs
 from mrpytools.core.mlr import close_session, open_session
@@ -55,7 +59,9 @@ pytestmark = pytest.mark.matlab_reference("anatomy")
 
 ANAT = "anat01_mr_0050.nii"
 TOL = 1e-9
-DEFAULT_SURFRELAX = os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax")
+#: the bases of mrLastView.mat anatomy_check installs after ANAT, in its order (bases 2-4): the
+#: left and right white-matter surfaces and the Averages group's mean time series
+LAST_VIEW_BASES = ("*_left_WM", "*_right_WM", "tseries-*")
 
 
 @pytest.fixture(scope="module")
@@ -105,6 +111,13 @@ def _matlab_size(a) -> list:
     return shape if len(shape) >= 2 else shape + [1] * (2 - len(shape))
 
 
+def _one_name(names, pattern):
+    """The one name in ``names`` that matches the glob ``pattern``."""
+    hits = [n for n in names if fnmatch.fnmatchcase(n, pattern)]
+    assert len(hits) == 1, f"{len(hits)} bases of mrLastView.mat match {pattern}: {hits}"
+    return hits[0]
+
+
 @pytest.fixture
 def aview(ref, session_dir, monkeypatch):
     for name, value in ref.prefs.items():
@@ -118,7 +131,7 @@ def aview(ref, session_dir, monkeypatch):
     lv = matfile.loadmat(os.path.join(session_dir, "mrLastView.mat"), variable_names=["view"])
     byname = {b.name: b for b in as_list(lv["view"].baseVolumes)}
     del lv
-    for name in ("0017b_left_WM", "0017b_right_WM", "tseries-180216-092303"):
+    for name in [_one_name(byname, pattern) for pattern in LAST_VIEW_BASES]:
         view_set(v, "newBase", byname[name])
         nums[name] = int(view_get(v, "currentBase"))
     del byname
@@ -216,11 +229,14 @@ def test_the_installed_plane_base(ref, aview, anat):
 # D. FreeSurfer label import
 # ----------------------------------------------------------------------------------------------
 def _surfrelax(ref):
-    p = os.environ.get("MRPY_TEST_SURFRELAX") or DEFAULT_SURFRELAX
-    if not os.path.isdir(p):
+    """The example subject's surfRelax folder (MRPY_TEST_SURFRELAX: tests/_example_data.py), else
+    the folder anatomy_check read, if it is here."""
+    p = _example_data.data_path("MRPY_TEST_SURFRELAX")
+    if p is None:
         p = str(ref.surfRelaxDir)
     if not os.path.isdir(p):
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     return p
 
 
@@ -237,9 +253,10 @@ def _same_names(ours, matlabs, what):
 
 
 def _write_label(path, vno, xyz):
-    """validation/anatomy_check.m's writeLabel."""
+    """validation/anatomy_check.m's writeLabel (the header line names FreeSurfer's sample subject:
+    mlrImportFreesurferLabel skips it)."""
     with open(path, "w") as f:
-        f.write("#!ascii label  , from subject s0017b vox2ras=TkReg\n")
+        f.write("#!ascii label  , from subject bert vox2ras=TkReg\n")
         f.write(f"{len(vno)}\n")
         for n, p in zip(vno, xyz):
             f.write(f"{int(n)}  {p[0]:.3f}  {p[1]:.3f}  {p[2]:.3f} {0:.10f}\n")
@@ -249,7 +266,7 @@ def test_label_import(ref, tmp_path):
     from mrpytools.roi import fslabel as F
     L = ref.label
     sr = _surfrelax(ref)
-    gm_file = os.path.join(sr, "0017b_left_GM.off")
+    gm_file = _example_data.find_one(sr, "*_left_GM.off")
     left, right = F.mlr_get_surface_names(surf_path=gm_file)
     _same_names(left, L.leftNames, "leftNames")
     _same_names(right, L.rightNames, "rightNames")

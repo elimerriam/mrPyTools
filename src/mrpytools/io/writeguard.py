@@ -102,8 +102,8 @@ def check_write(path=None, *, what=None, anywhere=False):
 def _norm(p: str) -> str:
     p = os.path.normpath(p)
     if sys.platform == "darwin":
-        # (macOS disks ignore case and Unicode normalization by default: 'S0017' and 's0017' are
-        # one folder there, and so are a name written in NFC and in NFD)
+        # (macOS disks ignore case and Unicode normalization by default: 'MySession' and
+        # 'mysession' are one folder there, and so are a name written in NFC and in NFD)
         p = unicodedata.normalize("NFC", p).casefold()
     return p
 
@@ -165,15 +165,15 @@ def inside(path, folder) -> bool:
 
     First as written: both made absolute and with symbolic links resolved, each against each (a
     file reached through a link in the folder is inside it, and so is a file of the folder's own
-    target -- the example session's ~/data/... is a link to ~/dataLocal/...); on macOS without
-    regard to case or Unicode normalization. Then as the file system sees them: the identity of
-    ``folder`` -- os.stat's (device, inode) -- against that of ``path`` and of each folder above
-    it that exists (as written and resolved), so that another name of the folder is caught too --
-    macOS's /System/Volumes/Data/... (the firmlink of /Users), a name in another normalization on
-    a disk that ignores it, a mount or a hard link of the folder; and an existing file with other
-    hard links is inside when one of its names is (the folder is searched for it). Not caught: a
-    hard link or mount of one of the folder's subfolders elsewhere (no common disk of macOS makes
-    one). A path that is not a path: False."""
+    target -- e.g. a session folder in ~/data that is a link to a folder on another disk); on
+    macOS without regard to case or Unicode normalization. Then as the file system sees them: the
+    identity of ``folder`` -- os.stat's (device, inode) -- against that of ``path`` and of each
+    folder above it that exists (as written and resolved), so that another name of the folder is
+    caught too -- macOS's /System/Volumes/Data/... (the firmlink of /Users), a name in another
+    normalization on a disk that ignores it, a mount or a hard link of the folder; and an existing
+    file with other hard links is inside when one of its names is (the folder is searched for it).
+    Not caught: a hard link or mount of one of the folder's subfolders elsewhere (no common disk of
+    macOS makes one). A path that is not a path: False."""
     try:
         path = os.fsdecode(os.fspath(path))
         folder = os.fsdecode(os.fspath(folder))

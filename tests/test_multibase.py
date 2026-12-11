@@ -8,6 +8,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _session_factory import make_session
 from mrpytools.core.mlr import close_session, open_session
 from mrpytools.core.validate import isanalysis, isoverlay
@@ -399,24 +400,37 @@ def test_stepping_slices_does_not_recompute_the_multi_display_surface(bases, mon
 # ----------------------------------------------------------------------------------------------
 # the example session
 # ----------------------------------------------------------------------------------------------
+def _session_base_names(session_dir):
+    """mrLastView.mat's left and right white-matter surfaces and tseries base: their names, as the
+    files they were made from are named -- found by the part of the name that is not the
+    subject's ID or a date (tests/_example_data.py): Anatomy/*_left_WM.hdr, *_right_WM.hdr and
+    the Averages scan's tseries-<date>-<time>.img."""
+    anat = os.path.join(session_dir, "Anatomy")
+    tseries = os.path.join(session_dir, "Averages", "TSeries")
+    return tuple(os.path.splitext(_example_data.find_name(folder, pattern))[0]
+                 for folder, pattern in ((anat, "*_left_WM.hdr"), (anat, "*_right_WM.hdr"),
+                                         (tseries, "tseries-*.img")))
+
+
 @pytest.fixture
 def session_bases(session_dir, monkeypatch):
     """anat01_mr_0050, then mrLastView.mat's left and right surfaces and tseries base (bases 1-4,
     as validation/anatomy_check.m builds them)."""
+    names = _session_base_names(session_dir)
     open_session(session_dir)
     monkeypatch.chdir(session_dir)
     v = new_view()
     load_anat(v, "anat01_mr_0050.nii", os.path.join(session_dir, "Anatomy"))
     lv = matfile.loadmat(os.path.join(session_dir, "mrLastView.mat"), variable_names=["view"])
     byname = {b.name: b for b in as_list(lv["view"].baseVolumes)}
-    for name in ("0017b_left_WM", "0017b_right_WM", "tseries-180216-092303"):
+    for name in names:
         view_set(v, "newBase", byname[name])
     view_set(v, "curBase", 1)
     yield v
     close_session()
 
 
-def test_session_left_surface_on_the_right_one_is_not_moved(session_bases):
+def test_session_left_surface_on_the_right_one_is_not_moved(session_bases, session_dir):
     v = session_bases
     view_set(v, "curBase", 3)
     b2b = view_get(v, "base2base", 2)
@@ -425,7 +439,7 @@ def test_session_left_surface_on_the_right_one_is_not_moved(session_bases):
     np.testing.assert_array_equal(s.vtcs, view_get(v, "baseSurfaceCoords", 2).vtcs)
     view_set(v, "baseMultiDisplay", 1, 2)
     out = refresh_display(v)
-    assert [a.name for a in out.altBases] == ["0017b_left_WM"]
+    assert [a.name for a in out.altBases] == [_session_base_names(session_dir)[0]]
     assert out.altBases[0].img.shape == (1, s.vtcs.shape[0], 3)
     assert refresh_display(v).altBases[0].surface.vtcs is out.altBases[0].surface.vtcs
 

@@ -14,7 +14,7 @@ Draft 1, 2026-11-19. For review and iteration. Detailed specs live in `notes/`:
 | `notes/03_gui_glmv2.md` | every control of the GLM_v2-modified main window (tags, positions, callbacks), ASCII mock-up, full menu tree with v1 priorities, accelerators, plugin system |
 | `notes/04_coranal.md` | corAnal params, exact per-voxel algorithm, storage/merge, corAnalPlot, colormaps |
 
-Source of truth: `~/proj/mrTools` @ `5d61372d` (mrLoadRet 4.7). Test session: `~/data/s001720171026`.
+Source of truth: `~/proj/mrTools` @ `5d61372d` (mrLoadRet 4.7). Test session: the example session (a retinotopy session; tests: `MRPY_TEST_SESSION`).
 
 ---
 

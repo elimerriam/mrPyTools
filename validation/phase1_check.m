@@ -27,9 +27,9 @@ function phase1_check(sessionDir)
 %   ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the date and the
 %   arguments for validation/reference_manifest.json.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath ~/proj/mrPyTools/validation
-%     phase1_check('~/data/s001720171026')
+%     phase1_check('<example session>')
 
 if nargin < 1, help phase1_check; return; end
 metaArgs = {sessionDir};                      % the argument as given, for ref.meta
@@ -134,10 +134,11 @@ tsDir = fullfile(initDir, 'Raw', 'TSeries');
 writeSynthetic(fullfile(tsDir, 'run01.nii'), [8 8 4 10], 1.5, 10);    % mm + s
 writeSynthetic(fullfile(tsDir, 'run02.hdr'), [8 8 4 12], 2000, 18);   % mm + ms
 writeSynthetic(fullfile(tsDir, 'anat.nii'), [8 8 4], 0, 10);          % 3-D
-myscreen = struct('volnum', 10, 'starttime', '26-Oct-2017 20:08:21', 'endtime', '26-Oct-2017 20:10:00');
-save(fullfile(initDir, 'Etc', '171026_stim01.mat'), 'myscreen', '-v7');
-myscreen = struct('volnum', 12, 'starttime', '26-Oct-2017 20:12:00');
-save(fullfile(initDir, 'Etc', '171026_stim02.mat'), 'myscreen', '-v7');
+% two synthetic mgl stimfiles (yymmdd_stimNN.mat, the names mrInit looks for; invented dates)
+myscreen = struct('volnum', 10, 'starttime', '04-Dec-2026 10:00:00', 'endtime', '04-Dec-2026 10:01:39');
+save(fullfile(initDir, 'Etc', '261204_stim01.mat'), 'myscreen', '-v7');
+myscreen = struct('volnum', 12, 'starttime', '04-Dec-2026 10:03:39');
+save(fullfile(initDir, 'Etc', '261204_stim02.mat'), 'myscreen', '-v7');
 
 cd(initDir);
 [sp, gp] = mrInit([], [], 'justGetParams=1', 'defaultParams=1');

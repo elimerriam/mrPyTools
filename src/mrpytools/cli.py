@@ -9,7 +9,8 @@ fix-surface-offset <base>    copy a MATLAB-made FreeSurfer surface/flat base wit
                              (1/voxel - 1)-voxel surface offset removed (sub-mm anatomies)
 fix-base-origin <base>       copy a flat (or surface) base made with an anatomy header storing
                              pixdim(6:8) other than 1 -- MATLAB's File > Import flat, a voxel off
-                             for s0017b -- with its coordinates where makeFlat puts them
+                             per axis where it stores 0 -- with its coordinates where makeFlat
+                             puts them
 check-session <session>      report groups with more auxParams than scans, which MATLAB's
                              Delete Scan leaves (each later scan then reads its predecessor's
                              stimfile, dicomInfo, ...), stimfile links MATLAB's analyses read
@@ -641,7 +642,7 @@ def cmd_check_session(args):
     print("\nMATLAB's File > Import flat (importFlatOFF without params) builds the flat from "
           "mrFlatViewer's\nsurfaces, which mrFlatViewer puts in array coordinates with the "
           "anatomy's header as\ncbiReadNifti reads it, and keeps that header. Where that header "
-          "stores pixdim(6:8) other\nthan 1 (s0017b's stores 0 since October 2017) the flat lies "
+          "stores pixdim(6:8) other\nthan 1 (old SurfRelax .hdr files store 0) the flat lies "
           "(1 - pixdim(6:8))/voxel size\nvoxels below where makeFlat and importSurfaceOFF put the "
           "same surfaces -- for surfaces\nfrom FreeSurfer, that many voxels off the anatomy on "
           "each axis, so overlays and ROIs on\nthe flat are read from the wrong voxels. "

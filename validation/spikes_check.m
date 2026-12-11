@@ -28,10 +28,9 @@ function spikes_check(erSessionDir, sessionDir)
 %           mrLoadRet not running. ref.meta (referenceMeta.m) records the MATLAB version, the
 %           mrTools commit, the date and the arguments for validation/reference_manifest.json.
 %
-%   example:
+%   example (the 7T event-related session's folder, and the example session's):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', ...
-%                  '~/data/s001720171026')
+%     spikes_check('<7T event-related session>', '<example session>')
 
 if nargin < 1, help spikes_check; return; end
 if nargin < 2, sessionDir = ''; end

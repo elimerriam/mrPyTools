@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _reference import reference
 from _session_factory import make_session
 from mrpytools.combine import functions as CF
@@ -997,7 +998,13 @@ def test_matlab_put_back_indexes_with_the_scans_dims_and_accumulates_in_the_last
 # ==============================================================================================
 # the example session's left flat (read only; the export on a minimal copy)
 # ==============================================================================================
-FLAT = "x0017b_left_WM_Flat_77_44_114_Rad45.hdr"
+#: the example session's left Rad45 flat base, found in its Anatomy folder by this pattern
+FLAT_PATTERN = "*_left_WM_Flat_77_44_114_Rad45.hdr"
+
+
+def _flat_file(anatomy):
+    """The left Rad45 flat's header in the Anatomy folder ``anatomy``: its file name."""
+    return _example_data.find_name(anatomy, FLAT_PATTERN)
 
 
 def _coranal(path, clip_across=0.0):
@@ -1018,6 +1025,7 @@ def _coranal(path, clip_across=0.0):
 @pytest.fixture
 def example(session_dir, monkeypatch):
     from mrpytools.io.anat import load_anat
+    flat = _flat_file(os.path.join(session_dir, "Anatomy"))
     set_pref("corticalDepthBins", 11.0)
     open_session(session_dir)
     monkeypatch.chdir(session_dir)
@@ -1025,7 +1033,7 @@ def example(session_dir, monkeypatch):
     view_set(v, "curGroup", "Averages")
     view_set(v, "newAnalysis", _coranal(os.path.join(session_dir, "Averages", "corAnal",
                                                      "corAnal.mat")))
-    load_anat(v, FLAT, os.path.join(session_dir, "Anatomy"))
+    load_anat(v, flat, os.path.join(session_dir, "Anatomy"))
     yield v
     close_session()
 
@@ -1035,12 +1043,13 @@ def example_copy(session_dir, tmp_path, monkeypatch):
     """What exportToNewGroup needs of the example session, copied (the session file, the flat's
     files, the corAnal): the view on the copy, on Averages with the corAnal and the flat."""
     from mrpytools.io.anat import load_anat
+    flat = _flat_file(os.path.join(session_dir, "Anatomy"))
     copy = tmp_path / "copy"
     (copy / "Anatomy").mkdir(parents=True)
     (copy / "Averages" / "corAnal").mkdir(parents=True)
     shutil.copy(os.path.join(session_dir, "mrSession.mat"), copy / "mrSession.mat")
     for ext in (".hdr", ".img", ".mat"):
-        shutil.copy(os.path.join(session_dir, "Anatomy", FLAT[:-4] + ext), copy / "Anatomy")
+        shutil.copy(os.path.join(session_dir, "Anatomy", flat[:-4] + ext), copy / "Anatomy")
     shutil.copy(os.path.join(session_dir, "Averages", "corAnal", "corAnal.mat"),
                 copy / "Averages" / "corAnal")
     set_pref("corticalDepthBins", 11.0)
@@ -1049,7 +1058,7 @@ def example_copy(session_dir, tmp_path, monkeypatch):
     v = new_view()
     view_set(v, "curGroup", "Averages")
     view_set(v, "newAnalysis", _coranal(str(copy / "Averages" / "corAnal" / "corAnal.mat")))
-    load_anat(v, FLAT, str(copy / "Anatomy"))
+    load_anat(v, flat, str(copy / "Anatomy"))
     yield v, copy
     close_session()
 
@@ -1142,7 +1151,7 @@ def test_example_flat_export_on_a_minimal_copy(example_copy):
 #: cannot be compared with
 RERUN = ("validation/reference_combinebase.mat was made before parts A2 and B2 of "
          "validation/combinebase_check.m (2026-12-01): re-run combinebase_check"
-         "('~/data/s001720171026') in MATLAB to compare them")
+         "('<example session>') in MATLAB to compare them")
 #: MATLAB R2025b's error in every run with baseSpace (combinebase_check's part B, 2026-12-01):
 #: its sub2ind refuses the NaN subscripts that the put-back gives the flat's pixels outside the
 #: scan (combineTransformOverlays.m:443), before anything is installed

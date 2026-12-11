@@ -134,7 +134,7 @@ def test_import_freesurfer_needs_a_subject(view, tmp_path, monkeypatch):
 
 @pytest.mark.session
 def test_import_freesurfer_real_subject(view):
-    """CBPatient4_7T's surfRelax (written by MATLAB) is imported as is, with the offset fixed."""
+    """The 7T subject's surfRelax (written by MATLAB) is imported as is, with the offset fixed."""
     subj = _fs_subject()
     if subj is None or not os.path.isdir(os.path.join(subj, "surfRelax")):
         pytest.skip("FreeSurfer subject not available (MRPY_TEST_FREESURFER)")

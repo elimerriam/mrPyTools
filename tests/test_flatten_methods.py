@@ -16,12 +16,12 @@ asked for:
   distance-preserving map has lower areal and metric distortion than the conformal one
   (measured on a 25 mm cap of a 30 mm sphere: areal 0.10 -> 0.02, metric 3.5% -> 1.6%).
 
-The real-data test (s0017b's left Rad45 patch; MRPY_TEST_SURFRELAX) runs all three methods
-through makeFlat's run_flatten with the distortion readout on (makeFlat's measureDistortion box,
-off by default): no folds, and the distance-preserving flat's metric distortion well below the
-other two (measured: median 7.2% against 22.3% for mrFlatMesh and 26.3% for conformal); and
-mrFlatMesh's flat with the readout off -- no Patch, no neighbour pairs -- is byte for byte the
-same file.
+The real-data test (the example subject's left Rad45 patch; MRPY_TEST_SURFRELAX) runs all three
+methods through makeFlat's run_flatten with the distortion readout on (makeFlat's
+measureDistortion box, off by default): no folds, and the distance-preserving flat's metric
+distortion well below the other two (measured: median 7.2% against 22.3% for mrFlatMesh and
+26.3% for conformal); and mrFlatMesh's flat with the readout off -- no Patch, no neighbour pairs
+-- is byte for byte the same file.
 """
 
 import os
@@ -30,6 +30,7 @@ import threading
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools.flatmesh import cholesky as CH
 from mrpytools.flatmesh import conformal as CF
 from mrpytools.flatmesh import distance as DI
@@ -415,17 +416,21 @@ def test_real_patch_all_methods_fold_free(tmp_path):
     from mrpytools.io.matfile import MatStruct
     path = _surfrelax()
     if path is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
-    p = MatStruct(path=str(tmp_path), flatFileName="x.off", innerCoordsFileName="0017b_left_WM.off",
-                  outerCoordsFileName="0017b_left_GM.off", anatFileName="0017b_mprage_pp.hdr",
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
+    find = lambda pattern: _example_data.find_name(path, pattern)    # noqa: E731
+    patch = find("*_left_WM_Flat_77_44_114_Rad45.off")             # MATLAB's patch of this cut
+    p = MatStruct(path=str(tmp_path), flatFileName="x.off",
+                  innerCoordsFileName=find("*_left_WM.off"),
+                  outerCoordsFileName=find("*_left_GM.off"), anatFileName=find("*_mprage_pp.hdr"),
                   radius=45.0, x=77.0, y=44.0, z=114.0)
     q = p.copy(deep=False)
     q.path = path
     surf = MF.load_surf_handler(q)
     out = {}
-    matlab = os.path.join(path, "x0017b_left_WM_Flat_77_44_114_Rad45.off")
+    matlab = os.path.join(path, patch)
     for name in ME.FLATTEN_METHODS:
-        p.flatFileName = MF.method_file_name("x0017b_left_WM_Flat_77_44_114_Rad45.off", name)
+        p.flatFileName = MF.method_file_name(patch, name)
         o = MF.run_flatten(p, surf, name, distortion=True)
         assert fold_count(o.summary.locs2d, o.patch.faces) == 0 and o.distortion.folds == 0
         out[name] = o.distortion.summary()
@@ -438,8 +443,7 @@ def test_real_patch_all_methods_fold_free(tmp_path):
     o = MF.run_flatten(p, surf, "mrFlatMesh")
     assert o.distortion is None and o.patch is None and o.line is None
     assert open(os.path.join(str(tmp_path), "plain.off"), "rb").read() == \
-        open(os.path.join(str(tmp_path), MF.method_file_name(
-            "x0017b_left_WM_Flat_77_44_114_Rad45.off", "mrFlatMesh")), "rb").read()
+        open(os.path.join(str(tmp_path), MF.method_file_name(patch, "mrFlatMesh")), "rb").read()
     m = {k: s["metricMedian"] for k, s in out.items()}
     assert m["distance-preserving"] < 0.5 * min(m["mrFlatMesh"], m["conformal"])
     assert out["conformal"]["angularMedian"] < 0.5 * out["mrFlatMesh"]["angularMedian"]

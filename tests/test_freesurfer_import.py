@@ -7,9 +7,9 @@ Two kinds of test:
   check the ports against the MATLAB source -- and only that: everything about mri_convert is
   checked against *this module's reading* of FreeSurfer's conventions, which is unverified;
 * real-data ones (marked ``session``), which compare with the files MATLAB's
-  mlrImportFreeSurfer wrote into CBPatient4_7T/surfRelax. They skip unless a local copy of the
-  subject (surf/, mri/T1.mgz, surfRelax/) is at ``MRPY_TEST_FREESURFER`` or
-  ~/dataLocal/freesurfer/CBPatient4_7T. Never point that at the NFS original (HANDOFF.md).
+  mlrImportFreeSurfer wrote into the 7T subject's surfRelax folder. They skip unless a local copy
+  of the subject (surf/, mri/T1.mgz, surfRelax/) is at ``MRPY_TEST_FREESURFER``
+  (tests/_example_data.py). Never point that at the NFS original (HANDOFF.md).
   On a mismatch they say what kind it is (a constant vertex shift and the volumeSize it implies,
   a voxel shift of the volume, edge slices only, header fields), which is what settles the
   conventions marked UNVERIFIED in src/mrpytools/io/freesurfer.py.
@@ -22,16 +22,12 @@ import os
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools.io import freesurfer as fs
 from mrpytools.io import nifti as nifti_io
 from mrpytools.io.matfile import MatStruct
 from mrpytools.io.mlrimage import read_nifti_header
 from mrpytools.io.surface import load_surf_off, load_vff, world2array, xform_surface_world2array
-
-DEFAULT_FREESURFER = [
-    # a local copy only (HANDOFF.md: listing the NFS original hung the sandbox's file share)
-    os.path.expanduser("~/dataLocal/freesurfer/CBPatient4_7T"),
-]
 
 LIA = np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])   # columns: i, j, k axes
 
@@ -543,11 +539,13 @@ def test_where_surfaces_land_in_the_volume(tmp_path, delta):
 
 # ----------------------------------------------------- against what MATLAB's import produced
 def _fs_subject():
-    env = os.environ.get("MRPY_TEST_FREESURFER")
-    for p in ([env] if env else DEFAULT_FREESURFER):
-        if p and os.path.isdir(os.path.join(p, "surf")) and \
-                os.path.isdir(os.path.join(p, "surfRelax")):
-            return p
+    """The 7T subject's FreeSurfer folder (MRPY_TEST_FREESURFER: tests/_example_data.py) if it
+    holds surf/ and surfRelax/, else None. A local copy only (HANDOFF.md: listing the NFS
+    original hung the sandbox's file share)."""
+    p = _example_data.data_path("MRPY_TEST_FREESURFER")
+    if p and os.path.isdir(os.path.join(p, "surf")) and \
+            os.path.isdir(os.path.join(p, "surfRelax")):
+        return p
     return None
 
 
@@ -556,7 +554,8 @@ def fs_subject():
     p = _fs_subject()
     if p is None:
         pytest.skip("FreeSurfer subject not available: set MRPY_TEST_FREESURFER to a local copy "
-                    "of CBPatient4_7T with surf/, mri/T1.mgz and surfRelax/")
+                    "of the 7T subject's FreeSurfer folder with surf/, mri/T1.mgz and surfRelax/ "
+                    "(tests/_example_data.py)")
     return p
 
 

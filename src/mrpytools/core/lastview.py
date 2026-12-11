@@ -28,7 +28,7 @@ Typical non-GUI use::
 
     from mrpytools.core.mlr import open_session
     from mrpytools.core.lastview import mr_open_window, mr_save_view
-    open_session("~/data/s001720171026")
+    open_session("~/data/mysession")
     v = mr_open_window()            # bases, analyses, ROIs, group/scan as MATLAB left them
     ...
     mr_save_view(v)                 # writes <homeDir>/mrLastView.mat (MATLAB-readable)

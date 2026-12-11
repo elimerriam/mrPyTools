@@ -1,7 +1,7 @@
 # 01 — mrTools data model, file I/O and coordinate transforms (spec for pymrtools)
 
-Source studied: `~/proj/mrTools` (mrLoadRet 4.7, `mrLoadRetVersion.m`), example session
-`~/data/s001720171026`. All `file:line` references are relative to `mrTools/mrLoadRet/`
+Source studied: `~/proj/mrTools` (mrLoadRet 4.7, `mrLoadRetVersion.m`), and the example session
+(a retinotopy session; tests: `MRPY_TEST_SESSION`). All `file:line` references are relative to `mrTools/mrLoadRet/`
 unless prefixed with `mrUtilities/`. Line numbers are from the checked-out copy (viewGet.m 4830 lines,
 viewSet.m 2732 lines).
 
@@ -376,8 +376,8 @@ scanParams through `isscan` (2-output form → fills optional defaults, orderfie
 |---|---|---|
 | mrLoadRetVersion | double | 4.7 |
 | description | char | 'classical otopy' |
-| subject | char | 's0017' |
-| operator | char | 'ZR' |
+| subject | char | 's0123' |
+| operator | char | 'XY' |
 | magnet | char | 'SIEMENS Investigational_Device_7T …' |
 | coil | char | 'LifeService' |
 | protocol | char | '<pulseSequence>: <pulseSequenceText>' |
@@ -560,8 +560,8 @@ displayOnBase '', createdFromSession '', branchNum `[]`, subjectID `[]`. **Unkno
 coords 3xN → 4th row of ones added; voxelSize forced to row; orderfields.
 
 Example ROI (from mrLastView): branchNum [], color 'black', coords 4x1379 double (MATLAB indices in the
-ROI's voxel space; row 4 = 1), createdBy '', createdFromSession 's001720171026', createdOnBase /
-displayOnBase = flat base name, date '18-May-2023 16:14:17', name 'lV1', notes '', sformCode 1,
+ROI's voxel space; row 4 = 1), createdBy '', createdFromSession = the session folder's name, createdOnBase /
+displayOnBase = flat base name, date '<dd-mmm-yyyy HH:MM:SS>', name 'lV1', notes '', sformCode 1,
 subjectID [], viewType 'Volume', vol2mag 4x4, vol2tal [], voxelSize [1 1 1], xform 4x4 (= sform of
 the base on which it was drawn, *without* shiftOrigin; newROI.m:31-39).
 
@@ -656,7 +656,7 @@ multiSliceProjectionMethod, volumeDirectory. Stored in `~/.mrDefaults` (loadMrDe
     saveROI.m:57). Variable names must be valid MATLAB identifiers (≤63 chars, start with a letter).
     Python must use the same mapping (mrUtilities fixBadChars: replaces non-alphanumerics with '_',
     etc. — port it exactly).
-12. **datestr format** for dates: `datestr(now)` = 'dd-mmm-yyyy HH:MM:SS' (e.g. '18-May-2023 16:12:57').
+12. **datestr format** for dates: `datestr(now)` = 'dd-mmm-yyyy HH:MM:SS' (e.g. '04-Dec-2026 09:30:00').
 
 **Recommended Python strategy**
 * Reader: `loadmat(path, struct_as_record=True|False, squeeze_me=False, mat_dtype=True,
@@ -892,7 +892,7 @@ coordMap.coords    = coordMap.innerCoords
 coordMap.dims      = base.hdr.dim([3 2 4])'           % NOTE swapped for surfaces
 base.type = 2
 ```
-Example `0017b_left_WM`: inner = WM (surface & coords), outerSurface = Inf (inflated, display only),
+Example (the example session's `*_left_WM`): inner = WM (surface & coords), outerSurface = Inf (inflated, display only),
 outerCoords = GM; 140663 vertices, 281322 tris; dims [256 176 256]. Display uses Vtcs (inner→outer
 interpolation of *display* meshes, viewGet 'baseSurface' with x/y swapped); data sampling uses
 Coords.
@@ -939,7 +939,7 @@ anatFileName, innerCoords, outerCoords}, optional coords `[]`; surface (type 2) 
 innerSurfaceFileName, innerCoordsFileName, outerSurfaceFileName, outerCoordsFileName, curvFileName,
 anatFileName, innerCoords, outerCoords, innerVtcs, outerVtcs, tris}, optional coords `[]`.
 'Same as surface' coords file names are replaced by the surface names. Extra fields (e.g. `outer`)
-are kept. `path` is an absolute path on the creating machine (e.g. `/System/Volumes/Data/misc/...`)
+are kept. `path` is an absolute path on the creating machine
 — only needed to re-open the OFF files (viewGet 'baseCoordMapPath' falls back to searching
 volumeDirectory).
 
@@ -997,5 +997,5 @@ volumeDirectory).
     mrInit µs time unit (24 vs 32, /10e6); isbase 1-output always false.
 14. `save` without a version flag depends on the user's MATLAB preference (could be v7.3 if they
     changed it); always sniff the header (`MATLAB 7.3 MAT-file` → HDF5) when reading.
-15. Absolute paths inside files (niftiHdr.hdr_name/img_name, coordMap.path) are from the original
-    machine (e.g. `/Users/rothzn/...`) — never trust them for I/O.
+15. Absolute paths inside files (niftiHdr.hdr_name/img_name, coordMap.path) are absolute paths on
+    the creating machine — never trust them for I/O.

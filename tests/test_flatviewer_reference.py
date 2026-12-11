@@ -1,10 +1,11 @@
 """makeFlat's 3-D viewer against MATLAB (validation/flatviewer_check.m ->
 validation/reference_flatviewer.mat).
 
-A. makeFlatFromRadius -- mrFlatViewer.m's subfunction, called by the script on s0017b's surfaces
-   -- against plot/viewers.py make_flat_from_radius, chained as MATLAB chained the calls (a new
-   radius alone reuses the distances): the start vertex, the start point, patch2parent, the
-   triangles, the counts, and the distances of every vertex from the start vertex, bit for bit.
+A. makeFlatFromRadius -- mrFlatViewer.m's subfunction, called by the script on the example
+   subject's surfaces -- against plot/viewers.py make_flat_from_radius, chained as MATLAB chained
+   the calls (a new radius alone reuses the distances): the start vertex, the start point,
+   patch2parent, the triangles, the counts, and the distances of every vertex from the start
+   vertex, bit for bit.
 B. mrFlatViewer itself, called as makeFlat calls it on a view of the example session (Averages
    scan 1 with its corAnal in memory, ROI lV1; the left flat base, then the left surface base, as
    the current base), driven through its dialog's callbacks by a timer: after each step the
@@ -16,7 +17,8 @@ B. mrFlatViewer itself, called as makeFlat calls it on a view of the example ses
    CameraUpVector [0 -1 0], imagesc's 2-D view with y increasing downward --; the held axes
    after the 3-D anatomy), the same title and the same colours (the curvature with the patch
    colouring, the ROI overlay, the 3-D anatomy's dots).
-C. mrFlatViewer of a real flat (s0017b's x0017b_left_WM_Flat_77_44_114_Rad45, the patch alone):
+C. mrFlatViewer of a real flat (the example subject's *_left_WM_Flat_77_44_114_Rad45, the patch
+   alone):
    the picture after Patch, 3D Anatomy, Inner, Patch and a colouring -- from above with y down,
    the anatomy, the surface from the front, then from above with y up (the axes held since the
    anatomy: view([0 90]) leaves YDir 'normal' and CameraUpVector [0 1 0]) --, and the same
@@ -36,6 +38,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 import _reference
 from _reference import reference
 from mrpytools.core import prefs
@@ -53,8 +56,11 @@ from test_viewers import _picture, _screen_frame
 pytestmark = [pytest.mark.matlab_reference("flatviewer"),
               pytest.mark.filterwarnings("ignore::UserWarning")]
 
-FLAT = "x0017b_left_WM_Flat_77_44_114_Rad45.hdr"
-FILES = ("0017b_left_GM.off", "0017b_left_WM.off", "0017b_left_Curv.vff", "0017b_mprage_pp.hdr")
+#: the example session's left Rad45 flat base, found in its Anatomy folder by this pattern
+FLAT_PATTERN = "*_left_WM_Flat_77_44_114_Rad45.hdr"
+#: mrFlatViewer's outer, inner, curvature and anatomy files, found in the example subject's
+#: surfRelax folder by these patterns
+FILE_PATTERNS = ("*_left_GM.off", "*_left_WM.off", "*_left_Curv.vff", "*_mprage_pp.hdr")
 
 
 @pytest.fixture(scope="module")
@@ -68,8 +74,15 @@ def ref():
 def surfrelax():
     p = _surfrelax()
     if p is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     return p
+
+
+def _surface_name(surfrelax, hemi):
+    """The example subject's white-matter surface of hemisphere ``hemi`` ('left', 'right'): its
+    file name in the surfRelax folder without '.off'."""
+    return os.path.splitext(_example_data.find_name(surfrelax, f"*_{hemi}_WM.off"))[0]
 
 
 def _part(x, *path):
@@ -110,10 +123,10 @@ def test_make_flat_from_radius_is_matlabs(ref, surfrelax):
             pytest.fail(f"MATLAB's makeFlatFromRadius failed in case {k + 1}: {c.error}")
         if k == 0:
             flat = VW.make_flat_from_radius(MatStruct(path=surfrelax), radius, _arr(point),
-                                            "0017b_left_WM")
+                                            _surface_name(surfrelax, "left"))
         elif k == 5:
             flat = VW.make_flat_from_radius(MatStruct(path=surfrelax), radius, _arr(point),
-                                            "0017b_right_WM")
+                                            _surface_name(surfrelax, "right"))
         elif is_empty(point):
             flat = VW.make_flat_from_radius(flat, radius)
         else:
@@ -179,6 +192,10 @@ def mview(ref, session_dir, surfrelax, monkeypatch):
     path = os.path.join(session_dir, "Averages", "corAnal", "corAnal.mat")
     if os.path.getsize(path) != int(_num(b.corAnalFile.bytes)):
         pytest.skip("Averages/corAnal/corAnal.mat is not the file flatviewer_check read")
+    anatomy = os.path.join(session_dir, "Anatomy")
+    flat_file = _example_data.find_name(anatomy, FLAT_PATTERN)
+    # the left surface base, named as its file in Anatomy
+    left_wm = os.path.splitext(_example_data.find_name(anatomy, "*_left_WM.hdr"))[0]
     open_session(session_dir)
     monkeypatch.chdir(session_dir)
     v = new_view()
@@ -190,9 +207,9 @@ def mview(ref, session_dir, surfrelax, monkeypatch):
     view_set(v, "newROI", as_list(lv["view"].ROIs)[0])
     view_set(v, "currentROI", 1)
     view_set(v, "showROIs", "all")
-    load_anat(v, FLAT, os.path.join(session_dir, "Anatomy"))
+    load_anat(v, flat_file, anatomy)
     bases = {"flat": int(view_get(v, "currentBase"))}
-    surf = [s for s in as_list(lv["view"].baseVolumes) if str(s.name) == "0017b_left_WM"][0]
+    surf = [s for s in as_list(lv["view"].baseVolumes) if str(s.name) == left_wm][0]
     view_set(v, "newBase", surf)
     bases["surf"] = int(view_get(v, "currentBase"))
     yield v, bases, b
@@ -200,9 +217,10 @@ def mview(ref, session_dir, surfrelax, monkeypatch):
 
 
 def _viewer(v, surfrelax, start_point, *, fix_start_point=False):
-    flat = MatStruct(path=surfrelax, parentSurfaceName="0017b_left_WM.off",
+    flat = MatStruct(path=surfrelax, parentSurfaceName=_surface_name(surfrelax, "left") + ".off",
                      startPoint=np.ravel(_arr(start_point)), radius=75.0)
-    fv = VW.mr_flat_viewer(flat, *FILES, v, show=False, fix_start_point=fix_start_point,
+    files = [_example_data.find_name(surfrelax, pattern) for pattern in FILE_PATTERNS]
+    fv = VW.mr_flat_viewer(flat, *files, v, show=False, fix_start_point=fix_start_point,
                            matlab_coords=not fix_start_point)
     assert fv is not None and fv.ok
     return fv
@@ -426,7 +444,8 @@ def test_mrflatviewer_on_the_surface_base(ref, mview, surfrelax, headless_ui):
 # ==============================================================================================
 # C. a real flat's views
 # ==============================================================================================
-REAL_FLAT = "x0017b_left_WM_Flat_77_44_114_Rad45.off"
+#: the example subject's left Rad45 patch, found in its surfRelax folder by this pattern
+REAL_FLAT_PATTERN = "*_left_WM_Flat_77_44_114_Rad45.off"
 
 
 def test_a_real_flats_views(ref, surfrelax, headless_ui):
@@ -443,7 +462,8 @@ def test_a_real_flats_views(ref, surfrelax, headless_ui):
         pytest.fail(f"flatviewer_check's timer: {r.timerError}")
     if not bool(_num(r.ready)):
         pytest.fail("flatviewer_check: the real flat's dialog did not come up")
-    fv = VW.mr_flat_viewer(os.path.join(surfrelax, REAL_FLAT), show=False, matlab_coords=True)
+    fv = VW.mr_flat_viewer(_example_data.find_one(surfrelax, REAL_FLAT_PATTERN), show=False,
+                           matlab_coords=True)
     assert fv is not None and fv.ok and not fv.radius_flat
     dlg = _Dialog(fv)
     _check_view(fv, r.initial, "initial")
@@ -462,8 +482,8 @@ def test_a_real_flats_views(ref, surfrelax, headless_ui):
 
 def test_plots_flat_viewer_shows_a_real_flat_as_matlab(ref, session_dir, surfrelax, headless_ui,
                                                         monkeypatch):
-    """Plots > Flat Viewer (flatViewerMenuItem_Callback) on the session's flat base
-    x0017b_left_WM_Flat_77_44_114_Rad45 -- the same FlatViewer, given the base's files and the
+    """Plots > Flat Viewer (flatViewerMenuItem_Callback) on the session's left Rad45 flat base
+    (*_left_WM_Flat_77_44_114_Rad45) -- the same FlatViewer, given the base's files and the
     view -- through part C's sequence in its modeless dialog: after each step the picture MATLAB
     showed in part C. Part C called mrFlatViewer with the patch alone (as importFlatOFF does);
     the menu passes the base's files and the view, which add the 'Current overlay' colourings and
@@ -474,15 +494,18 @@ def test_plots_flat_viewer_shows_a_real_flat_as_matlab(ref, session_dir, surfrel
     r = _part(c, "realFlat")
     if not is_empty(r.get("timerError")) or not bool(_num(r.ready)):
         pytest.skip("flatviewer_check's part C did not run its steps")
+    flat_file = _example_data.find_name(os.path.join(session_dir, "Anatomy"), FLAT_PATTERN)
+    # the flat's name: its patch's file name in surfRelax
+    patch_name = os.path.splitext(_example_data.find_name(surfrelax, REAL_FLAT_PATTERN))[0]
     monkeypatch.setattr(mlr, "warn", lambda m: None)
     open_session(session_dir)
     try:
         v = new_view()
-        load_anat(v, FLAT, os.path.join(session_dir, "Anatomy"))
+        load_anat(v, flat_file, os.path.join(session_dir, "Anatomy"))
         view_set(v, "baseCoordMapPath", surfrelax)          # (the stored path is the NFS mount's)
         fv = VW.flat_viewer_command(v)
         assert isinstance(fv, VW.FlatViewer) and fv.ok and not fv.radius_flat
-        assert fv.flat_name == REAL_FLAT[:-4] and fv.view is v
+        assert fv.flat_name == patch_name and fv.view is v
         _check_view(fv, r.initial, "initial")
         for k, st in enumerate(as_list(r.steps)):
             label = f"step {k + 1} ({st.action} {st.name} {st.value})"

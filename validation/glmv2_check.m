@@ -295,9 +295,9 @@ function glmv2_check(sessionDir)
 %  the Statistics and Machine Learning Toolbox, and mrLoadRet not running. ref.meta
 %  (referenceMeta.m) records the MATLAB version, the mrTools commit, the date and the arguments.
 %
-%   example:
+%   example (the 7T event-related session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
-%     glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+%     glmv2_check('<7T event-related session>')
 
 if nargin < 1, help glmv2_check; return; end
 tTotal = tic;

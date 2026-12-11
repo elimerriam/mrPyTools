@@ -157,12 +157,12 @@ def _base_dims(v, base_num, coord_map, matlab):
     a surface, but its ``coordMap.dims`` is the canonical volume's size, unswapped
     (mlrAnatomyPlugin.m:557), which its coordinates index (calcPlaneCoords) -- but a surface's is
     ``hdr.dim([3 2 4])`` (importSurfaceOFF.m:174), the first two swapped: with an anatomy whose
-    first two dimensions differ, the voxels beyond the smaller one (s0017b, 176 x 256 x 256:
-    y > 176) fall outside and are never found. A surface (type 2 with an empty ``plane``: every
-    base of a saved view has the field) takes the dimensions of its anatomy, ``hdr.dim(2:4)`` --
-    the volume whose array coordinates xformSurfaceWorld2Array maps its vertices into
-    (importSurfaceOFF.m:150-152) --, or without them its ``coordMap.dims`` swapped back (viewGet
-    'baseSurfaceDims')."""
+    first two dimensions differ, the voxels beyond the smaller one (the example subject's,
+    176 x 256 x 256: y > 176) fall outside and are never found. A surface (type 2 with an empty
+    ``plane``: every base of a saved view has the field) takes the dimensions of its anatomy,
+    ``hdr.dim(2:4)`` -- the volume whose array coordinates xformSurfaceWorld2Array maps its
+    vertices into (importSurfaceOFF.m:150-152) --, or without them its ``coordMap.dims`` swapped
+    back (viewGet 'baseSurfaceDims')."""
     dims = np.ravel(np.asarray(coord_map.dims, dtype=float))
     if matlab or _num(view_get(v, "baseType", base_num), 0) != 2:
         return dims

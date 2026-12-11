@@ -9,6 +9,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _session_factory import make_session
 from mrpytools.core.mlr import close_session, mlr, open_session
 from mrpytools.core.paramsinfo import defaults_of, mr_params_default, parse_params_info
@@ -868,15 +869,25 @@ def test_params_set_without_a_gui_records_the_values(headless_ui):
 # ==============================================================================================
 # the example session (read only)
 # ==============================================================================================
+def _example_anatomy_name(session_dir, pattern):
+    """The name of the example session's Anatomy file matching ``pattern`` (the part of the name
+    that is not the subject's ID: tests/_example_data.py), without the extension -- the name of
+    the base made from it: '*_left_WM.hdr' the left white-matter surface,
+    '*_left_WM_Flat_77_44_114_Rad45.hdr' its Rad45 flat patch."""
+    anat = os.path.join(session_dir, "Anatomy")
+    return os.path.splitext(_example_data.find_name(anat, pattern))[0]
+
+
 @pytest.fixture
 def example(session_dir, headless_ui, monkeypatch):
     """The example session's view as mrLastView.mat leaves it: the two surfaces, the two flats
     (the left one current) and the tseries volume, lV1 (created on the left flat)."""
     from mrpytools.core.lastview import mr_open_window
+    flat = _example_anatomy_name(session_dir, "*_left_WM_Flat_77_44_114_Rad45.hdr")
     monkeypatch.setattr(mlr, "warn", lambda m: None)
     open_session(session_dir)
     v = mr_open_window()
-    assert view_get(v, "baseName") == "x0017b_left_WM_Flat_77_44_114_Rad45"
+    assert view_get(v, "baseName") == flat
     assert view_get(v, "roiNames") == ["lV1"]
     yield v
     close_session()
@@ -900,7 +911,7 @@ def test_example_lv1_on_the_left_flat(example, params):
 
 
 @pytest.mark.session
-def test_example_surface_and_the_anatomy_dimensions(example):
+def test_example_surface_and_the_anatomy_dimensions(example, session_dir):
     """On the left surface (coordMap.dims 256 x 176 x 256 for the 176 x 256 x 256 anatomy) lV1
     (y <= 67) projects alike with or without ``matlab``; restricted, it keeps the voxels no
     vertex's segment from the inner to the outer surface passes through -- 23 of them, each next
@@ -910,7 +921,8 @@ def test_example_surface_and_the_anatomy_dimensions(example):
     port follows the segments exactly). An ROI of surface voxels across y = 176 loses its part
     beyond in MATLAB."""
     v = example
-    view_set(v, "roiCreatedOnBase", "0017b_left_WM", 1)
+    surface = _example_anatomy_name(session_dir, "*_left_WM.hdr")       # base 1's name
+    view_set(v, "roiCreatedOnBase", surface, 1)
     results = {}
     for params in (_params(), _params(RESTRICT)):
         for matlab in (False, True):
@@ -955,7 +967,7 @@ def test_example_surface_and_the_anatomy_dimensions(example):
     assert any(p[1] > 176 for p in voxels) and any(p[1] <= 176 for p in voxels)
     roi = MatStruct(name="across", coords=_coords(voxels), xform=view_get(v, "baseXform", 1),
                     voxelSize=np.array([[1.0, 1.0, 1.0]]), color="red", sformCode=1.0,
-                    createdOnBase="0017b_left_WM")
+                    createdOnBase=surface)
     view_set(v, "newROI", roi)
     view_set(v, "currentROI", 2)
     C.convert_roi_cortical_depth(v, _params(), roi_list=[2])
@@ -976,13 +988,13 @@ def test_example_surface_and_the_anatomy_dimensions(example):
 
 
 @pytest.mark.session
-def test_example_convert_lv1_to_the_scan(example, monkeypatch):
+def test_example_convert_lv1_to_the_scan(example, session_dir, monkeypatch):
     v = example
     monkeypatch.setattr(mlr.ui, "ask_params", lambda t, i, d: {"roiName": "lV1_scan",
                                                                 "replace": 0})
     info = C.convert_roi_params_info(v)
-    assert info[3][0] == "lV1_space" and info[3][1] == \
-        "Current Base (x0017b_left_WM_Flat_77_44_114_Rad45)"
+    flat = _example_anatomy_name(session_dir, "*_left_WM_Flat_77_44_114_Rad45.hdr")
+    assert info[3][0] == "lV1_space" and info[3][1] == f"Current Base ({flat})"
     C.convert_roi(v, {"conversionType": "Convert coordinates",
                       "destinationSpace": "current scan"}, roi_list=[1])
     want, _ = get_roi_coordinates(v, 1, None)

@@ -6,8 +6,8 @@ canonical HRF: what recovers the pRF and the HRF better, more stably and faster 
                                                    sweeping in 8 directions
     python tools/prf_hrf_recovery.py --truths gamma --sizes 2 --noise 0.5 --n 30
     python tools/prf_hrf_recovery.py --session SESSION --group Concatenation --scan 1 --n 20
-                                (SESSION: a session's folder, e.g.
-                                ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy; read only)
+                                (SESSION: a session's folder, e.g. <7T retinotopy session>;
+                                read only)
     python tools/prf_hrf_recovery.py --merge a.json b.json        (pieces of one design: one
                                                    table and one JSON; no fits)
 

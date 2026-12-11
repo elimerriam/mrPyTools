@@ -12,6 +12,7 @@ import shutil
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools import mlab
 from mrpytools.io.matfile import MatStruct, loadmat, savemat
 from mrpytools.plot import editstimfile as ES
@@ -39,7 +40,7 @@ def tiny_myscreen(**over):
     preallocated beyond n (as mgl's are), force n long."""
     pad = lambda v: np.array([v + [0.0, 0.0]], dtype=float)   # noqa: E731
     ms = MatStruct(tick=6.0, time=10.0, endtimeSecs=15.0, framesPerSecond=60.0, volnum=2.0,
-                   starttime="28-Feb-2024 15:55:22", endtime="28-Feb-2024 16:03:17",
+                   starttime="02-Jan-2026 10:00:00", endtime="02-Jan-2026 10:07:55",
                    traceNames=mlab.cell_row(["volume", "other", "segment"]),
                    events=MatStruct(n=4.0, tracenum=pad([1, 2, 1, 2]), data=pad([1, 3, 1, 1]),
                                     ticknum=pad([1, 3, 4, 4]), volnum=pad([0, 0, 1, 1]),
@@ -105,14 +106,14 @@ def test_make_traces_nan_ticknum_and_endtime(headless_ui, tmp_path):
     ms1 = tiny_myscreen()
     del ms1.endtimeSecs
     out = make_traces(ms1)
-    assert out.endtimeSecs == pytest.approx(datenum("28-Feb-2024 16:03:17"))
+    assert out.endtimeSecs == pytest.approx(datenum("02-Jan-2026 10:07:55"))
 
 
 def test_datenum():
-    assert datenum("28-Feb-2024 16:03:17") == pytest.approx(739310 + 57797 / 86400, abs=1e-9)
+    assert datenum("02-Jan-2026 10:07:55") == pytest.approx(739984 + 36475 / 86400, abs=1e-9)
     assert datenum("01-Jan-0001") == 367.0
     with pytest.raises(ValueError):
-        datenum("2024-02-28")
+        datenum("2026-01-02")
 
 
 def test_get_edges():
@@ -163,7 +164,7 @@ def test_extra_disp_str_and_vol_event():
     assert e["scanEndTime"] == pytest.approx(5.2)
     assert (e["minTime"], e["maxTime"]) == (0.0, 5.0)
     assert disp_str("tiny", ms, tiny_task()) == (
-        "tiny (aTask.m, zTask.m) nVols: 2 (28-Feb-2024 15:55:22 -> 28-Feb-2024 16:03:17) "
+        "tiny (aTask.m, zTask.m) nVols: 2 (02-Jan-2026 10:00:00 -> 02-Jan-2026 10:07:55) "
         "tr=2.600")
     # volume 2 is event 3, 2.5 s after the first event (the tick's time is 2.6: the next event
     # at that tick overwrote it -- MATLAB's red line sits at 2.5 too)
@@ -367,7 +368,7 @@ def test_segment_numbers_when_the_time_vector_is_longer(tmp_path, headless_ui):
     pad = lambda v: np.array([v], dtype=float)            # noqa: E731
     nan = float("nan")
     ms = MatStruct(tick=6.0, time=10.0, endtimeSecs=15.0, framesPerSecond=60.0, volnum=2.0,
-                   starttime="28-Feb-2024 15:55:22", endtime="28-Feb-2024 16:03:17",
+                   starttime="02-Jan-2026 10:00:00", endtime="02-Jan-2026 10:07:55",
                    traceNames=mlab.cell_row(["volume", "other", "segment", "x"]),
                    events=MatStruct(n=6.0, tracenum=pad([1, 3, 2, 1, 2, 3]),
                                     data=pad([1, 0, 3, 1, 1, 1]),
@@ -608,7 +609,7 @@ def made_source():
     over 5-6; minus 10: [0 .5 1 1.75 2.5 3.4 5.8333 7]."""
     pad = lambda v: np.array([v + [0.0]], dtype=float)    # noqa: E731
     return MatStruct(tick=8.0, time=10.0, endtimeSecs=17.0, framesPerSecond=60.0, volnum=2.0,
-                     starttime="28-Feb-2024 15:55:22", endtime="28-Feb-2024 16:03:17",
+                     starttime="02-Jan-2026 10:00:00", endtime="02-Jan-2026 10:07:55",
                      traceNames=mlab.cell_row(["volume", "other", "segment"]),
                      events=MatStruct(n=4.0, tracenum=pad([1, 2, 1, 2]),
                                       data=pad([1, 3, 1, 1]), ticknum=pad([1, 3, 5, 6]),
@@ -1036,16 +1037,29 @@ def test_car_files_it_cannot_use(tmp_path, headless_ui):
 # ==============================================================================================
 # the 7T session's stimfiles (read; edits on copies)
 # ==============================================================================================
+def _real_stimfile(er_session_dir, number):
+    """The 7T event-related session's stimfile ``number``, the one Etc/*_stimNN.mat: its path."""
+    return _example_data.find_one(os.path.join(er_session_dir, "Etc"), f"*_stim{number:02d}.mat")
+
+
+def _stem(path):
+    return os.path.splitext(os.path.basename(path))[0]
+
+
 def test_real_stimfiles(er_session_dir, headless_ui, tmp_path):
     from mrpytools.core.mlr import open_session
     from mrpytools.core.view import new_view, view_get
+    # the concatenation's first and last stimfiles (17 and 26): their names, and the first one's
+    # start and end times as its myscreen holds them
+    first_file, last_file = _real_stimfile(er_session_dir, 17), _real_stimfile(er_session_dir, 26)
+    ms17 = loadmat(first_file, variable_names=["myscreen"])["myscreen"]
     open_session(er_session_dir)
     v = new_view()
     g = view_get(v, "groupNum", "Concatenation")
     ed = edit_stimfile(v, scan_num=1, group_num=g, show=False)
-    assert ed.n == 10 and ed.short[0] == "240228_stim17" and ed.short[-1] == "240228_stim26"
-    assert ed.dispstr[0] == ("240228_stim17 (evOriSF_2Ori_1SF_easy.m, fixStairInitTask.m) "
-                             "nVols: 168 (28-Feb-2024 15:55:22 -> 28-Feb-2024 16:03:17) tr=1.500")
+    assert ed.n == 10 and ed.short[0] == _stem(first_file) and ed.short[-1] == _stem(last_file)
+    assert ed.dispstr[0] == (f"{_stem(first_file)} (evOriSF_2Ori_1SF_easy.m, fixStairInitTask.m) "
+                             f"nVols: 168 ({ms17.starttime} -> {ms17.endtime}) tr=1.500")
     ms = ed.stimfile[0].myscreen
     assert ms.traces.shape == (13, 15986) and int(ms.traces[0].sum()) == 168
     # every event's tick has the time of the last event at that tick (makeTraces.m:70-80), on
@@ -1074,8 +1088,8 @@ def test_real_stimfile_save_round_trip(er_session_dir, headless_ui, tmp_path):
     from mrpytools.analysis.stimvol import get_task_parameters
     from mrpytools.io.matsplice import top_level_elements
     from mrpytools.io.matfile import _Reader, _read_header
-    src = os.path.join(er_session_dir, "Etc", "240228_stim17.mat")
-    path = str(tmp_path / "240228_stim17.mat")
+    src = _real_stimfile(er_session_dir, 17)
+    path = str(tmp_path / os.path.basename(src))
     shutil.copyfile(src, path)
     ed = edit_stimfile(path, show=False).show()
     ed.volnum = 50.0

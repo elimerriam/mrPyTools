@@ -52,14 +52,14 @@ Deviations (docs/differences.md, "Flat Viewer and Surface Viewer"): the surfaces
 anatomy's array coordinates with the header the bases are made with (mlrImageReadNiftiHeader,
 pixdim(6:8) = 1) less the base's FreeSurfer offset correction, so that they lie where the base
 and the main window have them -- MATLAB's viewers read the header with cbiReadNifti, whose stored
-pixdim(6:8) put every node one voxel off on each axis for s0017b (``matlab_coords=True``
-reproduces that). From the menu the convention is the base's own: a base keeps the header its
-coordinates were made with, and a flat made by MATLAB's File > Import flat (with mrFlatViewer's
-cbiReadNifti header) stores that pixdim(6:8), so the viewer puts the surfaces where that base has
-them (io.flat.header_origin_offset; ``mrpytools check-session`` reports such bases). The quick
-flat matches the parent surface in array coordinates too (MATLAB compares world with array
-coordinates, two voxels off at 1 mm); the view controls MATLAB puts in the figure (two sliders,
-the slice orientation popup) are rows of the dialog; MATLAB's crashes (a slice beyond the
+pixdim(6:8) put every node one voxel off on each axis for the example subject
+(``matlab_coords=True`` reproduces that). From the menu the convention is the base's own: a base
+keeps the header its coordinates were made with, and a flat made by MATLAB's File > Import flat
+(with mrFlatViewer's cbiReadNifti header) stores that pixdim(6:8), so the viewer puts the surfaces
+where that base has them (io.flat.header_origin_offset; ``mrpytools check-session`` reports such
+bases). The quick flat matches the parent surface in array coordinates too (MATLAB compares world
+with array coordinates, two voxels off at 1 mm); the view controls MATLAB puts in the figure (two
+sliders, the slice orientation popup) are rows of the dialog; MATLAB's crashes (a slice beyond the
 anatomy, 'Same as surface' chosen as a coordinate surface, a degenerate triangle's complex area,
 ``figure(f)`` of a window the user closed) are fixed; the radius patch's ROI overlay is made again
 for each new patch (MATLAB keeps the first patch's, which no longer fits); a typed rotation in the
@@ -375,7 +375,8 @@ def anatomy_xform(anat_file, offset=None, *, matlab_coords=False):
     pixdim(6:8) = 1) less ``offset`` voxels (a FreeSurfer offset correction; from the menu also
     the base's own header convention, :func:`flat_viewer_command`), or, with
     ``matlab_coords``, the header as cbiReadNifti reads it -- what MATLAB's viewers use, whose
-    stored pixdim(6:8) can differ from 1 (0 for s0017b: every node one voxel off the base).
+    stored pixdim(6:8) can differ from 1 (0 for the example subject: every node one voxel off the
+    base).
     ``hdr`` is None (and the xform the identity) when the anatomy cannot be read."""
     from ..io import nifti
     from ..io.mlrimage import read_nifti_header

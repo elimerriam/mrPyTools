@@ -1,7 +1,7 @@
 """Tests of align/fileops.py: loading the destination and source, Save Alignment (and to
 files), the resampled saves, imports / exports of alignments, Set Base Coordinate Frame, Write
 Tif, Quit and Preferences -- on synthetic NIfTI files written into tmp_path (and, read only, the
-s0017b canonical volume and the example session's inplane header)."""
+example subject's canonical volume and the example session's inplane header)."""
 
 import os
 import shutil
@@ -10,6 +10,7 @@ import struct
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools import mlab
 from mrpytools.align import fileops, manual
 from mrpytools.align.state import new_state
@@ -827,15 +828,14 @@ def test_edit_preferences(monkeypatch, headless_ui):
 
 
 # ----------------------------------------------------------------------------------------------
-# the real files (read only): s0017b's canonical volume, the example session's inplane geometry
+# the real files (read only): the example subject's canonical volume, the example session's
+# inplane geometry
 # ----------------------------------------------------------------------------------------------
 def _surfrelax():
-    d = os.environ.get("MRPY_TEST_SURFRELAX",
-                       os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
-    p = os.path.join(d, "0017b_mprage_pp.hdr")
-    if not os.path.isfile(p):
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
-    return p
+    """The example subject's canonical volume (the *_mprage_pp.hdr of its surfRelax folder,
+    MRPY_TEST_SURFRELAX: tests/_example_data.py)."""
+    d = _example_data.require("MRPY_TEST_SURFRELAX")
+    return _example_data.find_one(d, "*_mprage_pp.hdr")
 
 
 def test_real_canonical_volume_and_inplane_geometry(tmp_path, state, headless_ui, session_dir):
@@ -847,7 +847,8 @@ def test_real_canonical_volume_and_inplane_geometry(tmp_path, state, headless_ui
     assert headless_ui.warnings == []                          # its .mat holds the base
     assert state.vol_size == (176, 256, 256)
     np.testing.assert_array_equal(state.volume_voxel_size, [1, 1, 1])
-    assert state.vol_base.name == "0017b_mprage_pp.img"
+    # the base its .mat holds is named as the volume's image file
+    assert state.vol_base.name == os.path.splitext(os.path.basename(vol_path))[0] + ".img"
     vh = nifti.read_header(vol_path)
     np.testing.assert_allclose(state.vol_base.vol2mag, vh.qform44)
     assert not state.gui.menu_enabled["exportTal2Session"]

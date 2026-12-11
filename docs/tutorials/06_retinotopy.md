@@ -294,8 +294,8 @@ With the noise, co stays at 0.71 from -6 to -3 while amp peaks at -4.
 > and then reverse all the CCW scans", warning that the exact shift depends on the hemodynamic lag
 > and on the runs' starting phases. Shifting *every* scan by k moves the CW run k frames later and
 > the reversed CCW run k frames earlier: a shift of 2k of the reversed run alone, every phase
-> moved by k frames. With today's mglRetinotopy timing (the stand-in's, and real 7T stimfiles' of
-> 2024), +2 on every scan puts the runs half a cycle apart: their responses cancel, and the
+> moved by k frames. With today's mglRetinotopy timing (the stand-in's, and real 7T stimfiles'),
+> +2 on every scan puts the runs half a cycle apart: their responses cancel, and the
 > stand-in's averages keep 2 to 4 % of the amplitude. -2 on every scan is this tutorial's average
 > moved 2 frames earlier: as strong, its phases holding a delay of 1 frame, not 3.
 
@@ -727,7 +727,7 @@ in each hemisphere. Every responding voxel has a known receptive field, between 
 the fixation point, and the noise is independent from frame to frame and from voxel to voxel.
 Voxel coordinates are the stand-in's. Its stimfiles are written as mglRetinotopy writes them: the
 stimulus mrPyTools' pRF reader draws from them is, volume by volume, the one it draws from real
-mglRetinotopy stimfiles recorded at 7T in 2024 (the test compares them where those are at hand).
+mglRetinotopy stimfiles recorded at 7T (the test compares them where those are at hand).
 
 ## What's next
 

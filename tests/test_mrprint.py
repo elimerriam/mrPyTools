@@ -13,6 +13,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _session_factory import make_session
 from mrpytools.core.mlr import close_session, mlr
 from mrpytools.core.view import view_get, view_set
@@ -986,6 +987,9 @@ def flat_view(session_dir, headless_ui):
     from mrpytools.io.anat import load_anat
     from mrpytools.io.matfile import as_list
     from mrpytools.io.session import load_analysis_file
+    anat = os.path.join(session_dir, "Anatomy")
+    # the left Rad45 flat, found by the part of its name that is not the subject's ID
+    flat_file = _example_data.find_name(anat, "*_left_WM_Flat_77_44_114_Rad45.hdr")
     open_session(session_dir)
     v = new_view()
     view_set(v, "curGroup", "Averages")
@@ -1002,7 +1006,7 @@ def flat_view(session_dir, headless_ui):
     view_set(v, "newROI", r1)
     view_set(v, "newROI", r2)
     view_set(v, "currentROI", 1)
-    load_anat(v, "x0017b_left_WM_Flat_77_44_114_Rad45.hdr", os.path.join(session_dir, "Anatomy"))
+    load_anat(v, flat_file, anat)
     yield v
     close_session()
 

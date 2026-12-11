@@ -1,6 +1,7 @@
 """Tests on the example session (skipped when it is not available).
 
-Set MRPY_TEST_SESSION to the session directory (default ~/data/s001720171026).
+Set MRPY_TEST_SESSION to the example session's folder (or give it in tests/local_data_paths.json:
+tests/_example_data.py).
 """
 
 import glob

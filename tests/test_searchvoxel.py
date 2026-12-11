@@ -42,6 +42,23 @@ def _base_num(v, name):
     return int(np.ravel(view_get(v, "baseNum", name))[0])
 
 
+def _volume_base(v):
+    """The name of the example session's one volume base (a time series' mean, named
+    ``tseries-<date>-<time>``: found by its type, not written here)."""
+    names = [view_get(v, "baseName", b) for b in range(1, view_get(v, "numBase") + 1)
+             if view_get(v, "baseType", b) == 0]
+    assert len(names) == 1 and names[0].startswith("tseries-"), names
+    return names[0]
+
+
+def _base_ending(v, suffix):
+    """The name of the one base whose name ends with ``suffix`` (``'_left_WM'``: the left
+    white-matter surface; the subject's code that starts it is not written here)."""
+    names = [n for n in view_get(v, "baseNames") if n.endswith(suffix)]
+    assert len(names) == 1, names
+    return names[0]
+
+
 def _independent_scan2base(v, base_num):
     """inv(base2scan) from the files' sforms (both magnet coordinates: sform_code 1)."""
     sp = view_get(v, "scanParams", view_get(v, "curScan"))
@@ -71,7 +88,7 @@ def _brute_force(coords, bv):
 @pytest.mark.session
 def test_scan_to_base_voxel_matches_the_sforms(ex):
     v = ex
-    vol = _base_num(v, "tseries-180216-092303")
+    vol = _base_num(v, _volume_base(v))
     view_set(v, "curBase", vol)
     s2b = _independent_scan2base(v, vol)
     for xyz in ((50, 60, 20), (1, 1, 1), (168, 204, 54), (84, 102, 27)):
@@ -87,8 +104,9 @@ def test_search_on_the_volume(ex, headless_ui, orientation, slice_index):
     pixels nearest it -- the voxel itself, at distance 0."""
     v = ex
     _, defaults, start = SV.search_params_info(v, 50, 60, 20)
-    vol = _base_num(v, "tseries-180216-092303")
-    assert start == vol and defaults["baseName"] == "tseries-180216-092303"
+    vol_name = _volume_base(v)
+    vol = _base_num(v, vol_name)
+    assert start == vol and defaults["baseName"] == vol_name
     res = SV.search_for_voxel_apply(v, dict(defaults, baseOrientation=orientation))
     assert view_get(v, "curBase") == vol and view_get(v, "baseSliceIndex") == slice_index
     bv = _round(_independent_scan2base(v, vol) @ np.array([50, 60, 20, 1.0]))[:3]
@@ -105,8 +123,8 @@ def test_search_on_the_volume(ex, headless_ui, orientation, slice_index):
     assert np.array_equal(marks.points, res.points) and marks.color == (1.0, 1.0, 0.0)
     assert headless_ui.calls_to("refresh_display")
     assert headless_ui.messages[-1] == (
-        "(searchForVoxel) Scan voxel [50 60 20] projects to [%i %i %i] in tseries-180216-092303. "
-        "Displaying 1 voxels within a radius of 0.000000." % tuple(bv))
+        "(searchForVoxel) Scan voxel [50 60 20] projects to [%i %i %i] in %s. "
+        "Displaying 1 voxels within a radius of 0.000000." % (tuple(bv) + (vol_name,)))
 
 
 @pytest.mark.session
@@ -159,7 +177,8 @@ def test_search_on_a_surface_marks_the_nearest_vertex(ex, headless_ui):
     """A surface: the vertex whose rounded base coordinates at the displayed depth are nearest
     the voxel (MATLAB plots at the base coordinates in axes whose x and y are swapped)."""
     v = ex
-    surf = _base_num(v, "0017b_left_WM")
+    left_wm = _base_ending(v, "_left_WM")
+    surf = _base_num(v, left_wm)
     view_set(v, "curBase", surf)
     cm = view_get(v, "baseCoordMap")
     coords = np.asarray(cm.coords, dtype=float)
@@ -169,14 +188,14 @@ def test_search_on_a_surface_marks_the_nearest_vertex(ex, headless_ui):
     b2s = np.asarray(view_get(v, "base2scan"), dtype=float)
     xyz = [int(c) for c in _round(b2s @ np.r_[layer[5000], 1.0])[:3]]
     _, defaults, _ = SV.search_params_info(v, *xyz)
-    res = SV.search_for_voxel_apply(v, dict(defaults, baseName="0017b_left_WM"))
+    res = SV.search_for_voxel_apply(v, dict(defaults, baseName=left_wm))
     bv = _round(np.linalg.inv(b2s) @ np.r_[xyz, 1.0])[:3]
     d = np.sqrt(((_round(layer) - bv) ** 2).sum(axis=1))
     assert res.vertex == int(np.argmin(d)) and res.distance == pytest.approx(d.min())
     assert res.marked and res.points is None and d.min() <= 2
     assert MI.current_marks(v).vertices == (res.vertex,)
     # the other hemisphere's surface is far from it: the radius applies, nothing is marked
-    res = SV.search_for_voxel_apply(v, dict(defaults, baseName="0017b_right_WM"))
+    res = SV.search_for_voxel_apply(v, dict(defaults, baseName=_base_ending(v, "_right_WM")))
     assert not res.marked and res.distance > 5
     assert headless_ui.warnings[-1].startswith("(searchForVoxel) No voxel within 5.000000")
 
@@ -204,19 +223,20 @@ def test_dialog_parameters(ex):
     assert names == ["baseName", "baseOrientation", "x", "y", "s", "color", "maxSearchRadius",
                      "continuousMode", "dispOverlay", "overlayAlpha"]     # an overlay shows
     d = {e[0]: e for e in info}
-    assert d["baseName"][1][0] == "tseries-180216-092303"                # the first volume
+    vol_name = _volume_base(v)
+    assert d["baseName"][1][0] == vol_name                               # the first volume
     assert sorted(d["baseName"][1]) == sorted(view_get(v, "baseNames"))
     assert d["baseOrientation"][1] == ["default", "axial", "coronal", "sagittal"]
     assert "minmax=[1 168]" in d["x"] and "minmax=[1 204]" in d["y"] and "minmax=[1 54]" in d["s"]
     assert "round=1" in d["x"] and "incdec=[-1 1]" in d["s"]
     assert d["color"][1][:3] == ["yellow", "magenta", "cyan"]
     assert "contingent=continuousMode" in d["dispOverlay"]
-    assert defaults == {"baseName": "tseries-180216-092303", "baseOrientation": "default",
+    assert defaults == {"baseName": vol_name, "baseOrientation": "default",
                         "x": 50.0, "y": 60.0, "s": 20.0, "color": "yellow",
                         "maxSearchRadius": 5.0, "continuousMode": 1, "dispOverlay": 0,
                         "overlayAlpha": 1.0}
     # no volume base: the current base first, continuous mode off
-    view_set(v, "deleteBase", _base_num(v, "tseries-180216-092303"))
+    view_set(v, "deleteBase", _base_num(v, vol_name))
     info, defaults, start = SV.search_params_info(v, 5, 6, 2)
     assert start is None and defaults["continuousMode"] == 0
     assert defaults["baseName"] == view_get(v, "baseName")
@@ -284,7 +304,8 @@ def test_continuous_mode_follows_the_mouse(ex, headless_ui):
     assert SV.continuous_mode_start(v, defaults) is cm                # (only one)
     h = headless_ui.figures[-1]
     assert h.name == "searchForVoxel" and all(p.axis_off for p in h.spec.panels)
-    vol = _base_num(v, "tseries-180216-092303")
+    vol_name = _volume_base(v)
+    vol = _base_num(v, vol_name)
     refresh_display(v)
     c = L.mouse_coords(v, 200, 160)
     assert L.mouse_moved(v, c)                                        # the window's call
@@ -309,7 +330,7 @@ def test_continuous_mode_follows_the_mouse(ex, headless_ui):
     L.mouse_moved(v, dict(c, base=np.array([5000.0, 5000.0, 5000.0])))
     q1, q2, q3 = h.spec.panels
     assert q1.axis_off and q1.title == ("Voxel: [ 5000 5000 5000] not found in base "
-                                        "tseries-180216-092303 with dims [ 168 54 204]")
+                                        f"{vol_name} with dims [ 168 54 204]")
     assert q2 is p2 and q3 is p3
     # the overlay on the slices (dispOverlay)
     SV.update_continuous_mode_params(v, dict(defaults, dispOverlay=1, overlayAlpha=0.5))
@@ -327,7 +348,7 @@ def test_continuous_mode_messages_and_closing_the_window(ex, headless_ui):
     from mrpytools.gui import logic as L
     v = ex
     _, defaults, _ = SV.search_params_info(v, 50, 60, 20)
-    SV.continuous_mode_start(v, dict(defaults, baseName="0017b_left_WM"))
+    SV.continuous_mode_start(v, dict(defaults, baseName=_base_ending(v, "_left_WM")))
     h = headless_ui.figures[-1]
     L.mouse_moved(v, {"base": np.array([10.0, 10.0, 10.0])})
     assert h.spec.panels[0].title == "Continuous mode not implemented for surface/flat maps"
@@ -424,7 +445,8 @@ def test_continuous_mode_finds_the_base_again_by_name(ex, headless_ui):
     from mrpytools.render.display import refresh_display
     v = ex
     _, defaults, _ = SV.search_params_info(v, 50, 60, 20)
-    vol = _base_num(v, "tseries-180216-092303")
+    vol_name = _volume_base(v)
+    vol = _base_num(v, vol_name)
     cm = SV.continuous_mode_start(v, defaults)
     h = headless_ui.figures[-1]
     refresh_display(v)
@@ -434,7 +456,7 @@ def test_continuous_mode_finds_the_base_again_by_name(ex, headless_ui):
     assert first.startswith("BaseCoord: ") and cm.base_num == vol
     # delete a base before it: its number moves, the panels follow the same base
     earlier = 1 if vol > 1 else None
-    assert earlier is not None and view_get(v, "baseName", earlier) != "tseries-180216-092303"
+    assert earlier is not None and view_get(v, "baseName", earlier) != vol_name
     cur_name = view_get(v, "baseName")
     view_set(v, "deleteBase", earlier)
     if view_get(v, "baseName") != cur_name:                           # (keep the flat shown)
@@ -442,7 +464,7 @@ def test_continuous_mode_finds_the_base_again_by_name(ex, headless_ui):
     refresh_display(v)
     c = L.mouse_coords(v, 200, 160)
     L.mouse_moved(v, c)
-    assert cm.base_num == vol - 1 == _base_num(v, "tseries-180216-092303")
+    assert cm.base_num == vol - 1 == _base_num(v, vol_name)
     assert h.spec.panels[0].title == first                            # the same voxel of it
     data = view_get(v, "baseData", cm.base_num)
     k = [int(x) for x in first.split()[1:]]

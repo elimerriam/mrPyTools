@@ -5,6 +5,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools.core.mlr import mlr, open_session
 from mrpytools.core.view import new_view, view_get
 from mrpytools.io import mlrimage, nifti
@@ -240,12 +241,14 @@ def _assert_struct_close(a, b, skip=()):
 
 @pytest.mark.session
 def test_session_tseries_mean_matches_matlab_base(session_view, session_dir, stored_bases, monkeypatch):
-    """The 'tseries-180216-092303' base in mrLastView.mat was made by MATLAB loadAnat (4-D,
-    frameNum = 0 -> mean). Python must give the same data, orientation and header."""
-    ref = stored_bases["tseries-180216-092303"]
+    """The 'tseries-<date>-<time>' base in mrLastView.mat (the file of that name in the Averages
+    group's TSeries) was made by MATLAB loadAnat (4-D, frameNum = 0 -> mean). Python must give
+    the same data, orientation and header."""
+    tseries = os.path.join(session_dir, "Averages", "TSeries")
+    name = os.path.splitext(_example_data.find_name(tseries, "tseries-*.hdr"))[0]
+    ref = stored_bases[name]
     monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: d)        # accept the defaults
-    v, _ = load_anat(session_view, "tseries-180216-092303.hdr",
-                     os.path.join(session_dir, "Averages", "TSeries"))
+    v, _ = load_anat(session_view, name + ".hdr", tseries)
     b = _cur(v)
     assert b.data.shape == ref.data.shape == (168, 54, 204)
     np.testing.assert_allclose(b.data, ref.data, rtol=1e-12, atol=0)
@@ -259,9 +262,11 @@ def test_session_tseries_mean_matches_matlab_base(session_view, session_dir, sto
 
 
 @pytest.mark.session
-def test_session_flat_and_surface(session_view, stored_bases):
-    for name, ext, btype in (("x0017b_left_WM_Flat_77_44_114_Rad45", ".hdr", 1),
-                             ("0017b_right_WM", ".hdr", 2)):
+def test_session_flat_and_surface(session_view, session_dir, stored_bases):
+    # the left Rad45 flat and the right white-matter surface, named as their files in Anatomy
+    anatomy = os.path.join(session_dir, "Anatomy")
+    for pattern, btype in (("*_left_WM_Flat_77_44_114_Rad45.hdr", 1), ("*_right_WM.hdr", 2)):
+        name, ext = os.path.splitext(_example_data.find_name(anatomy, pattern))
         b = _cur(load_anat(session_view, name + ext)[0])
         ref = stored_bases[name]
         assert b.name == name and b.type == btype

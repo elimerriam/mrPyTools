@@ -5,11 +5,13 @@ failures; est_motion3 bit for bit against its previous implementation and MATLAB
 handling; one coarse run on the real pair (read only) when the data are there. The comparisons
 with MATLAB's own runs are tests/test_align_reference.py."""
 
+import glob
 import os
 
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools.align import compute as C
 from mrpytools.align import numerics as nm
 from mrpytools.align.state import new_state
@@ -1001,14 +1003,18 @@ def test_joint_histogram(pair, headless_ui):
 # the real pair (read only): a coarse run
 # ----------------------------------------------------------------------------------------------
 def _real_paths():
-    session = os.environ.get("MRPY_TEST_SESSION", os.path.expanduser("~/data/s001720171026"))
-    surf = os.environ.get("MRPY_TEST_SURFRELAX",
-                          os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
-    src = os.path.join(session, "Anatomy", "anat01_mr_0050.nii")
-    dst = os.path.join(surf, "0017b_mprage_pp.img")
-    if not (os.path.isfile(src) and os.path.isfile(dst)):
-        pytest.skip("the real pair (anat01_mr_0050.nii, 0017b_mprage_pp.img) is not available")
-    return src, dst
+    """The example session's Anatomy/anat01_mr_0050.nii and the example subject's canonical
+    volume (its surfRelax folder's *_mprage_pp.img): MRPY_TEST_SESSION, MRPY_TEST_SURFRELAX
+    (tests/_example_data.py)."""
+    session = _example_data.data_path("MRPY_TEST_SESSION")
+    surf = _example_data.data_path("MRPY_TEST_SURFRELAX")
+    src = os.path.join(session, "Anatomy", "anat01_mr_0050.nii") if session else ""
+    dst = sorted(glob.glob(os.path.join(glob.escape(surf), "*_mprage_pp.img"))) if surf else []
+    if not (os.path.isfile(src) and len(dst) == 1):
+        pytest.skip("the real pair (the example session's anat01_mr_0050.nii, the example "
+                    "subject's *_mprage_pp.img) is not available (MRPY_TEST_SESSION, "
+                    "MRPY_TEST_SURFRELAX: tests/_example_data.py)")
+    return src, dst[0]
 
 
 def load_real_state(src, dst):

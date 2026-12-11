@@ -46,6 +46,7 @@ the hand computations (sums in another order).
 
 import itertools
 import math
+import os
 
 import numpy as np
 import pytest
@@ -345,8 +346,12 @@ def test_his_session_labels(prf_session_dir):
     assert [lab["key"] for lab in labs] == ["wedges(+1)", "wedges(-1)", "rings(+1)",
                                            "rings(-1)"] + [bars] * 4
     assert all(lab["source"] == "stimfile" for lab in labs)
-    assert [lab["stimfile"] for lab in labs] == ["240228_stim%02d.mat" % i
-                                                 for i in (4, 5, 6, 7, 9, 10, 11, 12)]
+    # the stimfiles of Raw 1-8 as the session's mrSession.mat links them (<date>_stim04.mat, ...)
+    from _example_data import linked_stimfile
+    linked = [os.path.basename(linked_stimfile(prf_session_dir, s, "Raw")) for s in range(1, 9)]
+    assert [lab["stimfile"] for lab in labs] == linked
+    assert [n.rsplit("_", 1)[-1] for n in linked] == ["stim%02d.mat" % i
+                                                      for i in (4, 5, 6, 7, 9, 10, 11, 12)]
     assert labs[4]["sequence"] == [-1, 135, 90, -1, 180, 225, 0, 270, 45, 315]
     assert [lab["sequence"].count(-1) for lab in labs[4:]] == [2, 2, 2, 2]
     assert len(raw) == 1 and raw[0]["key"] == bars

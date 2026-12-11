@@ -1,7 +1,7 @@
 function mrprint_check(sessionDir)
 % mrprint_check.m
 %
-%   usage: mrprint_check([sessionDir])
+%   usage: mrprint_check(sessionDir)
 %  purpose: MATLAB side of the validation of mrpytools' File > Print... (src/mrpytools/plot/
 %           mrprint.py, the Image Processing Toolbox morphology in render/imgproc.py, upSample
 %           and upBlur in io/flat.py). Writes <this folder>/reference_mrprint.mat for
@@ -48,11 +48,13 @@ function mrprint_check(sessionDir)
 %           (referenceMeta.m) records the MATLAB version and the mrTools commit for
 %           validation/reference_manifest.json.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     mrprint_check('~/data/s001720171026')
+%     mrprint_check('<example session>')
 
-if nargin < 1, sessionDir = '~/data/s001720171026'; end
+if nargin < 1
+  error('(mrprint_check) usage: mrprint_check(sessionDir), the example session''s folder');
+end
 metaArgs = {sessionDir};
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
@@ -180,7 +182,8 @@ roi2.name = 'lV1half';
 roi2.color = 'cyan';
 ref.rois = struct('names', {{roi1.name, roi2.name}}, 'colors', {{roi1.color, roi2.color}}, ...
                   'n', [size(roi1.coords, 2) size(roi2.coords, 2)]);
-flatName = 'x0017b_left_WM_Flat_77_44_114_Rad45.hdr';
+% the left flat base (found by the part of its name without the subject's ID)
+flatName = findOne(fullfile(sessionDir, 'Anatomy'), '*_left_WM_Flat_77_44_114_Rad45.hdr');
 volName = 'anat01_mr_0050.nii';
 volSlice = 133;
 
@@ -668,3 +671,13 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard:
+% '*_left_WM_Flat_77_44_114_Rad45.hdr'); an error unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(mrprint_check) %d files match %s in %s: exactly one expected', numel(d), pattern, folder);
+end
+name = d(1).name;

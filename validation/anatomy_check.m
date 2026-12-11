@@ -8,7 +8,7 @@ function anatomy_check(sessionDir, surfRelaxDir)
 %           import (mlrImportFreesurferLabel, mlrGetSurfaceNames, mlrMakeROIFromSurfaceVertices),
 %           which the port's File > ROI > Import Freesurfer Label runs. On a view of the example
 %           session without a window -- the 0.7 mm anatomy anat01_mr_0050, the left and right
-%           surfaces of mrLastView.mat and its volume base tseries-180216-092303 -- it records:
+%           surfaces of mrLastView.mat and its volume base tseries-<date>-<time> -- it records:
 %
 %           A. ref.plane: Make plane (mlrAnatomyPlugin.m:514-581 mlrAnatomyMakePlaneBase and
 %              :586-659 calcPlaneCoords): the plane base made from anat01_mr_0050 (320 x 320 x
@@ -28,7 +28,7 @@ function anatomy_check(sessionDir, surfRelaxDir)
 %           D. ref.label: mlrImportFreesurferLabel of two label files this script writes into
 %              a temporary folder -- lh.anatomyCheckA.label / lh.anatomyCheckB.label, the left
 %              GM surface's vertices within 10 mm of one vertex -- with the surface names
-%              mlrGetSurfaceNames('surfPath', <surfRelaxDir>/0017b_left_GM.off) returns. Region
+%              mlrGetSurfaceNames('surfPath', <surfRelaxDir>/*_left_GM.off) returns. Region
 %              A is centred where the second coordinate of the surface (coordMap.innerCoords/
 %              outerCoords) is near 100, region B where it is largest.
 %              mlrMakeROIFromSurfaceVertices indexes with dims = coordMap.dims([2 1 3]);
@@ -65,9 +65,13 @@ function anatomy_check(sessionDir, surfRelaxDir)
 %           mrTools commit, the date and the arguments. Writes <this folder>/reference_anatomy.mat
 %           for tests/test_anatomy_reference.py and tests/test_multibase_reference.py.
 %
-%   example:
+%           The files and bases named by the subject's ID are found by the rest of their names
+%           (*_left_GM.off in surfRelaxDir; *_left_WM, *_right_WM and tseries-* among the bases of
+%           mrLastView.mat): exactly one must match each.
+%
+%   example (the example session's folder, and its subject's surfRelax folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')
+%     anatomy_check('<example session>', '<example subject's surfRelax>')
 
 if nargin < 2, help anatomy_check; return; end
 metaArgs = {sessionDir, surfRelaxDir};
@@ -90,10 +94,11 @@ for i = 1:length(needed)
            'first.'], needed{i});
   end
 end
-gmFile = fullfile(surfRelaxDir, '0017b_left_GM.off');
-if exist(gmFile, 'file') ~= 2
-  error('(anatomy_check) %s not found: give the s0017b surfRelax folder.', gmFile);
+if isempty(dir(fullfile(surfRelaxDir, '*_left_GM.off')))
+  error('(anatomy_check) no *_left_GM.off in %s: give the example subject''s surfRelax folder.', ...
+        surfRelaxDir);
 end
+gmFile = fullfile(surfRelaxDir, findOne(surfRelaxDir, '*_left_GM.off'));
 
 ref = struct;
 ref.meta = referenceMeta(mfilename, metaArgs);
@@ -117,11 +122,11 @@ v = loadAnat(v, 'anat01_mr_0050.nii', fullfile(sessionDir, 'Anatomy'));
 volBase = viewGet(v, 'currentBase');
 l = load(fullfile(sessionDir, 'mrLastView.mat'), 'view');
 lastNames = {l.view.baseVolumes.name};
-v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, '0017b_left_WM')));
+v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, oneName(lastNames, '*_left_WM'))));
 leftBase = viewGet(v, 'currentBase');
-v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, '0017b_right_WM')));
+v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, oneName(lastNames, '*_right_WM'))));
 rightBase = viewGet(v, 'currentBase');
-v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, 'tseries-180216-092303')));
+v = viewSet(v, 'newBase', l.view.baseVolumes(strcmp(lastNames, oneName(lastNames, 'tseries-*'))));
 tsBase = viewGet(v, 'currentBase');
 clear l
 ref.baseNames = {viewGet(v, 'baseName', volBase), viewGet(v, 'baseName', leftBase), ...
@@ -387,10 +392,11 @@ b.name = sprintf('%sPlane',canonical.name);
 
 function writeLabel(filename, vno, xyz)
 % a FreeSurfer ASCII label: a comment line, the number of vertices, then per vertex
-% "vno x y z value" (mlrImportFreesurferLabel reads the lines with str2num, column 1 only)
+% "vno x y z value" (mlrImportFreesurferLabel reads the lines with str2num, column 1 only; the
+% comment line, which names FreeSurfer's sample subject, it skips)
 f = fopen(filename, 'w');
 if f < 0, error('(anatomy_check) could not write %s', filename); end
-fprintf(f, '#!ascii label  , from subject s0017b vox2ras=TkReg\n');
+fprintf(f, '#!ascii label  , from subject bert vox2ras=TkReg\n');
 fprintf(f, '%d\n', numel(vno));
 for i = 1:numel(vno)
   fprintf(f, '%d  %.3f  %.3f  %.3f %.10f\n', vno(i), xyz(i, 1), xyz(i, 2), xyz(i, 3), 0);
@@ -535,6 +541,27 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard: '*_left_GM.off'); an error
+% unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(anatomy_check) %d files match %s in %s: exactly one expected', numel(d), pattern, folder);
+end
+name = d(1).name;
+
+function name = oneName(names, pattern)
+% the one entry of the cell array names that matches pattern (a wildcard: '*_left_WM' -- the whole
+% name); an error unless exactly one does
+expr = ['^' regexptranslate('wildcard', pattern) '$'];
+hits = names(~cellfun(@isempty, regexp(names, expr, 'once')));
+if numel(hits) ~= 1
+  error('(anatomy_check) %d of the names %s match %s: exactly one expected', numel(hits), ...
+        strjoin(names, ', '), pattern);
+end
+name = hits{1};
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % mrTools subfunctions, copied verbatim from mrTools commit 987169c094

@@ -732,7 +732,7 @@ def test_params_of_a_matlab_made_analysis_load_and_recompute(er_view, headless_u
         restrictions=_matlab_cell([np.array([[1.0, 0.0]])], shape=(1, 1)),
         testOutput="Z value", outputStatistic=0.0, parametricTests=1.0, bootstrapTests=0.0,
         permutationTests=0.0, bootstrapIntervals=0.0, alphaConfidenceIntervals=None, TFCE=0.0,
-        tseriesFile=_matlab_cell(["tseries-240229-082320.nii"]))
+        tseriesFile=_matlab_cell(["tseries-260102-100000.nii"]))
     p = D.glm_analysis_gui(er_view, params=params, default_params=True)
     assert "tseriesFile" not in p and "tseriesFile" in params
     assert p.tTestSide == "Right" and p.statisticalThreshold == 0.01 and p.testOutput == "Z value"

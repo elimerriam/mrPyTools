@@ -9,6 +9,7 @@ calcACPCSliceCoords, setTalXform_Callback's pinv arithmetic) and with warpAffine
 read-only mode. The MATLAB comparison is tests/test_align_display_reference.py
 (validation/mraligndisplay_check.m)."""
 
+import glob
 import math
 import os
 import shutil
@@ -16,6 +17,7 @@ import shutil
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools import mlab
 from mrpytools.align import talairach as T
 from mrpytools.align.state import new_state
@@ -776,22 +778,29 @@ def test_cancel_current_tool(volfile, headless_ui):
     assert T.cancel_current_tool() is True and done2 == [None] and tool2.ended
 
 
-def _surfrelax():
-    d = (os.environ.get("MRPY_TEST_SURFRELAX")
-         or os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
-    return d if os.path.isfile(os.path.join(d, "0017b_mprage_pp.img")) else None
+def _canonical_volume():
+    """The example subject's canonical volume, the one *_mprage_pp.img of its surfRelax folder
+    (MRPY_TEST_SURFRELAX: tests/_example_data.py): (folder, file name without extension), or
+    None."""
+    d = _example_data.data_path("MRPY_TEST_SURFRELAX")
+    hits = sorted(glob.glob(os.path.join(glob.escape(d), "*_mprage_pp.img"))) if d else []
+    if len(hits) != 1:
+        return None
+    return d, os.path.splitext(os.path.basename(hits[0]))[0]
 
 
 def test_real_volume_on_a_copy(tmp_path):
-    src = _surfrelax()
-    if src is None:
-        pytest.skip("s0017b surfRelax not available")
+    found = _canonical_volume()
+    if found is None:
+        pytest.skip("the example subject's surfRelax not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
+    src, stem = found
     for ext in ("img", "hdr", "mat"):
-        shutil.copy(os.path.join(src, "0017b_mprage_pp." + ext), tmp_path)
-    path = str(tmp_path / "0017b_mprage_pp.img")
+        shutil.copy(os.path.join(src, stem + "." + ext), tmp_path)
+    path = str(tmp_path / (stem + ".img"))
     s = new_state()
     s.volume_path = path
-    base = matfile.loadmat(str(tmp_path / "0017b_mprage_pp.mat"))["base"]
+    base = matfile.loadmat(str(tmp_path / (stem + ".mat")))["base"]
     base.data = None
     s.vol_base = base
     out = []
@@ -804,7 +813,7 @@ def test_real_volume_on_a_copy(tmp_path):
     tool.edit(straighten="AC-PC")
     assert tool.vol2view.shape == (4, 4) and np.isnan(tool.view_vol).any()
     tool.ok_pressed()
-    saved = matfile.loadmat(str(tmp_path / "0017b_mprage_pp.mat"))["base"]
+    saved = matfile.loadmat(str(tmp_path / (stem + ".mat")))["base"]
     assert np.allclose(saved.vol2tal, T.points_to_vol2tal(out[0]))
     assert np.allclose(saved.vol2mag, base.vol2mag)
     assert np.allclose(saved.talInfo.vol2view, out[0].vol2view)

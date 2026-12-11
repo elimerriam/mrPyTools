@@ -5,6 +5,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from mrpytools.core.lastview import (load_first_anatomy, mlr_load_last_view, mr_open_window,
                                      mr_save_view, restore_last_view)
 from mrpytools.core.mlr import mlr, open_session
@@ -186,13 +187,24 @@ def example(session_dir, hooks):
     mlr.reset()
 
 
+def _example_base_names(session_dir):
+    """The five bases of the example session's mrLastView.mat, in its order, named as the files
+    they were made from -- found by the part of the name that is not the subject's ID or a date
+    (tests/_example_data.py) --: the left and right white-matter surfaces, their Rad45 flat
+    patches, the Averages scan's tseries."""
+    anat = os.path.join(session_dir, "Anatomy")
+    names = [os.path.splitext(_example_data.find_name(anat, pattern))[0] for pattern in (
+        "*_left_WM.hdr", "*_right_WM.hdr", "*_left_WM_Flat_77_44_114_Rad45.hdr",
+        "*_right_WM_Flat_114_53_118_Rad45.hdr")]
+    tseries = _example_data.find_name(os.path.join(session_dir, "Averages", "TSeries"),
+                                      "tseries-*.img")
+    return names + [os.path.splitext(tseries)[0]]
+
+
 @pytest.mark.session
 def test_example_restore(example):
     v = mr_open_window()
-    assert view_get(v, "baseNames") == ["0017b_left_WM", "0017b_right_WM",
-                                        "x0017b_left_WM_Flat_77_44_114_Rad45",
-                                        "x0017b_right_WM_Flat_114_53_118_Rad45",
-                                        "tseries-180216-092303"]
+    assert view_get(v, "baseNames") == _example_base_names(example)
     assert view_get(v, "curBase") == 3
     assert view_get(v, "groupName") == "Averages" and view_get(v, "curScan") == 1
     assert view_get(v, "analysisNames") == ["corAnal"] and view_get(v, "curAnalysis") == 1

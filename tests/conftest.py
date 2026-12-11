@@ -2,7 +2,13 @@ import os
 
 import pytest
 
+import _example_data       # (where the real example data are: no path in the repository)
 import _reference          # (the MATLAB reference suites; imports no mrpytools module itself)
+
+# The real data sets' folders (the example session, the two 7T sessions, the FreeSurfer subjects):
+# environment variables, or the computer's own tests/local_data_paths.json (not in git) --
+# tests/_example_data.py. Loaded first, before any fixture asks.
+_example_data.load_local_paths()
 
 # Strict arrays for the whole suite (core/memo.py): arrays installed in the view model or held by
 # a memo cache are made read-only, so code that modifies one in place -- which would leave the
@@ -13,28 +19,22 @@ os.environ.setdefault("MRPY_STRICT_ARRAYS", "1")
 # Nothing in the suite may write the user's log file (core/ui.py configure_logging; '' = no file).
 os.environ.setdefault("MRPY_LOG_FILE", "")
 
-DEFAULT_SESSION = os.path.expanduser("~/data/s001720171026")
+# The example session (MRPY_TEST_SESSION): a retinotopy session with MATLAB-made analyses,
+# bases and ROIs. A second (MRPY_TEST_ER_SESSION): a 7T event-related experiment (10 runs
+# concatenated) that carries a MATLAB-computed eventRelated analysis in Concatenation/erAnal, the
+# reference for the event-related port. A third (MRPY_TEST_PRF_SESSION): a 7T retinotopy session
+# (Raw scans 1-8 with mglRetinotopy stimfiles that hold MATLAB-saved pRFStimImage variables, scans
+# 9-10 an MT localizer; Concatenation scan 1 = Raw 1-8), the data of the pRFv2 port. Where they
+# are: tests/_example_data.py.
 
-# A second example session: a 7T event-related experiment (10 runs concatenated) that carries a
-# MATLAB-computed eventRelated analysis in Concatenation/erAnal, used as the reference for the
-# event-related port. Set MRPY_TEST_ER_SESSION to point somewhere else.
-DEFAULT_ER_SESSION = [
-    os.path.expanduser("~/data/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"),
-    os.path.expanduser("~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"),
-]
 
-# A third: a 7T retinotopy session (Raw scans 1-8 with mglRetinotopy stimfiles that hold
-# MATLAB-saved pRFStimImage variables, scans 9-10 an MT localizer; Concatenation scan 1 = Raw 1-8),
-# the data of the pRFv2 port (2026-12-01). Set MRPY_TEST_PRF_SESSION to point somewhere else.
-DEFAULT_PRF_SESSION = [
-    os.path.expanduser("~/data/CB_data/CBPatient4_scan2_retinotopy"),
-    os.path.expanduser("~/dataLocal/CB_data/CBPatient4_scan2_retinotopy"),
-]
+def _session_with_mrsession(name):
+    p = _example_data.data_path(name)
+    return p if p is not None and os.path.isfile(os.path.join(p, "mrSession.mat")) else None
 
 
 def _session_dir():
-    p = os.environ.get("MRPY_TEST_SESSION", DEFAULT_SESSION)
-    return p if os.path.isfile(os.path.join(p, "mrSession.mat")) else None
+    return _session_with_mrsession("MRPY_TEST_SESSION")
 
 
 # --- MATLAB reference status (tests/_reference.py) ---------------------------------------------
@@ -93,12 +93,11 @@ _DATA_CHANGES: list = []
 
 def _data_roots() -> list:
     roots = [_session_dir(), _er_session_dir(), _prf_session_dir()]
-    for env, default in (("MRPY_TEST_SURFRELAX", "~/dataLocal/freesurfer/s0017b/surfRelax"),
-                         ("MRPY_TEST_FREESURFER", "~/dataLocal/freesurfer/CBPatient4_7T")):
-        p = os.environ.get(env) or os.path.expanduser(default)
-        if os.path.isdir(p):
+    for env in ("MRPY_TEST_SURFRELAX", "MRPY_TEST_FREESURFER"):
+        p = _example_data.data_path(env)
+        if p is not None:
             # a surfRelax folder: watch its whole FreeSurfer subject (a stray file once landed in
-            # s0017b/s0017b/surfRelax, beside the folder the tests read)
+            # a surfRelax folder's subject folder, beside the folder the tests read)
             if os.path.basename(os.path.normpath(p)) == "surfRelax":
                 p = os.path.dirname(os.path.normpath(p))
             roots.append(p)
@@ -242,28 +241,21 @@ def _session_writable_after_the_test():
 
 
 def _er_session_dir():
-    env = os.environ.get("MRPY_TEST_ER_SESSION")
-    for p in ([env] if env else DEFAULT_ER_SESSION):
-        if os.path.isfile(os.path.join(p, "mrSession.mat")):
-            return p
-    return None
+    return _session_with_mrsession("MRPY_TEST_ER_SESSION")
 
 
 def _prf_session_dir():
-    env = os.environ.get("MRPY_TEST_PRF_SESSION")
-    for p in ([env] if env else DEFAULT_PRF_SESSION):
-        if os.path.isfile(os.path.join(p, "mrSession.mat")):
-            return p
-    return None
+    return _session_with_mrsession("MRPY_TEST_PRF_SESSION")
 
 
 @pytest.fixture(scope="session")
 def prf_session_dir():
-    """The retinotopy session of the pRFv2 port (DEFAULT_PRF_SESSION; read only: the data guard
-    watches it)."""
+    """The 7T retinotopy session of the pRFv2 port (MRPY_TEST_PRF_SESSION: tests/_example_data.py;
+    read only: the data guard watches it)."""
     p = _prf_session_dir()
     if p is None:
-        pytest.skip("retinotopy session not available (set MRPY_TEST_PRF_SESSION)")
+        pytest.skip("7T retinotopy session not available (MRPY_TEST_PRF_SESSION: "
+                    "tests/_example_data.py)")
     return p
 
 
@@ -271,7 +263,7 @@ def prf_session_dir():
 def session_dir():
     p = _session_dir()
     if p is None:
-        pytest.skip("example session not available (set MRPY_TEST_SESSION)")
+        pytest.skip("example session not available (MRPY_TEST_SESSION: tests/_example_data.py)")
     return p
 
 
@@ -279,7 +271,8 @@ def session_dir():
 def er_session_dir():
     p = _er_session_dir()
     if p is None:
-        pytest.skip("event-related example session not available (set MRPY_TEST_ER_SESSION)")
+        pytest.skip("7T event-related session not available (MRPY_TEST_ER_SESSION: "
+                    "tests/_example_data.py)")
     return p
 
 

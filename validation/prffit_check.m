@@ -1,7 +1,7 @@
 function prffit_check(sessionDir, nTop, nLow)
 % prffit_check.m
 %
-%   usage: prffit_check([sessionDir], [nTop], [nLow])
+%   usage: prffit_check(sessionDir, [nTop], [nLow])
 %  purpose: MATLAB side of the validation of mrpytools' port of pRFv2's fitting core
 %           (src/mrpytools/analysis/prf/fit.py, models.py, hrf.py, optim.py). Writes
 %           <this folder>/reference_prffit.mat for tests/test_prf_fit_reference.py.
@@ -63,12 +63,13 @@ function prffit_check(sessionDir, nTop, nLow)
 %           (referenceMeta.m) records the MATLAB version, the mrTools commit, the date and the
 %           arguments.
 %
-%   example:
+%   example (the 7T retinotopy session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
-%     prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')
+%     prffit_check('<7T retinotopy session>')
 
 if nargin < 1 || isempty(sessionDir)
-  sessionDir = '~/dataLocal/CB_data/CBPatient4_scan2_retinotopy';
+  error(['(prffit_check) usage: prffit_check(sessionDir, [nTop], [nLow]), sessionDir the 7T ' ...
+         'retinotopy session''s folder']);
 end
 if nargin < 2 || isempty(nTop), nTop = 10; end
 if nargin < 3 || isempty(nLow), nLow = 3; end

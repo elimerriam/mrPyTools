@@ -23,9 +23,9 @@ function combine_check(sessionDir)
 %           Python tests skip it. ref.meta (referenceMeta.m) records the MATLAB version, the
 %           mrTools commit, the date and the arguments for validation/reference_manifest.json.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     combine_check('~/data/s001720171026')
+%     combine_check('<example session>')
 
 if nargin < 1, sessionDir = ''; end
 metaArgs = {sessionDir};

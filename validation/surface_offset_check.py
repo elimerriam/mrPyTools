@@ -17,7 +17,7 @@ reports where the boundary is sharpest -- at FreeSurfer's own position (shift 0)
 
 Usage:  PYTHONPATH=src python3 validation/surface_offset_check.py <freesurfer subject dir>
 The subject needs surf/{lh,rh}.white, mri/T1.mgz and surfRelax/<subject>_mprage_pp.nii (the
-volume mlrImportFreeSurfer wrote). Result on CBPatient4_7T (0.7 mm), 2026-11-24: sharpest at
+volume mlrImportFreeSurfer wrote). Result on the 7T subject (0.7 mm), 2026-11-24: sharpest at
 shift 0 for both hemispheres; MATLAB's positions (+0.4286 voxel, measured through MATLAB's chain)
 are 10-12% less sharp.
 """

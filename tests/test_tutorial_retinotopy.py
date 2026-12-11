@@ -1129,10 +1129,12 @@ def test_retinotopy_claims_on_a_small_session(tmp_path, monkeypatch, headless_ui
 # ----------------------------------------------------------------------------------------------
 # the stimulus timing, against real mgl stimfiles
 # ----------------------------------------------------------------------------------------------
-#: the user's 7T retinotopy session's mglRetinotopy runs with the tutorial's parameters: (stimfile
-#: in Etc, stimulus type, direction)
-REAL_STIMFILES = (("240228_stim04.mat", "wedges", 1), ("240228_stim05.mat", "wedges", -1),
-                  ("240228_stim06.mat", "rings", 1), ("240228_stim07.mat", "rings", -1))
+#: the user's 7T retinotopy session's mglRetinotopy runs with the tutorial's parameters: (Raw scan,
+#: stimulus type, direction) -- each scan's stimfile as the session's mrSession.mat links it
+REAL_RUNS = ((1, "wedges", 1), (2, "wedges", -1), (3, "rings", 1), (4, "rings", -1))
+#: the stand-ins' start and end in myscreen (a date of the tutorials' own stimfiles: nothing
+#: depends on it)
+STAND_IN_DATE = "04-Dec-2026"
 
 
 def test_retinotopy_stimulus_timing_matches_real_mgl_stimfiles(prf_session_dir, tmp_path):
@@ -1146,12 +1148,14 @@ def test_retinotopy_stimulus_timing_matches_real_mgl_stimfiles(prf_session_dir, 
     stimfile of that run and the model's mask are the same (ring 16, beyond maxRadius in both
     displays, draws nothing); the wedges' angular centroids agree within the drawings' pixels.
     Nothing is written into the session (saveStimImage off, read_only)."""
+    from _example_data import linked_stimfile
     from mrpytools.analysis.prf import stimulus as S
     from mrpytools.analysis.stimvol import get_task_parameters
     from mrpytools.io.matfile import loadmat
     quiet = lambda *a, **k: None                                       # noqa: E731
-    for name, kind, direction in REAL_STIMFILES:
-        path = os.path.join(prf_session_dir, "Etc", name)
+    for scan, kind, direction in REAL_RUNS:
+        path = linked_stimfile(prf_session_dir, scan, "Raw")
+        name = os.path.basename(path)
         real = loadmat(path)
         st, ms = real["stimulus"], real["myscreen"]
         assert (float(st.stimulusType), float(st.direction)) == \
@@ -1169,7 +1173,7 @@ def test_retinotopy_stimulus_timing_matches_real_mgl_stimfiles(prf_session_dir, 
         matlab = S.pRFGetStimImageFromStimfile(path, saveStimImage=0, verbose=0, disp=quiet,
                                                read_only=True)
         stand_in = os.path.join(str(tmp_path), name)
-        write_retinotopy_stimfile(stand_in, kind, direction, "28-Feb-2024", "28-Feb-2024")
+        write_retinotopy_stimfile(stand_in, kind, direction, STAND_IN_DATE, STAND_IN_DATE)
         synthetic = S.pRFGetStimImageFromStimfile(stand_in, verbose=0, disp=quiet)
         stand_in_stimulus = loadmat(stand_in)["stimulus"]
         model = retinotopy_mask_sequence(direction)

@@ -6,6 +6,7 @@ the header points to; plain and compressed as MATLAB's default -v7 save writes t
 copies of real files: the 7T session's stimfile re-wrapped compressed, and the example session's
 flat base, which holds an MCOS object (a graphics handle) and subsystem data."""
 
+import glob
 import os
 import shutil
 import struct
@@ -14,6 +15,7 @@ import zlib
 import numpy as np
 import pytest
 
+import _example_data
 from mrpytools.io import matsplice
 from mrpytools.io.matfile import (MatFileError, MatOpaque, MatStruct, MatStructArray, _Reader,
                                   _read_header, _Writer, loadmat, mat_diff, miCOMPRESSED, miINT8,
@@ -255,11 +257,13 @@ def _rewrap_compressed(src, dst):
 
 
 def test_real_stimfile_compressed(er_session_dir, tmp_path):
-    """The 7T session's 240228_stim17.mat re-wrapped compressed: its myscreen's events and
-    volnum replaced, the eight function handles and objects of myscreen.eyetracker kept, the
-    other variables' elements byte for byte, the new myscreen compressed again."""
+    """The 7T event-related session's stimfile 17 (Etc/*_stim17.mat) re-wrapped compressed: its
+    myscreen's events and volnum replaced, the eight function handles and objects of
+    myscreen.eyetracker kept, the other variables' elements byte for byte, the new myscreen
+    compressed again."""
     plain = str(tmp_path / "plain.mat")
-    shutil.copyfile(os.path.join(er_session_dir, "Etc", "240228_stim17.mat"), plain)
+    shutil.copyfile(_example_data.find_one(os.path.join(er_session_dir, "Etc"), "*_stim17.mat"),
+                    plain)
     comp = str(tmp_path / "comp.mat")
     _rewrap_compressed(plain, comp)
     before = loadmat(comp)
@@ -284,13 +288,14 @@ def test_real_stimfile_compressed(er_session_dir, tmp_path):
 
 
 def test_real_flat_base_with_an_mcos_object(session_dir, tmp_path):
-    """The example session's flat base x0017b_left_WM_Flat_77_44_114_Rad45.mat (one variable,
-    'base', compressed, whose field 'h' is a graphics handle -- an MCOS object, stored in the
-    subsystem data at the file's end): renaming the base keeps the object's subsystem element
+    """The example session's left Rad45 flat base (Anatomy/*_left_WM_Flat_77_44_114_Rad45.mat: one
+    variable, 'base', compressed, whose field 'h' is a graphics handle -- an MCOS object, stored in
+    the subsystem data at the file's end): renaming the base keeps the object's subsystem element
     byte for byte and points the header at its new place."""
-    src = os.path.join(session_dir, "Anatomy", "x0017b_left_WM_Flat_77_44_114_Rad45.mat")
-    if not os.path.isfile(src):
+    anat, pattern = os.path.join(session_dir, "Anatomy"), "*_left_WM_Flat_77_44_114_Rad45.mat"
+    if not glob.glob(os.path.join(glob.escape(anat), pattern)):
         pytest.skip("the example session's flat base is not there")
+    src = _example_data.find_one(anat, pattern)
     copy = str(tmp_path / "flat.mat")
     shutil.copyfile(src, copy)
     dst = str(tmp_path / "out.mat")

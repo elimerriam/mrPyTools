@@ -24,9 +24,9 @@ function phase4_check(sessionDir)
 %           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the
 %           date and the arguments for validation/reference_manifest.json.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath ~/proj/mrPyTools/validation
-%     phase4_check('~/data/s001720171026')
+%     phase4_check('<example session>')
 
 if nargin < 1, help phase4_check; return; end
 metaArgs = {sessionDir};                      % the argument as given, for ref.meta

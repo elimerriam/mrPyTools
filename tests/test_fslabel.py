@@ -1,16 +1,17 @@
 """Tests for roi/fslabel.py: mrUtilities' mlrGetSurfaceNames, mlrImportFreesurferLabel and
 mlrMakeROIFromSurfaceVertices, and File > ROI > Import Freesurfer Label (the mlrAnatomy plugin's
-menu item). On s0017b's real surfRelax files (read-only; MRPY_TEST_SURFRELAX) the ROIs are
-compared with a direct computation -- the surfaces read with loadSurfOFF and taken into the
-anatomy's voxels with world2array, blended at MATLAB's 0:0.1:1 depths, rounded, and MATLAB's
-sub2ind / unique / ind2sub transcribed literally. The MATLAB comparison is
-tests/test_anatomy_reference.py (validation/anatomy_check.m, section D)."""
+menu item). On the example subject's real surfRelax files (read-only; MRPY_TEST_SURFRELAX:
+tests/_example_data.py) the ROIs are compared with a direct computation -- the surfaces read with
+loadSurfOFF and taken into the anatomy's voxels with world2array, blended at MATLAB's 0:0.1:1
+depths, rounded, and MATLAB's sub2ind / unique / ind2sub transcribed literally. The MATLAB
+comparison is tests/test_anatomy_reference.py (validation/anatomy_check.m, section D)."""
 
 import os
 
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _session_factory import make_session
 from mrpytools.core.mlr import close_session, mlr
 from mrpytools.core.view import view_get, view_set
@@ -22,36 +23,41 @@ from mrpytools.io.surface import load_surf_off, world2array
 from mrpytools.mlab import hsv, mcolon, mround
 from mrpytools.roi import fslabel as F
 
-DEFAULT_SURFRELAX = os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax")
-
 
 def _surfrelax():
-    p = os.environ.get("MRPY_TEST_SURFRELAX") or DEFAULT_SURFRELAX
-    return p if os.path.isdir(p) else None
+    return _example_data.data_path("MRPY_TEST_SURFRELAX")
 
 
 @pytest.fixture(scope="module")
 def surfrelax():
     p = _surfrelax()
     if p is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     return p
 
 
 @pytest.fixture(scope="module")
-def names(surfrelax):
-    return F.mlr_get_surface_names(surf_path=os.path.join(surfrelax, "0017b_left_GM.off"))
+def subject(surfrelax):
+    """The prefix of the example subject's surfRelax files (<subject>_left_WM.off, ...): the name
+    of its left white-matter surface without '_left_WM.off'."""
+    return _example_data.find_name(surfrelax, "*_left_WM.off")[:-len("_left_WM.off")]
 
 
 @pytest.fixture(scope="module")
-def direct(surfrelax):
+def names(surfrelax, subject):
+    return F.mlr_get_surface_names(surf_path=os.path.join(surfrelax, f"{subject}_left_GM.off"))
+
+
+@pytest.fixture(scope="module")
+def direct(surfrelax, subject):
     """The two hemispheres' WM and GM vertices in the anatomy's voxels, computed directly."""
-    hdr = read_nifti_header(os.path.join(surfrelax, "0017b_mprage_pp.hdr"))
+    hdr = read_nifti_header(os.path.join(surfrelax, f"{subject}_mprage_pp.hdr"))
     xform = world2array(hdr)
     out = {"dims": [int(x) for x in np.ravel(hdr.dim)[1:4]], "hdr": hdr}
     for hemi in ("left", "right"):
         for kind in ("WM", "GM"):
-            s = load_surf_off(os.path.join(surfrelax, f"0017b_{hemi}_{kind}.off"))
+            s = load_surf_off(os.path.join(surfrelax, f"{subject}_{hemi}_{kind}.off"))
             h = np.column_stack([s.vtcs, np.ones(len(s.vtcs))])
             out[hemi, kind] = (xform @ h.T)[:3].T
     return out
@@ -74,10 +80,11 @@ def matlab_roi_coords(inner, outer, dims, depths=None):
 
 
 def write_label(path, vno, xyz=None):
-    """A FreeSurfer ASCII label (as validation/anatomy_check.m writes one)."""
+    """A FreeSurfer ASCII label (as validation/anatomy_check.m writes one; the header line names
+    FreeSurfer's sample subject: the readers skip it)."""
     xyz = np.zeros((len(vno), 3)) if xyz is None else xyz
     with open(path, "w") as f:
-        f.write("#!ascii label  , from subject s0017b vox2ras=TkReg\n")
+        f.write("#!ascii label  , from subject bert vox2ras=TkReg\n")
         f.write(f"{len(vno)}\n")
         for n, p in zip(vno, xyz):
             f.write(f"{int(n)}  {p[0]:.3f}  {p[1]:.3f}  {p[2]:.3f} {0:.10f}\n")
@@ -95,23 +102,24 @@ def region(direct, hemi, centre, radius=10.0):
 # ----------------------------------------------------------------------------------------------
 # mlrGetSurfaceNames
 # ----------------------------------------------------------------------------------------------
-def test_surface_names(surfrelax, names):
+def test_surface_names(surfrelax, subject, names):
     left, right = names
-    assert dict(left) == {"outerSurface": "0017b_left_Inf.off", "outerCoords": "0017b_left_GM.off",
-                          "innerSurface": "0017b_left_WM.off", "innerCoords": "0017b_left_WM.off",
-                          "curv": "0017b_left_Curv.vff", "path": surfrelax,
-                          "anatomy": "0017b_mprage_pp.hdr"}
-    assert dict(right) == dict(left, outerSurface="0017b_right_Inf.off",
-                               outerCoords="0017b_right_GM.off",
-                               innerSurface="0017b_right_WM.off",
-                               innerCoords="0017b_right_WM.off", curv="0017b_right_Curv.vff")
+    s = subject
+    assert dict(left) == {"outerSurface": f"{s}_left_Inf.off", "outerCoords": f"{s}_left_GM.off",
+                          "innerSurface": f"{s}_left_WM.off", "innerCoords": f"{s}_left_WM.off",
+                          "curv": f"{s}_left_Curv.vff", "path": surfrelax,
+                          "anatomy": f"{s}_mprage_pp.hdr"}
+    assert dict(right) == dict(left, outerSurface=f"{s}_right_Inf.off",
+                               outerCoords=f"{s}_right_GM.off",
+                               innerSurface=f"{s}_right_WM.off",
+                               innerCoords=f"{s}_right_WM.off", curv=f"{s}_right_Curv.vff")
     # any surface of the subject gives the same names (WM / Inf made GM; left / right swapped)
-    for f in ("0017b_left_WM.off", "0017b_right_Inf.off", "0017b_right_GM.off"):
+    for f in (f"{s}_left_WM.off", f"{s}_right_Inf.off", f"{s}_right_GM.off"):
         l2, r2 = F.mlr_get_surface_names(surf_path=os.path.join(surfrelax, f))
         assert dict(l2) == dict(left) and dict(r2) == dict(right), f
 
 
-def test_surface_names_dialogs(surfrelax, tmp_path, headless_ui, monkeypatch):
+def test_surface_names_dialogs(surfrelax, subject, tmp_path, headless_ui, monkeypatch):
     from mrpytools.core import prefs
     prefs.set_pref("volumeDirectory", str(tmp_path))
     assert F.mlr_get_surface_names() == (None, None)               # headless: cancelled
@@ -126,11 +134,12 @@ def test_surface_names_dialogs(surfrelax, tmp_path, headless_ui, monkeypatch):
     for f in os.listdir(surfrelax):
         os.symlink(os.path.join(surfrelax, f), d / f)
     (d / "another.nii").write_bytes(b"")
-    monkeypatch.setattr(mlr.ui, "get_file", lambda *a, **k: str(d / "0017b_left_GM.off"))
+    monkeypatch.setattr(mlr.ui, "get_file", lambda *a, **k: str(d / f"{subject}_left_GM.off"))
     left, right = F.mlr_get_surface_names()
     call = headless_ui.calls_to("params_dialog")[-1]
     assert call.args[0] == "Choose anatomy file"
-    assert left.anatomy == "0017b_mprage_pp.hdr" == right.anatomy   # headless: the first (sorted)
+    # headless: the first (sorted)
+    assert left.anatomy == f"{subject}_mprage_pp.hdr" == right.anatomy
     monkeypatch.setattr(mlr.ui, "params_dialog", lambda *a, **k: {"anatomyName": "another.nii"})
     assert F.mlr_get_surface_names()[0].anatomy == "another.nii"
     monkeypatch.setattr(mlr.ui, "params_dialog", lambda *a, **k: None)
@@ -289,7 +298,7 @@ def test_roi_voxels_index_the_anatomy_not_coordmap_dims(monkeypatch):
     np.testing.assert_array_equal(roi.xform, np.diag([2.0, 2.0, 3.0, 1.0]))
 
 
-def test_label_import_crashes_fixed(surfrelax, names, direct, tmp_path, headless_ui):
+def test_label_import_crashes_fixed(surfrelax, subject, names, direct, tmp_path, headless_ui):
     left, right = names
     # one vertex (MATLAB's squeeze makes its coordinates a column and fails)
     p = write_label(tmp_path / "rh.one.label", [1234])
@@ -301,18 +310,18 @@ def test_label_import_crashes_fixed(surfrelax, names, direct, tmp_path, headless
     assert roi.coords.shape == (3, 0)
     assert any("lh.none.label has no vertices" in m for m in headless_ui.messages)
     # a vertex number beyond the surface: MATLAB's message, nothing
-    n = int(load_surf_off(os.path.join(surfrelax, "0017b_left_GM.off"), True).Nvtcs)
+    n = int(load_surf_off(os.path.join(surfrelax, f"{subject}_left_GM.off"), True).Nvtcs)
     p = write_label(tmp_path / "lh.far.label", [3, n + 4])
     assert F.mlr_import_freesurfer_label(str(p), left_surface_names=left) is None
     assert headless_ui.messages[-1].startswith(
         f"(mlrMakeROIFromSurfaceVertices) Number of vertices {n + 5} does not match the number "
         "in base")
-    assert headless_ui.messages[-1].endswith(f"0017b_left_WM.off ({n})")
+    assert headless_ui.messages[-1].endswith(f"{subject}_left_WM.off ({n})")
     assert F.mlr_import_freesurfer_label(str(tmp_path / "missing.label")) is None
     assert headless_ui.messages[-1].startswith("(mlrImportFreesurferLabel) Could not find file")
 
 
-def test_hemisphere_and_surface_dialogs(surfrelax, names, direct, tmp_path, headless_ui,
+def test_hemisphere_and_surface_dialogs(surfrelax, subject, names, direct, tmp_path, headless_ui,
                                         monkeypatch):
     left, right = names
     vno = [10, 11, 12, 500]
@@ -331,14 +340,15 @@ def test_hemisphere_and_surface_dialogs(surfrelax, names, direct, tmp_path, head
     assert F.mlr_import_freesurfer_label(str(p), left_surface_names=left) is None
     # no surface names given: mlrGetSurfaceNames' dialog (the right names from the left GM)
     monkeypatch.setattr(mlr.ui, "get_file",
-                        lambda *a, **k: os.path.join(surfrelax, "0017b_left_GM.off"))
+                        lambda *a, **k: os.path.join(surfrelax, f"{subject}_left_GM.off"))
     p = write_label(tmp_path / "rh.x.label", vno)
     _check_roi(F.mlr_import_freesurfer_label(str(p)), direct, "right", vno, "rh.x.label")
     monkeypatch.setattr(mlr.ui, "get_file", lambda *a, **k: None)
     assert F.mlr_import_freesurfer_label(str(p)) is None
 
 
-def test_directory_form_and_save(surfrelax, names, direct, tmp_path, headless_ui, monkeypatch):
+def test_directory_form_and_save(surfrelax, subject, names, direct, tmp_path, headless_ui,
+                                 monkeypatch):
     left, right = names
     d = tmp_path / "labels"
     d.mkdir()
@@ -357,7 +367,7 @@ def test_directory_form_and_save(surfrelax, names, direct, tmp_path, headless_ui
     assert list(saved) == ["lh_a_label"] and saved["lh_a_label"].name == "lh.a.label"
     # not given: asked once
     monkeypatch.setattr(mlr.ui, "get_file",
-                        lambda *a, **k: os.path.join(surfrelax, "0017b_right_WM.off"))
+                        lambda *a, **k: os.path.join(surfrelax, f"{subject}_right_WM.off"))
     assert len(F.mlr_import_freesurfer_label(str(d))) == 2
     assert F.mlr_import_freesurfer_label(str(tmp_path / "out")) is None   # no labels there
     assert "Could not find any .label files" in headless_ui.messages[-1]
@@ -366,7 +376,8 @@ def test_directory_form_and_save(surfrelax, names, direct, tmp_path, headless_ui
 # ----------------------------------------------------------------------------------------------
 # File > ROI > Import Freesurfer Label
 # ----------------------------------------------------------------------------------------------
-def test_import_command_installs_the_rois(surfrelax, direct, tmp_path, headless_ui, monkeypatch):
+def test_import_command_installs_the_rois(surfrelax, subject, direct, tmp_path, headless_ui,
+                                         monkeypatch):
     v = make_session(str(tmp_path / "s"), [np.zeros((4, 4, 3, 5), np.float32)])
     try:
         from mrpytools.core import prefs
@@ -377,8 +388,8 @@ def test_import_command_installs_the_rois(surfrelax, direct, tmp_path, headless_
         assert call.kwargs["start_path"] == str(tmp_path)
         a = write_label(tmp_path / "lh.a.label", [100, 101, 102])
         b = write_label(tmp_path / "rh.b.label", [7, 8])
-        answers = iter([[str(a)], os.path.join(surfrelax, "0017b_left_GM.off"),
-                        [str(a), str(b)], os.path.join(surfrelax, "0017b_left_GM.off")])
+        answers = iter([[str(a)], os.path.join(surfrelax, f"{subject}_left_GM.off"),
+                        [str(a), str(b)], os.path.join(surfrelax, f"{subject}_left_GM.off")])
         monkeypatch.setattr(mlr.ui, "get_file", lambda *a, **k: next(answers))
         n = len(headless_ui.calls_to("refresh_display"))
         assert F.import_freesurfer_label_command(v) == ["lh.a.label"]

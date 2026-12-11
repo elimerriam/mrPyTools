@@ -26,8 +26,9 @@ from mrpytools.core.view import new_view, view_get, view_set
 from mrpytools.io import nifti
 from mrpytools.io.matfile import MatStruct, loadmat
 
-STIMS = {1: "240228_stim04.mat", 2: "240228_stim05.mat", 3: "240228_stim06.mat",
-         5: "240228_stim09.mat"}
+from _example_data import linked_stimfile
+
+# (the scans' stimfiles: those the 7T session's mrSession.mat links them to -- make_mini_session)
 #: voxels of V1 with signal (the pRFNext analysis' r2 > 0.7 around them), 3 x 2 x 2
 BOX = ((67, 69), (19, 20), (15, 16))
 
@@ -46,6 +47,7 @@ def make_mini_session(root, prf_session_dir, scans=(1, 2), box=BOX):
     from mrpytools.core.mrinit import mr_init
     os.makedirs(os.path.join(root, "Raw", "TSeries"))
     os.makedirs(os.path.join(root, "Etc"))
+    stims = {s: linked_stimfile(prf_session_dir, s, "Raw") for s in scans}
     for k, s in enumerate(scans, 1):
         src = os.path.join(prf_session_dir, "Raw", "TSeries", "Reg%02d.nii" % s)
         data, hdr = nifti.read_nifti(src, [list(box[0]), list(box[1]), list(box[2]), None],
@@ -54,8 +56,7 @@ def make_mini_session(root, prf_session_dir, scans=(1, 2), box=BOX):
                       qform_code=hdr.qform_code, sform44=hdr.sform44, sform_code=hdr.sform_code)
         nifti.write_nifti(os.path.join(root, "Raw", "TSeries", "run%02d.nii" % k),
                           np.asarray(data, np.float32), h, "float32")
-        shutil.copyfile(os.path.join(prf_session_dir, "Etc", STIMS[s]),
-                        os.path.join(root, "Etc", STIMS[s]))
+        shutil.copyfile(stims[s], os.path.join(root, "Etc", os.path.basename(stims[s])))
     sp, gp = mr_init(home_dir=root, just_get_params=True, default_params=True)
     n = len(scans)
     gp.update(description=["scan%d" % s for s in scans], junkFrames=[0] * n,
@@ -72,7 +73,7 @@ def make_mini_session(root, prf_session_dir, scans=(1, 2), box=BOX):
     open_session(root)
     v = new_view()
     for k, s in enumerate(scans, 1):
-        view_set(v, "stimFileName", STIMS[s], k)
+        view_set(v, "stimFileName", os.path.basename(stims[s]), k)
     return v
 
 

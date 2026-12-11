@@ -4,9 +4,10 @@ tests/test_anatomy_reference.py).
 
 Run ``anatomy_check`` in MATLAB first; every test here skips while the reference file is absent.
 The view is anatomy_check's, built in the same order: the session opened (nothing saved),
-load_anat of Anatomy/anat01_mr_0050.nii, then mrLastView.mat's 0017b_left_WM, 0017b_right_WM and
-tseries-180216-092303 installed with viewSet newBase; both surfaces get
-baseMultiDisplayContours.
+load_anat of Anatomy/anat01_mr_0050.nii, then mrLastView.mat's left and right white-matter
+surfaces (*_left_WM, *_right_WM) and its tseries base (tseries-<date>-<time>) installed with
+viewSet newBase -- named here from the files they were made from (tests/_example_data.py) --;
+both surfaces get baseMultiDisplayContours.
 
 B. ref.contours: displaySurfaceOnVolume's coordinate transform and computeIntersection (copied
    verbatim into anatomy_check.m) for the two surfaces on anat01_mr_0050, three slices per
@@ -28,6 +29,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _reference import reference
 from mrpytools.core import prefs
 from mrpytools.core.mlr import close_session, open_session
@@ -63,8 +65,25 @@ def _cells(x) -> list:
     return [np.asarray(x, dtype=float).reshape(-1, 2)]
 
 
+def _surface_names(session_dir):
+    """mrLastView.mat's left and right white-matter surfaces: their names, as the example session's
+    Anatomy files they were made from are named (*_left_WM.hdr, *_right_WM.hdr: found by the part
+    of the name that is not the subject's ID)."""
+    anat = os.path.join(session_dir, "Anatomy")
+    return tuple(os.path.splitext(_example_data.find_name(anat, f"*_{hemi}_WM.hdr"))[0]
+                 for hemi in ("left", "right"))
+
+
+def _tseries_name(session_dir):
+    """mrLastView.mat's tseries base: its name, as the Averages scan's file is named
+    (tseries-<date>-<time>.img), without the extension."""
+    folder = os.path.join(session_dir, "Averages", "TSeries")
+    return os.path.splitext(_example_data.find_name(folder, "tseries-*.img"))[0]
+
+
 @pytest.fixture
 def aview(ref, session_dir, monkeypatch):
+    surfaces, tseries = _surface_names(session_dir), _tseries_name(session_dir)
     for name, value in ref.prefs.items():
         if not is_empty(value):
             prefs.set_pref(name, value)
@@ -75,10 +94,10 @@ def aview(ref, session_dir, monkeypatch):
     nums = {view_get(v, "baseName"): int(view_get(v, "currentBase"))}
     lv = matfile.loadmat(os.path.join(session_dir, "mrLastView.mat"), variable_names=["view"])
     byname = {b.name: b for b in as_list(lv["view"].baseVolumes)}
-    for name in ("0017b_left_WM", "0017b_right_WM", "tseries-180216-092303"):
+    for name in surfaces + (tseries,):
         view_set(v, "newBase", byname[name])
         nums[name] = int(view_get(v, "currentBase"))
-    for name in ("0017b_left_WM", "0017b_right_WM"):
+    for name in surfaces:
         view_set(v, "baseMultiDisplayContours", 1, nums[name])
     view_set(v, "curBase", nums["anat01_mr_0050"])
     yield v, nums
@@ -205,7 +224,7 @@ def test_contours_geometry_and_chaining(ref, aview):
           f"exactly in {exact}")
 
 
-def test_surface_contours_pipeline_against_matlab(ref, aview):
+def test_surface_contours_pipeline_against_matlab(ref, aview, session_dir):
     """surface_contours on the view (its own base2base, the memo, the colours and MATLAB's
     :1073 quirk) against what MATLAB draws, read from MATLAB's cells alone: for each surface in
     base order its WM/GM lines in [.9 .4 .9], then -- only when it has WM/GM lines -- its GM/CSF
@@ -215,7 +234,7 @@ def test_surface_contours_pipeline_against_matlab(ref, aview):
     contours are compared with MATLAB's first."""
     v, nums = aview
     vol = nums["anat01_mr_0050"]
-    order = [n for n in view_get(v, "baseNames") if n in ("0017b_left_WM", "0017b_right_WM")]
+    order = [n for n in view_get(v, "baseNames") if n in _surface_names(session_dir)]
     inner, outer = (0.9, 0.4, 0.9), (0.4, 0.7, 0.9)
     by_case = {}
     for C in _cases(ref):

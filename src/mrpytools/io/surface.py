@@ -296,7 +296,7 @@ def freesurfer_offset(hdr) -> np.ndarray:
     tkregister RAS v (mm), and importSurfaceOFF's world2array maps a world coordinate w to
     ``(w + pixdim(6:8) + 1)/d`` with pixdim(6:8) = 1 (mlrImageReadNiftiHeader): two 1 *mm*
     offsets where the 1-based index needs one *voxel*. So a vertex lands at ``v/d + 1/d + N/2``
-    instead of ``v/d + 1 + N/2``. Confirmed on CBPatient4_7T (0.7 mm: 0.4286 voxel) against
+    instead of ``v/d + 1 + N/2``. Confirmed on the 7T subject (0.7 mm: 0.4286 voxel) against
     MATLAB's own files and the image (validation/surface_offset_check.py).
     """
     d = np.ravel(np.asarray(hdr.pixdim, dtype=float))[1:4]

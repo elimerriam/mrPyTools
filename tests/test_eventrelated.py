@@ -1,9 +1,10 @@
-"""The event-related port against the MATLAB analysis stored in the 7T example session.
+"""The event-related port against the MATLAB analysis stored in the 7T event-related session.
 
 ``Concatenation/erAnal/erAnal.mat`` of that session was written by MATLAB's ``eventRelated`` and
 holds the stimulus volumes, the design matrix and the per-voxel estimates, so it is a complete
 reference: these tests recompute all of it from the stimfiles and the time series and compare.
-They skip when the session is not on this machine (see ``conftest.DEFAULT_ER_SESSION``).
+They skip when the session is not configured on this machine (``MRPY_TEST_ER_SESSION``:
+tests/_example_data.py).
 
 Set ``MRPY_TEST_ER_FULL=1`` to compare every slice instead of a sample (slower).
 """

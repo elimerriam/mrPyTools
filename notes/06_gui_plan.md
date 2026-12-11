@@ -1,7 +1,7 @@
 # 06 — Phase 3 GUI plan: the mrLoadRet + GLM_v2 main window in PySide6 + vispy
 
 Agreed 2026-11-20 with the user, looking at `docs/gui_mockup.html` (interactive replica of the
-MATLAB window at its exact normalized positions, filled with s001720171026's restored state and
+MATLAB window at its exact normalized positions, filled with the example session's restored state and
 real renders from `mrpytools.render`). Control inventory, callbacks and menu tree: `notes/03`.
 
 ## 1. Decisions
@@ -114,7 +114,7 @@ Reusable widgets:
 
 | milestone | content | check |
 |---|---|---|
-| 3.1 window shell | menus (P0 items wired to existing functions, others disabled), left column with all controls bound to view_get/view_set, base-type row swapping, ImageView with the reference renderer, colorbar, status line, open session → restore mrLastView, quit → save | user opens s001720171026, browses groups/scans/bases/overlays; `pytest -m gui` smoke tests (pytest-qt) |
+| 3.1 window shell | menus (P0 items wired to existing functions, others disabled), left column with all controls bound to view_get/view_set, base-type row swapping, ImageView with the reference renderer, colorbar, status line, open session → restore mrLastView, quit → save | user opens the example session, browses groups/scans/bases/overlays; `pytest -m gui` smoke tests (pytest-qt) |
 | 3.2 interaction | slice/scroll, rotate, gamma, clip/alpha sliders, depth controls, multi-select overlays/ROIs, ROI display modes and labels, mouse readout, Interrogate Overlay with corAnalPlot/timecoursePlot (pyqtgraph graph window) | manual checklist vs MATLAB side by side |
 | 3.3 GPU renderer | shader pipeline for volumes and flats; offscreen pixel test vs `render/` | `pytest -m gui` pixel tests; performance targets of PLAN §3.4 |
 | 3.4 dialogs | ParamsDialog; Edit Overlay, Edit Base, Preferences, Info dialogs; Analysis ▸ View/Modify Params (corAnal path) | manual |

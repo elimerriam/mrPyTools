@@ -1,8 +1,8 @@
 """tools/prf_model_comparison_sim.py (the model-recovery simulation of notes/08, section 5:
 synthetic voxels from fits to his V1 voxels, cross-validated across runs) on his retinotopy
-session, read only -- the session-dependent tests skip unless the session and the FreeSurfer
-subject CBPatient4_7T are there (MRPY_TEST_PRF_SESSION, MRPY_TEST_FREESURFER; the sandbox's
-tools/sandbox_tests.sh sets both when they are mounted):
+session, read only -- the session-dependent tests skip unless the 7T retinotopy session and the
+7T subject's FreeSurfer folder are there (MRPY_TEST_PRF_SESSION, MRPY_TEST_FREESURFER:
+tests/_example_data.py):
 
 * the helpers without data: the design's interleaving and pairing, the null cuts' bound, the
   derived divNorm quantities;
@@ -82,14 +82,15 @@ def test_helpers():
 
 @pytest.fixture(scope="module")
 def subject_dir():
-    p = os.environ.get("MRPY_TEST_FREESURFER") or \
-        os.path.expanduser("~/dataLocal/freesurfer/CBPatient4_7T")
+    from _example_data import data_path
+    p = data_path("MRPY_TEST_FREESURFER")
     for hemi in ("lh", "rh"):
-        if not os.path.isfile(os.path.join(p, "label", "%s.V1_exvivo.thresh.label" % hemi)):
-            pytest.skip("FreeSurfer subject CBPatient4_7T with its V1 labels not available "
-                        "(MRPY_TEST_FREESURFER)")
+        if p is None or not os.path.isfile(os.path.join(p, "label",
+                                                        "%s.V1_exvivo.thresh.label" % hemi)):
+            pytest.skip("the 7T subject's FreeSurfer folder with its V1 labels not available "
+                        "(MRPY_TEST_FREESURFER: tests/_example_data.py)")
     if not os.path.isdir(os.path.join(p, "surfRelax")):
-        pytest.skip("CBPatient4_7T has no surfRelax folder")
+        pytest.skip("the 7T subject's FreeSurfer folder has no surfRelax folder")
     return p
 
 

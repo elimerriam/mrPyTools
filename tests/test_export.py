@@ -10,6 +10,7 @@ import struct
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from _session_factory import make_session
 from mrpytools.core.mlr import mlr
 from mrpytools.core.validate import isanalysis, isoverlay, isroi
@@ -777,13 +778,19 @@ def example(session_dir, monkeypatch):
     close_session()
 
 
+def _load_left_flat(v):
+    """load_anat of the example session's left Rad45 flat (Anatomy/*_left_WM_Flat_77_44_114_
+    Rad45.hdr)."""
+    anatomy = os.path.join(str(mlr.home_dir), "Anatomy")
+    load_anat(v, _example_data.find_name(anatomy, "*_left_WM_Flat_77_44_114_Rad45.hdr"), anatomy)
+
+
 @pytest.mark.session
 def test_flat_roi_export_example_session(example, tmp_path):
     """The left flat map: the fixed export marks the flat pixels whose volume voxel is in the
     ROI (lV1, drawn on this flat); MATLAB's (fix_flat=False) writes zeros only."""
     v = example
-    load_anat(v, "x0017b_left_WM_Flat_77_44_114_Rad45.hdr",
-              os.path.join(str(mlr.home_dir), "Anatomy"))
+    _load_left_flat(v)
     out = E.mlr_export_roi(v, [str(tmp_path / "flat.nii")])
     data, h = nifti.read_nifti(out[0])
     bins = 11
@@ -802,8 +809,7 @@ def test_export_images_one_image_per_depth_example_session(example, tmp_path):
     [0.4 0.5]: two images named by depth, the view's depth put back. MATLAB moves only the depth
     sliders, so its images are all the same (set_depth=False)."""
     v = example
-    load_anat(v, "x0017b_left_WM_Flat_77_44_114_Rad45.hdr",
-              os.path.join(str(mlr.home_dir), "Anatomy"))
+    _load_left_flat(v)
     view_set(v, "corticalDepth", [0.4, 0.5])
     info = E.export_image_params_info(v)
     assert [e[0] for e in info][4] == "depthMode"

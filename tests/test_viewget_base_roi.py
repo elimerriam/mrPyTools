@@ -329,10 +329,13 @@ def sview(session_dir):
 
 
 @pytest.mark.session
-def test_session_bases(sview):
+def test_session_bases(sview, session_dir):
+    from _example_data import find_name
     v = sview
     names = view_get(v, "baseNames")
-    assert len(names) == 5 and names[0] == "0017b_left_WM"
+    # the first base is the left white-matter surface, named as its file in the session's Anatomy
+    left_wm = os.path.splitext(find_name(os.path.join(session_dir, "Anatomy"), "*_left_WM.hdr"))[0]
+    assert len(names) == 5 and names[0] == left_wm
     assert view_get(v, "currentBaseName") == names[int(v.s.curBase) - 1]
     types = [view_get(v, "baseType", b) for b in range(1, 6)]
     assert types[:4] == [2, 2, 1, 1] and types[4] is False
@@ -374,23 +377,27 @@ def test_session_coordmap(sview, tmp_path):
     cm1 = v.s.baseVolumes[0].coordMap
     old_path = cm1.path
     try:
-        # an existing stored path is returned unchanged (on some machines the stored
-        # /System/Volumes/Data/misc/... surfRelax directory really exists)
+        # an existing stored path is returned unchanged (on some machines the surfRelax
+        # directory stored in the base, a path of the computer that made it, really exists)
         cm1.path = str(tmp_path)
         assert view_get(v, "baseCoordMapPath", 1) == str(tmp_path)
-        # a missing one is searched for in volumeDirectory
+        # a missing one is searched for in volumeDirectory: a subject folder whose name the
+        # anatomy file's name starts with (the part before its first '_'), holding
+        # surfRelax/<inner coords file>
         cm1.path = str(tmp_path / "does" / "not" / "exist")
-        (tmp_path / "0017b" / "surfRelax").mkdir(parents=True)
-        (tmp_path / "0017b" / "surfRelax" / "0017b_left_WM.off").write_text("")
+        subject = str(cm1.anatFileName).split("_")[0]
+        (tmp_path / subject / "surfRelax").mkdir(parents=True)
+        (tmp_path / subject / "surfRelax" / str(cm1.innerCoordsFileName)).write_text("")
         prefs.set_pref("volumeDirectory", str(tmp_path))
-        assert view_get(v, "baseCoordMapPath", 1) == str(tmp_path / "0017b" / "surfRelax")
+        assert view_get(v, "baseCoordMapPath", 1) == str(tmp_path / subject / "surfRelax")
     finally:
         prefs.set_pref("volumeDirectory", old)
         cm1.path = old_path
 
 
 @pytest.mark.session
-def test_session_roi(sview):
+def test_session_roi(sview, session_dir):
+    from _example_data import find_name
     v = sview
     assert view_get(v, "roiNames") == ["lV1"] and view_get(v, "roiNum", "lV1") == 1
     assert np.array_equal(view_get(v, "roiColorRGB"), [[0, 0, 0]])
@@ -403,4 +410,7 @@ def test_session_roi(sview):
                                            cur_base_qform=view_get(v, "baseQform")))
     assert np.array_equal(view_get(v, "roiGroup"), [[1]])
     assert np.array_equal(view_get(v, "visibleROIs"), [[1]])
-    assert view_get(v, "roiCreatedOnBase") == "x0017b_left_WM_Flat_77_44_114_Rad45"
+    # drawn on the left flat base, named as its file in the session's Anatomy
+    flat = os.path.splitext(find_name(os.path.join(session_dir, "Anatomy"),
+                                      "*_left_WM_Flat_77_44_114_Rad45.hdr"))[0]
+    assert view_get(v, "roiCreatedOnBase") == flat

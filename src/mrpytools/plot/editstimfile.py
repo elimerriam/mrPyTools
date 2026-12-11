@@ -30,21 +30,22 @@ What is fixed or changed on purpose (docs/differences.md, "Edit > Scan > Edit St
 True`` reproduces the data errors): MATLAB runs makeTraces on a time vector makeTraces already made
 -- at Delete volume, and at loading a stimfile saved with its traces (myscreen.makeTraces = 1, or
 saved by MATLAB's editStimfile) --, whose ramp then starts at 0: the refreshes after the run's last
-event get wrong times (240228_stim17's segment row draws a line back over its last half minute;
-2 to 81 ticks, 1.5 to 127 s back, in the 7T session's ten runs), and when no event is at tick 1
-every time after tick 1 becomes seconds since the stimulus computer started; the port makes the
-traces from the file's own time base (its start time, or the time of every tick:
-:func:`file_tick_times`). Save writes only the fields an edit changes (``myscreen.events`` and
-``myscreen.volnum`` -- and the stimfile's own ``traces`` and tick-time vector made again when it
-holds them) into the file and keeps every other byte, where MATLAB saves the whole struct with
-makeTraces' ``traces`` and time vector. Save asks before it writes -- No preselected --, names the
-backup and the file in its question, makes the backup as a hard link (or an exclusive copy) only
-after the new file is written and checked, never overwrites an earlier backup, and moves the new
-file over the stimfile, which keeps its name throughout. There is no MATLAB workspace: Export keeps
-the struct in :data:`workspace` and saves it as a MAT file of the variable ``stimfile`` where the
-user chooses. MATLAB's crashes (a volume number that is not a whole number, the last volume
-deleted, two stimfiles of the same name, the save question closed, a segment trace that never
-changed, a stimfile without traceNames, a stimfile load cannot read) are fixed.
+event get wrong times (stimfile 17 of the 7T event-related session: its segment row draws a line
+back over its last half minute; 2 to 81 ticks, 1.5 to 127 s back, in that session's ten runs), and
+when no event is at tick 1 every time after tick 1 becomes seconds since the stimulus computer
+started; the port makes the traces from the file's own time base (its start time, or the time of
+every tick: :func:`file_tick_times`). Save writes only the fields an edit changes
+(``myscreen.events`` and ``myscreen.volnum`` -- and the stimfile's own ``traces`` and tick-time
+vector made again when it holds them) into the file and keeps every other byte, where MATLAB saves
+the whole struct with makeTraces' ``traces`` and time vector. Save asks before it writes -- No
+preselected --, names the backup and the file in its question, makes the backup as a hard link (or
+an exclusive copy) only after the new file is written and checked, never overwrites an earlier
+backup, and moves the new file over the stimfile, which keeps its name throughout. There is no
+MATLAB workspace: Export keeps the struct in :data:`workspace` and saves it as a MAT file of the
+variable ``stimfile`` where the user chooses. MATLAB's crashes (a volume number that is not a whole
+number, the last volume deleted, two stimfiles of the same name, the save question closed, a
+segment trace that never changed, a stimfile without traceNames, a stimfile load cannot read) are
+fixed.
 """
 
 from __future__ import annotations
@@ -113,7 +114,7 @@ _MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun",
 
 
 def datenum(text) -> float:
-    """MATLAB ``datenum`` of a ``datestr(clock)`` string ('28-Feb-2024 16:03:17', what mgl's
+    """MATLAB ``datenum`` of a ``datestr(clock)`` string ('04-Dec-2026 16:03:17', what mgl's
     endScreen stores in myscreen.endtime): days since year 0 -- datenum(1,1,1) is 367 -- with the
     time of day as the fraction. (makeTraces takes it for myscreen.endtimeSecs when the stimfile
     lacks that field: a number of days where seconds since the computer started are meant, which

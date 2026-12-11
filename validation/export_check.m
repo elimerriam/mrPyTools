@@ -1,7 +1,7 @@
 function export_check(sessionDir)
 % export_check.m
 %
-%   usage: export_check([sessionDir])
+%   usage: export_check(sessionDir)
 %  purpose: MATLAB side of the validation of mrpytools' File > Import / Export
 %           (src/mrpytools/edit/exports.py, edit/imports.py, render/basespace.py, io/tiff.py).
 %           Writes <this folder>/reference_export.mat for tests/test_export_reference.py:
@@ -51,11 +51,13 @@ function export_check(sessionDir)
 %           mrTools commit, the date and the arguments for validation/reference_manifest.json.
 %           The comparisons need the same corAnal.mat (its size and date are recorded).
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     export_check('~/data/s001720171026')
+%     export_check('<example session>')
 
-if nargin < 1, sessionDir = '~/data/s001720171026'; end
+if nargin < 1
+  error('(export_check) usage: export_check(sessionDir), the example session''s folder');
+end
 metaArgs = {sessionDir};
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
@@ -139,7 +141,8 @@ clear l
 v = viewSet(v, 'currentROI', 1);
 v = loadAnat(v, 'anat01_mr_0050.nii', fullfile(sessionDir, 'Anatomy'));
 volBase = viewGet(v, 'currentBase');
-v = loadAnat(v, 'x0017b_left_WM_Flat_77_44_114_Rad45.hdr', fullfile(sessionDir, 'Anatomy'));
+v = loadAnat(v, findOne(fullfile(sessionDir, 'Anatomy'), '*_left_WM_Flat_77_44_114_Rad45.hdr'), ...
+             fullfile(sessionDir, 'Anatomy'));
 flatBase = viewGet(v, 'currentBase');
 ref.view = struct;
 ref.view.group = 'Averages';
@@ -541,3 +544,13 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard:
+% '*_left_WM_Flat_77_44_114_Rad45.hdr'); an error unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(export_check) %d files match %s in %s: exactly one expected', numel(d), pattern, folder);
+end
+name = d(1).name;

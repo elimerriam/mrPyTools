@@ -48,12 +48,12 @@ function combinebase_check(sessionDir)
 %           and the arguments for validation/reference_manifest.json; ref.scriptVersion is 2 since
 %           parts A2 and B2 (a record without it predates them: the Python tests ask for a re-run).
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     combinebase_check('~/data/s001720171026')
+%     combinebase_check('<example session>')
 
 if nargin < 1
-  error('(combinebase_check) usage: combinebase_check(''~/data/s001720171026'')');
+  error('(combinebase_check) usage: combinebase_check(sessionDir), the example session''s folder');
 end
 metaArgs = {sessionDir};
 sessionDir = expandHome(sessionDir);
@@ -80,7 +80,8 @@ end
 cd(sessionDir);
 sessionReal = pwd;
 cd(origDir);
-flatName = 'x0017b_left_WM_Flat_77_44_114_Rad45.hdr';
+% the left flat base (found by the part of its name without the subject's ID)
+flatName = findOne(fullfile(sessionDir, 'Anatomy'), '*_left_WM_Flat_77_44_114_Rad45.hdr');
 corAnalFile = fullfile(sessionDir, 'Averages', 'corAnal', 'corAnal.mat');
 
 ref = struct;
@@ -619,3 +620,14 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = findOne(folder, pattern)
+% the name of the one file in folder that matches pattern (a wildcard:
+% '*_left_WM_Flat_77_44_114_Rad45.hdr'); an error unless exactly one does
+d = dir(fullfile(folder, pattern));
+d = d(~[d.isdir]);
+if numel(d) ~= 1
+  error('(combinebase_check) %d files match %s in %s: exactly one expected', numel(d), pattern, ...
+        folder);
+end
+name = d(1).name;

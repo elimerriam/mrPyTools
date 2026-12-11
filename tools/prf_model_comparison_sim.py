@@ -2145,6 +2145,10 @@ def run(args) -> int:
     if not session or not os.path.isfile(os.path.join(os.path.expanduser(session),
                                                       "mrSession.mat")):
         session = TR.DEFAULT_SESSION if args.session is None else args.session
+    if not session:
+        raise SystemExit("(%s) --session: the truths' session is not there; give the session "
+                         "folder (or set %s, or give it in tests/local_data_paths.json)"
+                         % (TOOL, TR.SESSION_ENV))
     session = os.path.abspath(os.path.expanduser(session))
     group = args.group or tdoc["settings"].get("group") or "Concatenation"
     scan_num = args.scan or int(tdoc["settings"].get("scan") or 1)
@@ -2392,7 +2396,8 @@ def parser():
                     help="tools/prf_v1_truths.py's JSON with fits of every truth model")
     ap.add_argument("--session", default=None,
                     help="the session folder (read only; default: the truths' session if it is "
-                         "there, else %s)" % TR.DEFAULT_SESSION)
+                         "there, else the folder the environment variable %s or "
+                         "tests/local_data_paths.json names)" % TR.SESSION_ENV)
     ap.add_argument("--group", default=None, help="(default: the truths')")
     ap.add_argument("--scan", type=int, default=None, help="(default: the truths')")
     ap.add_argument("--truth-models", default=",".join(TRUTH_MODELS),

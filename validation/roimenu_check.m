@@ -1,7 +1,7 @@
 function roimenu_check(sessionDir)
 % roimenu_check.m
 %
-%   usage: roimenu_check([sessionDir])
+%   usage: roimenu_check(sessionDir)
 %  purpose: MATLAB side of the validation of mrpytools' ROI > Convert (src/mrpytools/roi/
 %           convert.py: convertROICorticalDepth -- Convert cortical depth -- and convertROI --
 %           Convert coordinates) and ROI > Show > Set Group (src/mrpytools/roi/groups.py:
@@ -10,8 +10,9 @@ function roimenu_check(sessionDir)
 %           <this folder>/reference_roimenu.mat for tests/test_roimenu_reference.py.
 %
 %           On the example session (read only), a view of the Averages group's scan 1 with the
-%           five bases of mrLastView.mat in its order (1-2 the surfaces 0017b_left_WM /
-%           0017b_right_WM, 3-4 the flats, 5 the volume tseries-180216-092303), the left flat
+%           five bases of mrLastView.mat in its order (1-2 the surfaces *_left_WM / *_right_WM,
+%           3-4 the flats, 5 the volume tseries-<date>-<time>; their names found by the parts
+%           without the subject's ID or the date: exactly one must match each), the left flat
 %           current:
 %           A. convertROICorticalDepth with params (MATLAB then converts every ROI: each case
 %              has its ROIs alone in the view) in 26 cases -- both conversion types,
@@ -54,11 +55,13 @@ function roimenu_check(sessionDir)
 %           running. ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit,
 %           the date and the arguments.
 %
-%   example:
+%   example (the example session's folder):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     roimenu_check('~/data/s001720171026')
+%     roimenu_check('<example session>')
 
-if nargin < 1, sessionDir = '~/data/s001720171026'; end
+if nargin < 1
+  error('(roimenu_check) usage: roimenu_check(sessionDir), the example session''s folder');
+end
 metaArgs = {sessionDir};
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
@@ -109,6 +112,15 @@ try
   for b = 1:length(l.view.baseVolumes)
     v = viewSet(v, 'newBase', l.view.baseVolumes(b));
   end
+  % the bases' names, found by the parts that carry no subject ID or date (<subject>_left_WM,
+  % x<subject>_left_WM_Flat_77_44_114_Rad45, ..., tseries-<date>-<time>), and the name of a base
+  % that is not loaded, x<subject>_notLoaded
+  lastNames = {l.view.baseVolumes.name};
+  leftWMName = oneName(lastNames, '*_left_WM');
+  leftFlatName = oneName(lastNames, '*_left_WM_Flat_77_44_114_Rad45');
+  rightFlatName = oneName(lastNames, '*_right_WM_Flat_114_53_118_Rad45');
+  tsName = oneName(lastNames, 'tseries-*');
+  notLoadedName = ['x' strrep(leftWMName, '_left_WM', '') '_notLoaded'];
   lv1 = l.view.ROIs(1);
   clear l
   v = viewSet(v, 'curBase', 3);
@@ -131,10 +143,10 @@ try
   % the ROIs (each case installs its own with viewSet newROI)
   rLV1 = lv1;
   rNoBase = renamed(lv1, 'lV1_noBase', '');
-  rNotLoaded = renamed(lv1, 'lV1_notLoaded', 'x0017b_notLoaded');
-  rVolume = renamed(lv1, 'lV1_volume', 'tseries-180216-092303');
-  rOnSurface = renamed(lv1, 'lV1_onSurface', '0017b_left_WM');
-  rA = renamed(lv1, 'a', 'x0017b_left_WM_Flat_77_44_114_Rad45');
+  rNotLoaded = renamed(lv1, 'lV1_notLoaded', notLoadedName);
+  rVolume = renamed(lv1, 'lV1_volume', tsName);
+  rOnSurface = renamed(lv1, 'lV1_onSurface', leftWMName);
+  rA = renamed(lv1, 'a', leftFlatName);
   % lV1 in the volume's frame (getROICoordinates' voxels of base 5, its xform and voxel size)
   setRois(viewNum, {lv1}, 1, 3);
   w = viewGet(viewNum, 'view');
@@ -151,16 +163,16 @@ try
   off = setdiff(allLinear(cmR), allLinear(cmL));
   [x, y, z] = ind2sub(cmR.dims, off(1:13000));
   offCoords = [x(:)'; y(:)'; z(:)'; ones(1, 13000)];
-  rPartly = renamed(lv1, 'lV1_partlyOff', 'x0017b_left_WM_Flat_77_44_114_Rad45');
+  rPartly = renamed(lv1, 'lV1_partlyOff', leftFlatName);
   rPartly.coords = [lv1.coords offCoords(:, 1:8000)];
-  rMostly = renamed(lv1, 'lV1_mostlyOff', 'x0017b_left_WM_Flat_77_44_114_Rad45');
+  rMostly = renamed(lv1, 'lV1_mostlyOff', leftFlatName);
   rMostly.coords = [lv1.coords offCoords];
   % surface voxels across y = 176 on the left surface (depth 0.5)
   cmS = viewGet(w, 'baseCoordMap', 1, 0.5);
   s = round(squeeze(cmS.coords));
   sel = s(:,2) >= 170 & s(:,2) <= 182 & s(:,3) >= 128 & s(:,3) <= 140;
   across = unique(s(sel,:), 'rows')';
-  rAcross = renamed(lv1, 'across', '0017b_left_WM');
+  rAcross = renamed(lv1, 'across', leftWMName);
   rAcross.coords = [across; ones(1, size(across, 2))];
   % the cases: label, ROIs, current ROI, current base, params
   cases = {
@@ -205,7 +217,7 @@ ref.depth = A;
 B = struct('error', '');
 try
   if ~isempty(ref.viewError), error('%s', ref.viewError); end
-  rBad = renamed(lv1, 'lh.V1_x', 'x0017b_left_WM_Flat_77_44_114_Rad45');
+  rBad = renamed(lv1, 'lh.V1_x', leftFlatName);
   dcases = {
     {'project_bad_name', [0.5 0.5], struct('conversionType', 'Project through depth'), ...
      struct('lh_period_V1_x', 1)}
@@ -274,17 +286,17 @@ try
     {'lv1_to_scan', four, struct('conversionType', 'Convert coordinates', ...
                                  'destinationSpace', 'current scan', 'lV1', 1), {'lV1_c2'}}
     {'lv1_to_volume', four, struct('conversionType', 'Convert coordinates', ...
-                                   'destinationSpace', 'tseries-180216-092303', 'lV1', 1), ...
+                                   'destinationSpace', tsName, 'lV1', 1), ...
      {'lV1_c3'}}
     {'lv1_to_other_flat', four, struct('conversionType', 'Convert coordinates', ...
-        'destinationSpace', 'x0017b_right_WM_Flat_114_53_118_Rad45', 'lV1', 1), {'lV1_c4'}}
+        'destinationSpace', rightFlatName, 'lV1', 1), {'lV1_c4'}}
     {'lv1_adopt_scan', four, struct('conversionType', 'Only adopt xform', ...
                                     'destinationSpace', 'current scan', 'lV1', 1), {'lV1_c5'}}
     {'scan_to_scan', four, struct('conversionType', 'Convert coordinates', ...
                                   'destinationSpace', 'current scan', 'lV1scan', 1), ...
      {'lV1scan_c6'}}
     {'frame_to_surface', four, struct('conversionType', 'Convert coordinates', ...
-                                      'destinationSpace', '0017b_left_WM', 'lV1t', 1), ...
+                                      'destinationSpace', leftWMName, 'lV1t', 1), ...
      {'lV1t_c7'}}
     {'one_character_name', {lv1, rOne}, struct('conversionType', 'Only adopt xform', ...
                                                'destinationSpace', 'current scan', 'a', 1), ...
@@ -713,3 +725,14 @@ function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
 end
+
+function name = oneName(names, pattern)
+% the one entry of the cell array names that matches pattern (a wildcard: '*_left_WM' -- the whole
+% name); an error unless exactly one does
+expr = ['^' regexptranslate('wildcard', pattern) '$'];
+hits = names(~cellfun(@isempty, regexp(names, expr, 'once')));
+if numel(hits) ~= 1
+  error('(roimenu_check) %d of the names %s match %s: exactly one expected', numel(hits), ...
+        strjoin(names, ', '), pattern);
+end
+name = hits{1};

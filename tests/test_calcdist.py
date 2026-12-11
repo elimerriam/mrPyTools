@@ -1,13 +1,16 @@
 """Tests for plot/calcdist.py (calcDist, Plots > Calculate Distance > Calculate Distance
 (segments)) and flatmesh/geodesic.py's dijkstra_to: on a synthetic grid surface whose edge-path
 distances are known in closed form, and on the example session's left flat base with the
-s0017b surfaces (MRPY_TEST_SURFRELAX). The MATLAB comparison is tests/test_plots_reference.py."""
+example subject's surfaces (MRPY_TEST_SURFRELAX). The MATLAB comparison is
+tests/test_plots_reference.py."""
 
+import glob
 import os
 
 import numpy as np
 import pytest
 
+import _example_data       # (where the real example data are: tests/_example_data.py)
 from mrpytools.core.mlr import mlr, open_session
 from mrpytools.flatmesh import mesh as M
 from mrpytools.flatmesh.geodesic import dijkstra_to
@@ -244,9 +247,10 @@ def test_registration():
 
 # ------------------------------------------------------------------------------- real data
 def _surfrelax():
-    p = os.environ.get("MRPY_TEST_SURFRELAX",
-                       os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
-    return p if os.path.isfile(os.path.join(p, "0017b_left_WM.off")) else None
+    """The example subject's surfRelax folder (MRPY_TEST_SURFRELAX: tests/_example_data.py) if it
+    holds a left white-matter surface (*_left_WM.off), else None."""
+    p = _example_data.data_path("MRPY_TEST_SURFRELAX")
+    return p if p and len(glob.glob(os.path.join(glob.escape(p), "*_left_WM.off"))) == 1 else None
 
 
 @pytest.fixture
@@ -256,11 +260,15 @@ def flat_view(session_dir, monkeypatch):
     from mrpytools.render.display import refresh_display
     surf = _surfrelax()
     if surf is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
+    # the left Rad45 flat base, named as its file in the session's Anatomy
+    flat = os.path.splitext(_example_data.find_name(os.path.join(session_dir, "Anatomy"),
+                                                    "*_left_WM_Flat_77_44_114_Rad45.hdr"))[0]
     monkeypatch.setattr(mlr, "warn", lambda m: None)
     open_session(session_dir)
     v = mr_open_window(figure=1.0)
-    assert view_get(v, "baseName") == "x0017b_left_WM_Flat_77_44_114_Rad45"
+    assert view_get(v, "baseName") == flat
     view_set(v, "baseCoordMapPath", surf)              # (in memory: the stored path is the NFS one)
     refresh_display(v)                                  # cursliceBaseCoords
     yield v

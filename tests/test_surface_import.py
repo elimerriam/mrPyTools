@@ -1,12 +1,13 @@
 """The SurfRelax .off / .vff readers and importSurfaceOFF.
 
-The strong test here is test_import_matches_the_stored_base: the example session's
-Anatomy/0017b_left_WM.mat was written by MATLAB's importSurfaceOFF from the .off files in
-s0017b/surfRelax, so re-importing those files must reproduce its coordMap exactly. It skips
-unless both the session and that surfRelax directory are reachable (set MRPY_TEST_SURFRELAX).
+The strong test here is test_import_matches_the_stored_base: the example session's left
+white-matter surface base (Anatomy/*_left_WM.mat) was written by MATLAB's importSurfaceOFF from
+the .off files in the example subject's surfRelax folder, so re-importing those files must
+reproduce its coordMap exactly. It skips unless both the session and that surfRelax folder are
+reachable (MRPY_TEST_SESSION, MRPY_TEST_SURFRELAX: tests/_example_data.py).
 
-Run against the real files on 2026-11-24 (MRPY_TEST_SURFRELAX pointing at a local copy of
-s0017b/surfRelax): everything passes, including the stored-base comparison.
+Run against the real files on 2026-11-24 (MRPY_TEST_SURFRELAX pointing at a local copy of the
+example subject's surfRelax folder): everything passes, including the stored-base comparison.
 """
 
 import os
@@ -14,32 +15,28 @@ import os
 import numpy as np
 import pytest
 
+from _example_data import data_path, find_name, find_one
 from mrpytools.io import matfile
 from mrpytools.io.surface import (array2world, combine_surfaces, import_surface_off, load_surf_off,
                                   load_vff, surf_viewer_params, world2array,
                                   xform_surface_world2array)
 from mrpytools.io.matfile import MatStruct
 
-DEFAULT_SURFRELAX = [
-    # a local copy only: the originals are on an NFS mount (which ~/data may also lead to), and
-    # listing that from the sandbox hung its file share (HANDOFF.md); copy to ~/dataLocal first
-    os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"),
-]
+# The example subject's surfRelax folder: MRPY_TEST_SURFRELAX (an environment variable or an entry
+# of tests/local_data_paths.json). Point it at a local copy only: the originals may be on an NFS
+# mount, and listing that from the sandbox hung its file share (HANDOFF.md).
 
 
 def _surfrelax():
-    env = os.environ.get("MRPY_TEST_SURFRELAX")
-    for p in ([env] if env else DEFAULT_SURFRELAX):
-        if p and os.path.isdir(p):
-            return p
-    return None
+    return data_path("MRPY_TEST_SURFRELAX")
 
 
 @pytest.fixture(scope="module")
 def surfrelax():
     p = _surfrelax()
     if p is None:
-        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+        pytest.skip("the example subject's surfRelax folder not available (MRPY_TEST_SURFRELAX: "
+                    "tests/_example_data.py)")
     return p
 
 
@@ -131,9 +128,10 @@ def test_combine_surfaces_shifts_the_second_hemispheres_triangles():
 def test_import_matches_the_stored_base(surfrelax, session_dir):
     """Re-importing the .off files reproduces the coordMap MATLAB's importSurfaceOFF wrote.
 
-    Anatomy/0017b_left_WM.mat names the exact files it was built from, including the
-    non-default choice of the inflated surface as outerSurface and the pial as outerCoords."""
-    stored = matfile.loadmat(os.path.join(session_dir, "Anatomy", "0017b_left_WM.mat"))["base"]
+    The stored base (Anatomy/*_left_WM.mat) names the exact files it was built from, including
+    the non-default choice of the inflated surface as outerSurface and the pial as outerCoords."""
+    stored = matfile.loadmat(find_one(os.path.join(session_dir, "Anatomy"),
+                                      "*_left_WM.mat"))["base"]
     scm = stored["coordMap"]
     params = surf_viewer_params(os.path.join(surfrelax, str(scm.innerSurfaceFileName)))
     params.innerSurface = str(scm.innerSurfaceFileName)
@@ -159,16 +157,18 @@ def test_import_matches_the_stored_base(surfrelax, session_dir):
 
 @pytest.mark.session
 def test_surf_viewer_params_pairs_wm_with_gm(surfrelax):
-    p = surf_viewer_params(os.path.join(surfrelax, "0017b_left_WM.off"))
-    assert p.innerSurface == "0017b_left_WM.off"
-    assert p.outerSurface == "0017b_left_GM.off"
+    wm = find_name(surfrelax, "*_left_WM.off")
+    subject = wm[:-len("_left_WM.off")]           # (the subject's code: the files' common start)
+    p = surf_viewer_params(os.path.join(surfrelax, wm))
+    assert p.innerSurface == wm
+    assert p.outerSurface == subject + "_left_GM.off"
     assert p.curv.endswith(".vff") and "left" in p.curv
-    assert p.anatomy.startswith("0017b_mprage_pp")
+    assert p.anatomy.startswith(subject + "_mprage_pp")
 
 
 @pytest.mark.session
 def test_both_hemispheres_concatenate(surfrelax):
-    params = surf_viewer_params(os.path.join(surfrelax, "0017b_left_WM.off"))
+    params = surf_viewer_params(find_one(surfrelax, "*_left_WM.off"))
     one = import_surface_off(None, params=params)
     both = import_surface_off(None, both_hemi=True, params=params)
     n1 = np.asarray(one.coordMap.innerVtcs).shape[0]

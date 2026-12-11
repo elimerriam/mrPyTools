@@ -15,3 +15,7 @@ validation/reference_*.nii
 validation/reference_*.json
 !validation/reference_manifest.json
 validation/out/
+# this computer's own data locations and private notes (the repository is public: no subject ID,
+# scan date or data path may be committed) -- tests/_example_data.py, HANDOFF.md "Start here"
+tests/local_data_paths.json
+HANDOFF.local.md

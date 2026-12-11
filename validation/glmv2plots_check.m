@@ -12,7 +12,7 @@ function glmv2plots_check(sessionDir, erSessionDir)
 %           tests/test_glmv2plots_reference.py.
 %
 %           On the example session (sessionDir): Averages scan 1 with its corAnal in memory, lV1
-%           of mrLastView.mat and its volume base 5 (tseries-180216-092303):
+%           of mrLastView.mat and its volume base 5 (tseries-<date>-<time>):
 %           A. roiHistogram (co; lV1 clicked; a click outside the ROIs), findMaxRoi (co, then
 %              co and ph), computeTemporalSNR (lV1, masked by co), roiBaseOverlayPlot (co and ph
 %              against each other and against the base; then against a two-valued base made
@@ -55,10 +55,9 @@ function glmv2plots_check(sessionDir, erSessionDir)
 %           not running. ref.meta (referenceMeta.m) records the MATLAB version, the mrTools
 %           commit, the date and the arguments.
 %
-%   example:
+%   example (the example session's folder, and the 7T event-related session's):
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
-%     glmv2plots_check('~/data/s001720171026', ...
-%       '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+%     glmv2plots_check('<example session>', '<7T event-related session>')
 
 if nargin < 1, help glmv2plots_check; return; end
 if nargin < 2, erSessionDir = ''; end

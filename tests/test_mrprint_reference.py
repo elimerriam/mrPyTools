@@ -16,6 +16,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _reference import reference
 from mrpytools.core import prefs
 from mrpytools.core.mlr import close_session, mlr, open_session
@@ -30,7 +31,9 @@ from mrpytools.render import imgproc as I
 pytestmark = [pytest.mark.matlab_reference("mrprint"),
               pytest.mark.filterwarnings(r"ignore:\(mrPrint\):UserWarning")]
 
-FLAT = "x0017b_left_WM_Flat_77_44_114_Rad45.hdr"
+#: the left Rad45 flat in the example session's Anatomy (found by the part of its name that is not
+#: the subject's ID: tests/_example_data.py)
+FLAT = "*_left_WM_Flat_77_44_114_Rad45.hdr"
 VOL = "anat01_mr_0050.nii"
 
 
@@ -212,6 +215,7 @@ def pview(ref, session_dir, monkeypatch):
     path = os.path.join(session_dir, "Averages", "corAnal", "corAnal.mat")
     if os.path.getsize(path) != int(np.ravel(ref.corAnalFile.bytes)[0]):
         pytest.skip("Averages/corAnal/corAnal.mat is not the file mrprint_check read")
+    flat_file = _example_data.find_name(os.path.join(session_dir, "Anatomy"), FLAT)
     open_session(session_dir)
     monkeypatch.chdir(session_dir)
     monkeypatch.setattr(mlr, "warn", lambda m: None)
@@ -240,7 +244,7 @@ def pview(ref, session_dir, monkeypatch):
     vol = int(view_get(v, "currentBase"))
     view_set(v, "sliceOrientation", int(np.ravel(pr.vol.sliceOrientation)[0]))
     view_set(v, "curSlice", int(np.ravel(pr.vol.curSlice)[0]))
-    load_anat(v, FLAT, anat)
+    load_anat(v, flat_file, anat)
     flat = int(view_get(v, "currentBase"))
     bases = {"vol": vol, "flat": flat}
     ns = pr.get("nonSquare")

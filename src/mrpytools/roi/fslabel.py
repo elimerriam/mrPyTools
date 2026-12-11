@@ -4,7 +4,7 @@ and File > ROI > Import Freesurfer Label, the menu item the mlrAnatomy plugin ad
 callback only prints 'Not yet implemented'; here it runs mlrImportFreesurferLabel)::
 
     from mrpytools.roi.fslabel import mlr_get_surface_names, mlr_import_freesurfer_label
-    left, right = mlr_get_surface_names(surf_path=".../surfRelax/0017b_left_GM.off")
+    left, right = mlr_get_surface_names(surf_path=".../surfRelax/s0123_left_GM.off")
     roi = mlr_import_freesurfer_label(".../label/lh.V1_exvivo.label", left_surface_names=left,
                                       right_surface_names=right)
     view_set(v, "newROI", roi)

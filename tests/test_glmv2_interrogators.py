@@ -10,6 +10,7 @@ import os
 import numpy as np
 import pytest
 
+import _example_data
 from _session_factory import make_session
 from mrpytools import mlab
 from mrpytools.core.mlr import mlr
@@ -1824,6 +1825,14 @@ def test_rois_confidence_interval_glm_with_design_supersampling(tmp_path, monkey
 # ==============================================================================================
 # the example sessions (read only)
 # ==============================================================================================
+def _example_tseries_name(session_dir):
+    """The example session's tseries base: its name, as its Averages scan's file is named
+    (tseries-<date>-<time>: found by that pattern, tests/_example_data.py), without the
+    extension."""
+    folder = os.path.join(session_dir, "Averages", "TSeries")
+    return os.path.splitext(_example_data.find_name(folder, "tseries-*.img"))[0]
+
+
 @pytest.fixture
 def example(session_dir, monkeypatch):
     """The example session as the window opens it: Averages, its corAnal, lV1, the left flat."""
@@ -1870,7 +1879,7 @@ def test_example_roi_histogram_find_max_and_tsnr(example):
 
 
 @pytest.mark.session
-def test_example_roi_base_overlay(example):
+def test_example_roi_base_overlay(example, session_dir):
     """On the volume base (the scan's mean image: one scan voxel per base voxel), co and ph of
     lV1 against each other and against the base: every scatter panel's n_eff is below its number
     of voxels (corAnal's maps and the mean image are spatially smooth); on the flat base it
@@ -1881,7 +1890,7 @@ def test_example_roi_base_overlay(example):
     view_set(v, "curBase", 5)
     (spec,) = RB.roi_base_overlay_plot(v, [1, 3], 1, 0, 0, 0, [], show=False)
     p12, p13 = spec.panel("1,2"), spec.panel("1,3")
-    assert p13.xlabel == "tseries-180216-092303"
+    assert p13.xlabel == _example_tseries_name(session_dir)
     for p in (p12, p13, spec.panel("2,3")):
         n = int(p.title.split("/")[0])
         n_eff = float(p.title.rsplit("[n=", 1)[1].rstrip("]"))

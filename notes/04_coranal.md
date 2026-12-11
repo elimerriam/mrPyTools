@@ -25,14 +25,14 @@ The stored colormaps match MATLAB `jet(256)`, `hot(256)` and `hsv(256)` exactly 
 | detrend | cell | `'Highpass'` | popup {None, Highpass, Linear, Quadratic} |
 | spatialnorm | cell | `'Divide by mean'` | popup {None, Divide by mean} |
 | trigonometricFunction | cell | `'Sine'` (also filled in for old params lacking it, :50-51) | popup {Sine, Cosine} |
-| tseriesfile | cell | `viewGet tseriesFile` per scan (e.g. `tseries-230518-154000.img`) | — |
+| tseriesfile | cell | `viewGet tseriesFile` per scan (e.g. `tseries-<date>-<time>.img`) | — |
 
 Consequence: with fresh defaults nothing is computed. A scan with `ncycles==0` is skipped with a warning (corAnal.m:246-249).
 The user must tick (Re-)compute and type #cycles for each scan, or use "Copy" (copies the current scan's settings to all scans, corAnalGUI.m:190-200).
 
-**Example session** (`s001720171026/Retinotopy/corAnal/corAnal.mat`, 2 scans):
+**Example session** (`<example session>/Retinotopy/corAnal/corAnal.mat`, 2 scans):
 `recompute=[1 1]`, `ncycles=[10 10]`, `detrend={'Highpass','Highpass'}`, `trigonometricFunction={'Cosine','Cosine'}`,
-`spatialnorm={'Divide by mean','Divide by mean'}`, `tseriesfile={'tseries-230518-154000.img','tseries-230518-154236.img'}`.
+`spatialnorm={'Divide by mean','Divide by mean'}`, `tseriesfile={'tseries-<date>-<time1>.img','tseries-<date>-<time2>.img'}`.
 Each scan: 168×204×54 voxels, 160 frames (float32 Analyze .img/.hdr, vox_offset 0, little-endian), framePeriod 1.5 s, junkFrames 0, nFrames 160
 (so 16 frames/cycle and highpassPeriod 16).
 
@@ -149,7 +149,7 @@ The path is `viewGet analysisdir` = `fullfile(datadir(group), analysis.type)` (v
 The file contains one variable named after the analysis (`corAnal`, via `fixBadChars`) (saveAnalysis.m:173-192). It is saved with default `save`
 (MAT v5/v7, so scipy-readable), or `-v7.3` (HDF5) if > 2 GB. Structure observed in the example file:
 ```
-corAnal: clipAcrossOverlays=1, curOverlay=3, d=[], date='18-May-2023 16:12:57', function='corAnal', groupName='Retinotopy',
+corAnal: clipAcrossOverlays=1, curOverlay=3, d=[], date='<dd-mmm-yyyy HH:MM:SS>', function='corAnal', groupName='Retinotopy',
          guiFunction='corAnalGUI', mergeFunction='corAnalMergeParams', name='corAnal', overlayInterpFunction='corAnalInterp',
          params{groupName,recompute,ncycles,detrend,trigonometricFunction,spatialnorm,tseriesfile}, reconcileFunction='corAnalReconcileParams',
          type='corAnal',

@@ -121,12 +121,13 @@ PRF_TASK_NAMES = ("mglRetinotopy.m", "gruRetinotopy.m", "offsetRetinotopy.m", "m
                   "mglMetalRetinotopy.m")
 
 #: How the drawn images compare with the 7T session's saved pRFStimImage (Raw scans 1-8, read
-#: only; tests/test_prf_stimulus.py measures it): pixels that differ, of all pixels of the run.
+#: only; tests/test_prf_stimulus.py measures it): pixels that differ, of all pixels of the run --
+#: under the part of each stimfile's name after its date (``<date>_stim04.mat``: ``'stim04'``).
 SAVED_IMAGE_AGREEMENT = {
-    "240228_stim04": 252, "240228_stim05": 252,          # wedges, 168 x 192 x 108 pixels
-    "240228_stim06": 1118, "240228_stim07": 1066,        # rings
-    "240228_stim09": 1200, "240228_stim10": 1200,        # bars, 143 x 192 x 108 pixels
-    "240228_stim11": 1200, "240228_stim12": 1200,
+    "stim04": 252, "stim05": 252,          # wedges, 168 x 192 x 108 pixels
+    "stim06": 1118, "stim07": 1066,        # rings
+    "stim09": 1200, "stim10": 1200,        # bars, 143 x 192 x 108 pixels
+    "stim11": 1200, "stim12": 1200,
 }
 
 #: MATLAB's global gpRFFitStimImage (pRFFit.m getStim): the last stim cell made, under its key
