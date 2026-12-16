@@ -16,7 +16,8 @@
    products, junk frames, high-pass filters and projections per run), and to rounding where the
    runs' time steps differ; every fold's training runs and each held-out run alone against
    pRFFit's getModelResponse on those runs as a concatenation of their own (built here, not by
-   crossval), bit for bit, with junk frames, projections and per-run time steps;
+   crossval), bit for bit, with junk frames, projections and per-run time steps; fit.model_context
+   without a precision or power given: pRFFit's own choices (fit_in_double, DOG_CSS_LITERAL_POWER);
 4. the training amplitude: beta*m + offset equals pRFFit's getModelResponse (getModelResidual's
    scaleAndOffset at the fitted parameters), bit for bit -- with and without hipassfilter (the
    percentTSeries of the training frames); beta clipped at 0 (cvR2 0, cvr NaN where every fold's
@@ -33,10 +34,10 @@
    (mean, median, trimmed; failed / non-finite / flagged voxels left out), the exact sign-flip
    test (its enumeration against itertools, known p values, non-finite input refused; per block:
    its enumeration and its floor 2/2^B), the corrected resampled t test (a hand computation; its
-   continued-fraction p against closed forms of the t distribution);
+   p -- specfun's t tail -- against closed forms of the t distribution);
 8. the plan: memory per fold (his layout's numbers from the plan, the prefit's size before and
-   after it is computed, release; evaluate the same after release), refusals, the driver's
-   FitPool with the fold's static dict (2 worker processes).
+   after it is computed, release; evaluate the same after release), refusals, the FitPool with
+   the fold's static data, pool.FitStatic (2 worker processes).
 
 The synthetic experiment: a 21 x 21 pixel field of +-10 deg, TR 1.5 s; wedges (+1, -1) and
 rings (+1, -1) of 28 frames, bar runs of 36 frames (4 directions, 8 steps, 4 blank frames each);
@@ -645,6 +646,41 @@ def test_sub_concatenation_with_other_time_steps():
     assert plan.folds[0].tests[0].time_step == TR          # (run 1 alone: its own step)
 
 
+def test_model_context_defaults_are_prffits_choices(monkeypatch):
+    """fit.model_context without ``double`` / ``literal_power`` takes pRFFit's own choices, bit
+    for bit: the precision fit.fit_in_double gives -- double for levenberg-marquardt (single with
+    fit.MATLAB_LM_SINGLE or matlab), single for nelder-mead -- and pRF_DoG_CSS's power as
+    models.DOG_CSS_LITERAL_POWER says; explicit values are taken as given. (Before 2026-12-16
+    the defaults were single and the signed power: a levenberg-marquardt time course 3e-8
+    relative away from pRFFit's.)"""
+    _stim, ci, _labels = experiment()
+
+    def mtc(plan, params, **kw):
+        mc = F.model_context(plan.op, ci, plan.fit_type_params, plan.params_info,
+                             frame_period=TR, **kw)
+        return F.model_time_course(mc, params)
+    g = TRUTH["gaussian"]
+    lm = plan_for("gaussian", alg=LM)
+    double, single = mtc(lm, g, double=True), mtc(lm, g, double=False)
+    assert not np.array_equal(double, single)          # (else this would prove nothing)
+    np.testing.assert_array_equal(mtc(lm, g), double)
+    np.testing.assert_array_equal(mtc(lm, g, matlab=True), mtc(lm, g, matlab=True, double=False))
+    monkeypatch.setattr(F, "MATLAB_LM_SINGLE", True)
+    np.testing.assert_array_equal(mtc(lm, g), single)
+    np.testing.assert_array_equal(mtc(lm, g, double=True), double)
+    monkeypatch.setattr(F, "MATLAB_LM_SINGLE", False)
+    nm = plan_for("gaussian", alg=NM)
+    np.testing.assert_array_equal(mtc(nm, g), mtc(nm, g, double=False))
+    dog = plan_for("gaussian-DoG-CSS", alg=NM, diffOfGamma=1.0)
+    d = TRUTH["gaussian-DoG-CSS"]
+    signed, literal = mtc(dog, d, literal_power=False), mtc(dog, d, literal_power=True)
+    assert np.isnan(literal).any() and not np.isnan(signed).any()
+    np.testing.assert_array_equal(mtc(dog, d), signed)
+    monkeypatch.setattr(M, "DOG_CSS_LITERAL_POWER", True)
+    np.testing.assert_array_equal(mtc(dog, d), literal)
+    np.testing.assert_array_equal(mtc(dog, d, literal_power=False), signed)
+
+
 # ----------------------------------------------------------------------------------------------
 # 4. the training amplitude
 # ----------------------------------------------------------------------------------------------
@@ -1118,13 +1154,22 @@ def _t_p_closed(t, df):
     return 1.0 - s * acc
 
 
+def _two_sided(t, df):
+    """corrected_t_test's p of t with df degrees of freedom (crossval._t_two_sided_p)."""
+    p, method = CV._t_two_sided_p(t, df)
+    assert method == "specfun.t_upper_tail"
+    return p
+
+
 def test_corrected_t_test():
+    from mrpytools.specfun import tcdf
     """Nadeau & Bengio's corrected resampled t test by hand: differences 0.02, 0.01, 0.03, 0 of
     4 folds -- mean 0.015, sample variance 0.0005/3, variance factor 1/4 + 1/3 (the default
     n_test/n_train of 4 equal folds; his 2/6 runs, 311/933 frames), t = 1.5213 (the plain t,
-    2.3238, times sqrt(0.25/0.5833)), 3 df; the p by the continued fraction against the closed
-    form, against t tables (two-sided 0.05 and 0.01 points), and in the far tail against
-    cancellation-free forms (df 1, 2); scipy where it imports."""
+    2.3238, times sqrt(0.25/0.5833)), 3 df; the p by specfun.t_upper_tail (mrpytools needs no
+    scipy) against the closed form, against t tables (two-sided 0.05 and 0.01 points), and in
+    the far tail against cancellation-free forms (df 1, 2); equal to 2 specfun.tcdf(-|t|, df) to
+    the bit for df > 1; scipy where it imports."""
     d = [0.02, 0.01, 0.03, 0.0]
     var = 0.0005 / 3
     t_hand = 0.015 / math.sqrt((0.25 + 1 / 3) * var)
@@ -1136,9 +1181,8 @@ def test_corrected_t_test():
                                                                                       rel=1e-5)
     assert out["t"] == pytest.approx(0.015 / math.sqrt(var / 4) * math.sqrt(0.25 / (7 / 12)))
     assert out["p"] == pytest.approx(_t_p_closed(t_hand, 3), rel=1e-12)
-    assert out["pMethod"] in ("scipy", "betacf") and 0.2 < out["p"] < 0.25
-    assert CV._t_two_sided_p_betacf(t_hand, 3) == pytest.approx(_t_p_closed(t_hand, 3),
-                                                                rel=1e-12)
+    assert out["pMethod"] == "specfun.t_upper_tail" and 0.2 < out["p"] < 0.25
+    assert _two_sided(t_hand, 3) == pytest.approx(_t_p_closed(t_hand, 3), rel=1e-12)
     # the sizes: runs or frames, scalars or per fold -- only the ratio of the means
     assert CV.corrected_t_test(d, 2, 6)["t"] == pytest.approx(t_hand, rel=1e-12)
     assert CV.corrected_t_test(d, [311] * 4, [933] * 4)["t"] == pytest.approx(t_hand,
@@ -1154,31 +1198,30 @@ def test_corrected_t_test():
                 ([0.1, 0.2], 0, 4), ([0.1, 0.2], 1, np.inf)):
         with pytest.raises(ValueError):
             CV.corrected_t_test(*bad)
-    # the continued fraction (mrpytools needs no scipy) against the closed forms and t tables
+    # specfun's tail (mrpytools needs no scipy) against the closed forms and t tables
     for df in (1, 2, 3, 4, 5, 7, 10, 30):
         for t in (0.0, 0.1, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0):
             want = _t_p_closed(t, df)
             if want > 1e-6:
-                assert CV._t_two_sided_p_betacf(t, df) == pytest.approx(want, rel=1e-10,
-                                                                        abs=1e-15)
+                assert _two_sided(t, df) == pytest.approx(want, rel=1e-10, abs=1e-15)
+            if df > 1:                  # (tcdf's own branch for df 1: MATLAB's Cauchy formula)
+                assert _two_sided(t, df) == min(1.0, 2.0 * tcdf(-t, df))
     for df, t, p in ((1, 12.7062047361747, 0.05), (2, 4.30265272974946, 0.05),
                      (3, 3.18244630528371, 0.05), (4, 2.77644510519779, 0.05),
                      (5, 2.57058183563631, 0.05), (10, 2.22813885198627, 0.05),
                      (30, 2.04227245630124, 0.05), (3, 5.84090930973337, 0.01)):
-        assert CV._t_two_sided_p_betacf(t, df) == pytest.approx(p, rel=1e-11)
+        assert _two_sided(t, df) == pytest.approx(p, rel=1e-11)
     for t in (10.0, 1e3, 1e6, 1e10):
         s = math.sqrt(2 + t * t)
-        assert CV._t_two_sided_p_betacf(t, 1) == pytest.approx((2 / math.pi) * math.atan(1 / t),
-                                                               rel=1e-13)
-        assert CV._t_two_sided_p_betacf(t, 2) == pytest.approx(2 / (s * (s + t)), rel=1e-13)
+        assert _two_sided(t, 1) == pytest.approx((2 / math.pi) * math.atan(1 / t), rel=1e-13)
+        assert _two_sided(t, 2) == pytest.approx(2 / (s * (s + t)), rel=1e-13)
     try:
         from scipy import stats
     except ImportError:
         return
     for df in (1, 3, 7, 30):
         for t in (0.3, 1.5213, 4.0, 40.0):
-            assert CV._t_two_sided_p_betacf(t, df) == pytest.approx(2 * stats.t.sf(t, df),
-                                                                    rel=1e-11)
+            assert _two_sided(t, df) == pytest.approx(2 * stats.t.sf(t, df), rel=1e-11)
 
 
 def test_run_differences_weighted_and_per_fold():
@@ -1399,7 +1442,7 @@ def test_prepare_cv_refusals():
 
 
 def test_fit_pool_with_the_folds_static():
-    """The driver's FitPool (2 spawned worker processes) fits a fold's voxels from fold.static()
+    """The FitPool (2 spawned worker processes) fits a fold's voxels from fold.static()
     and fold.tasks() as fold.fit does in this process -- the same numbers, as the driver's own
     test_pool_gives_the_same_numbers demands of 1 against N workers --; fit_results turns the
     workers' results into evaluate's arguments."""

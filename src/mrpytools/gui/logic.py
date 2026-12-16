@@ -21,10 +21,21 @@ import numpy as np
 
 from ..io.matfile import is_empty
 from ..core.mlr import mlr
+from ..core.paramsinfo import this_num2str
 from ..core.ui import report_error
 from ..mlab import mround
+# MATLAB's num2str (mlab's): the text the edit boxes beside the sliders show by default
+# (gui/widgets.py SliderEdit) -- mlrGuiSet writes the scan, slice, cortical depths, rotate and
+# tilt with num2str (0.123456 is '0.12346': an edit reads the text back). It writes the overlay
+# min / max, baseGamma and alpha with its thisNum2str (mlrGuiSet.m:754-760) -- core/paramsinfo.py
+# this_num2str, mrParamsDialog's, the same function: '%.6f' for a value that is no whole number,
+# num2str for one, NaN and Inf as MATLAB writes them (re-exported: gui.logic.this_num2str), which
+# gui/mainwindow.py gives only the overlay min / max boxes so far. (The window had its own copy,
+# num2str6, until 2026-12-16: NaN 'nan', Inf 'inf', 1e16 '10000000000000000' where MATLAB writes
+# 'NaN', 'Inf', '1e+16'.)
+from ..mlab import num2str  # noqa: F401  (re-exported: gui.logic.num2str)
 
-__all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
+__all__ = ["DISPLAY_MODES", "widget_state", "this_num2str", "clipping_labels", "mouse_coords",
            "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
            "interrogator_acts", "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords",
            "on_arrow_key", "registry_actions_state", "image_marks", "mouse_moved", "mouse_pressed"]
@@ -55,22 +66,6 @@ def _ints(x) -> list[int]:
     if is_empty(x):
         return []
     return [int(round(float(t))) for t in np.ravel(np.asarray(x, dtype=float))]
-
-
-def num2str6(value) -> str:
-    """mlrGuiSet's thisNum2str: '%.6f' for non-integers, plain integers otherwise."""
-    value = float(value)
-    if value % 1 != 0:
-        return f"{value:.6f}"
-    return str(int(value))
-
-
-def num2str(value) -> str:
-    """MATLAB num2str for a scalar (up to 4 decimals, trailing zeros dropped; e.g. 73.2558)."""
-    value = float(value)
-    if value % 1 == 0:
-        return str(int(value))
-    return f"{value:.4f}".rstrip("0").rstrip(".") if abs(value) >= 1 else f"{value:.4g}"
 
 
 # ----------------------------------------------------------------------------------------------
@@ -192,7 +187,7 @@ def overlay_minmax_state(v, clipping_overlay):
     hi = clip[1] if clip[1] % 1 == 0 else np.ceil(clip[1] * 1e6) / 1e6
     lo_s = min(max(lo, rng[0]), rng[1])           # clipToSlider
     hi_s = min(max(hi, rng[0]), rng[1])
-    return rng, lo_s, hi_s, num2str6(lo_s), num2str6(hi_s)
+    return rng, lo_s, hi_s, this_num2str(lo_s), this_num2str(hi_s)
 
 
 # ----------------------------------------------------------------------------------------------

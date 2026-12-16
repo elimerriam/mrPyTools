@@ -36,6 +36,7 @@ import numpy as np
 
 from ..io.matfile import MatStruct, is_empty
 from .base import compute_base
+from .basespace import flat_depths
 from .imgproc import edge_sobel
 from .overlay import add_base_overlays, compute_overlay
 
@@ -98,7 +99,7 @@ def disp_base(v, base_num: int, slice_index=None, slice_num=None, fig_color=None
     if coords is not None and coords.shape[3] > 1:
         cd = np.ravel(np.asarray(_vg(v, "corticalDepth", base_num), dtype=float))
         bins = int(get_pref("corticalDepthBins"))
-        depths = np.arange(bins) / (bins - 1)
+        depths = flat_depths(bins).ravel()             # refreshMLRDisplay.m:303, MATLAB's colon
         eps = np.finfo(float).eps
         sel = (depths >= cd[0] - eps) & (depths <= cd[-1] + eps)
         cur_coords = coords[:, :, :, sel].mean(axis=3)

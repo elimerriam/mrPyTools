@@ -563,6 +563,28 @@ def test_import_group_dialogs(two_sessions, headless_ui, monkeypatch):
     assert all(os.path.islink(b / "Raw" / "TSeries" / f) for f in added)
 
 
+def test_import_group_scan_list_writes_selectinlists_entries(two_sessions, headless_ui,
+                                                             monkeypatch):
+    """importGroupScans' scan list is selectInList(fromView,'scans',...) (importGroupScans.m:113):
+    a scan whose description is MATLAB's [] is '2:run02.nii (' -- sprintf takes the file name
+    for the first %s --, not '2: (run02.nii)' (the port's until 2026-12-16), which is what an
+    empty text description gives."""
+    vb, a, b = two_sessions
+    monkeypatch.setattr(headless_ui, "get_directory", lambda *a_, **k: str(a))
+    seen = {}
+
+    def select(title, items, pre=None, **k):
+        seen.update(items=list(items))
+        return None                                              # (Cancel)
+    monkeypatch.setattr(headless_ui, "select_from_list", select)
+    real = I.view_get
+    monkeypatch.setattr(I, "view_get", lambda view, what, *args: (
+        None if what == "description" and args[:1] == (2,) else
+        "" if what == "description" and args[:1] == (3,) else real(view, what, *args)))
+    assert I.import_group_scans(vb) is None
+    assert seen["items"] == ["1:scan1 (run01.nii)", "2:run02.nii (", "3: (run03.nii)", "All"]
+
+
 def test_import_group_refusals(two_sessions, headless_ui, tmp_path):
     vb, a, b = two_sessions
     assert I.import_group_scans(vb, path=str(tmp_path)) is None   # no mrSession.mat there

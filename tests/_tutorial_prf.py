@@ -17,7 +17,7 @@ path, and tests/test_tutorial_prf_further.py, its "Going further").
   afterwards (each script runs in a Python of its own; the tests run them in one process).
 * Transcriptions of what the fit sees: :func:`processed` (concatTSeries' processing of runs,
   test_tutorials' transcription of concatTSeries.m / eventRelatedHighpass.m), :func:`fit_series`
-  (the driver's per-voxel fits -- analysis/prf/driver.py ``_fit_voxels`` in its process pool --
+  (the driver's per-voxel fits -- analysis/prf/pool.py ``fit_task`` in its process pool --
   of given series with an analysis' stimulus, settings and prefit), :func:`parameter_sd` (the
   linearized standard deviations of the fitted parameters for a given noise level, from the
   model's Jacobian), :func:`null_r2` (the fits the analysis' fit gives series of noise processed
@@ -268,11 +268,12 @@ class AnalysisFit:
         self.model = M.prf_model_name(str(fp.rfType))
 
     def static(self, n):
-        return {"scan": 1, "groupName": "Concatenation", "stim": self.op,
-                "concatInfo": self.first.concatInfo, "prefit": self.first.prefit,
-                "fitTypeParams": self.fp, "n": int(n), "framePeriod": RET_TR, "junkFrames": 0.0,
-                "paramsInfo": self.first.paramsInfo, "matlab": self.matlab, "model": self.model,
-                "literalPower": False, "double": False, "lean": True}
+        from mrpytools.analysis.prf.pool import FitStatic
+        return FitStatic(stim=self.op, concat_info=self.first.concatInfo,
+                         prefit=self.first.prefit, params_info=self.first.paramsInfo,
+                         fit_type_params=self.fp, frame_period=RET_TR, junk_frames=0.0, scan=1,
+                         group_name="Concatenation", n=int(n), matlab=self.matlab,
+                         model=self.model, literal_power=False, double=False, lean=True)
 
     def fit(self, series, n_workers=2):
         """The fits of the rows of ``series`` (voxels x frames), as the driver fits a voxel:
@@ -288,7 +289,7 @@ class AnalysisFit:
         results = D.fit_pool(self.static(n), tasks, n_workers, cancelled=lambda: False)
         fits = [one for out, _msgs in results for one in out]
         assert len(fits) == n and all(f is not None for f in fits)
-        return np.array([f[4] for f in fits]), np.array([f[0] for f in fits])
+        return np.array([f.params for f in fits]), np.array([f.r2 for f in fits])
 
     def model_response(self, params, series):
         """pRFFit's getModelResponse: the model with ``params``, filtered as the concatenation

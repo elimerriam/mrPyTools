@@ -28,6 +28,7 @@ import numpy as np
 from ..core import memo
 from ..io.matfile import MatStruct, is_empty
 from ..mlab import mround
+from .basespace import flat_depths
 from .imgproc import interp2, interp3, rescale2rgb
 
 __all__ = ["compute_overlay", "mask_overlay", "get_overlay_box", "add_base_overlays"]
@@ -63,7 +64,9 @@ def _matlab_ndims(a) -> int:
 
 def _depth_selection(v, base_num, n_bins_present):
     bins = int(_pref("corticalDepthBins"))
-    depths = np.arange(bins) / (bins - 1) if bins > 1 else np.zeros(1)
+    # refreshMLRDisplay.m:303-304: corticalDepths = 0:1/(corticalDepthBins-1):1, MATLAB's colon
+    # (until 2026-12-16 k/(bins-1), which can differ by an ulp; the +-eps selection mostly hides it)
+    depths = flat_depths(bins).ravel()
     cd = np.ravel(np.asarray(_vg(v, "corticalDepth", base_num), dtype=float))
     eps = np.finfo(float).eps
     return (depths >= cd[0] - eps) & (depths <= cd[-1] + eps)

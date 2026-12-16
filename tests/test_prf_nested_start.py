@@ -52,6 +52,7 @@ from mrpytools.analysis.prf import gui as G
 from mrpytools.analysis.prf import hrflibrary as HL
 from mrpytools.analysis.prf import merge as MG
 from mrpytools.analysis.prf import models as M
+from mrpytools.analysis.prf import pool as P
 from mrpytools.analysis.prf import stimulus as S
 from mrpytools.core.mlr import close_session, mlr
 from mrpytools.core.view import view_get, view_set
@@ -915,22 +916,22 @@ def test_elliptical_auto_equals_off(tmp_path, prf_session_dir, app):
 
 
 def test_fit_pool_gives_the_in_process_numbers():
-    """The driver's FitPool (2 spawned worker processes) with a nested start in its static data
-    (the Gaussian's fitTypeParams, prefit -- written to the pool's folder as its own .npy --,
-    paramsInfo, concatInfo): the same results as driver._fit_voxels in this process, bit for bit
-    -- eight values per voxel, hrfIndex seventh, nestedStartWon eighth."""
+    """The FitPool (2 spawned worker processes) with a nested start in its static data
+    (pool.FitStatic's nested: the Gaussian's fitTypeParams, prefit -- written to the pool's
+    folder as its own .npy --, paramsInfo, concatInfo): the same results as pool.fit_task in
+    this process, bit for bit -- each voxel's VoxelFit with its hrf_index and
+    nested_start_won."""
     op, ci, mt, first, gt, gfirst = core(DNN, LM, LIB)
     rows = np.stack([gaussian_voxel(op, ci, LM, LIB, [-2.5, 2.5, 1.0], 3, 0.9, 12),
                      gaussian_voxel(op, ci, LM, LIB, [3.0, 1.0, 1.5], 8, 0.7, 2),
                      gaussian_voxel(op, ci, LM, LIB, [0.5, -4.0, 2.0], 14, 1.0, 3),
                      gaussian_voxel(op, ci, LM, LIB, [-1.0, 1.75, 1.25], 11, 0.9, 31)])
-    static = {"scan": 1, "groupName": "", "stim": op, "concatInfo": first.concatInfo,
-              "prefit": first.prefit, "fitTypeParams": mt, "n": 4, "framePeriod": 1.5,
-              "junkFrames": 0.0, "paramsInfo": first.paramsInfo, "matlab": False,
-              "model": None, "literalPower": False, "double": True, "lean": True,
-              "nested": {"fitTypeParams": gt, "prefit": gfirst.prefit,
-                         "paramsInfo": gfirst.paramsInfo, "concatInfo": gfirst.concatInfo,
-                         "model": M.GAUSSIAN_MODEL}}
+    static = P.FitStatic(stim=op, concat_info=first.concatInfo, prefit=first.prefit,
+                         params_info=first.paramsInfo, fit_type_params=mt, frame_period=1.5,
+                         junk_frames=0.0, scan=1, group_name="", n=4, matlab=False, model=None,
+                         literal_power=False, double=True, lean=True,
+                         nested=P.NestedGaussian(gt, gfirst.prefit, gfirst.paramsInfo,
+                                                 gfirst.concatInfo, M.GAUSSIAN_MODEL))
     ones = np.ones(4)
     tasks = [(np.arange(4)[s], ones[s], ones[s], ones[s], rows[s])
              for s in (slice(0, 2), slice(2, 4))]
@@ -940,20 +941,20 @@ def test_fit_pool_gives_the_in_process_numbers():
         done = pool.run(tasks, cancelled=lambda: False)
     won = []
     for task, (got, _msgs) in zip(tasks, done):
-        want, _ = D._fit_voxels(static, task)
+        want, _ = P.fit_task(static, task)
         for g, w in zip(got, want):
-            assert len(g) == len(w) == 8
+            assert g.hrf_index is not None and g.nested_start_won is not None
             for a, b in zip(g, w):
                 np.testing.assert_array_equal(a, b)
-            won.append(w[7])
+            won.append(w.nested_start_won)
     assert won[0] == 1.0 and set(won) <= {0.0, 1.0}
     got = CV.fit_results(done)
-    assert got[0][1] == done[0][0][0][6]
+    assert got[0][1] == done[0][0][0].hrf_index
     assert [len(one) for one in got] == [4] * 4 and [one[3] for one in got] == won
     # a warning the model's call gives for the voxel too (percentTSeries' negative mean) is
     # relayed once, not also for the voxel's Gaussian
     neg = -rows[:1]
-    res, msgs = D._fit_voxels(static, (np.arange(1), ones[:1], ones[:1], ones[:1], neg))
+    res, msgs = P.fit_task(static, (np.arange(1), ones[:1], ones[:1], ones[:1], neg))
     neg_warns = [m for kind, m in msgs if kind == "warn" and m.startswith("(percentTSeries)")]
     assert res[0] is not None and len(neg_warns) == 1, msgs
 
@@ -1029,7 +1030,7 @@ def test_continue_prefit_only_and_disagreeing_analyses(tmp_path, prf_session_dir
     a prefit-only run; not refused) -- fits the new voxels from the prefit, and saveAnalysis'
     Merge joins them (merge.check_models: the new analysis' prefitOnly), their nestedStartWon
     NaN. An analysis whose view and file disagree (the view's fitted without the nested start,
-    the file's with it) is refused before anything is computed (driver._continue_nested)."""
+    the file's with it) is refused before anything is computed (signature.Continuation.nested)."""
     from mrpytools.plugins import pRFv2
     pRFv2.register()
     root = str(tmp_path / "s")
@@ -1186,7 +1187,7 @@ def test_crossval_shares_the_gaussian_per_fold(monkeypatch):
 
 
 def test_crossval_pool_path():
-    """crossval through the driver's FitPool (fold.static(): each worker fits the voxel's Gaussian
+    """crossval through the FitPool (fold.static(): each worker fits the voxel's Gaussian
     on the fold's training runs, then the model from both starts) gives what fold.fit gives in
     this process, bit for bit; fit_results passes each voxel's nestedStartWon on as a fourth
     value, evaluate keeps it in the fold's result and combine_folds in its folds (a plan without
@@ -1203,7 +1204,7 @@ def test_crossval_pool_path():
         assert pool.executor is not None
         assert os.path.isfile(os.path.join(pool.folder, "nestedPrefitModelResponse.npy"))
         done = pool.run(fold.tasks(ys, chunk=1), cancelled=lambda: False)
-    assert pool.static is None                      # (let go on close: driver.FitPool.close)
+    assert pool.static is None                      # (let go on close: pool.FitPool.close)
     got = CV.fit_results(done)
     for k, y in enumerate(ys):
         want = fold.fit(y)
@@ -1219,7 +1220,7 @@ def test_crossval_pool_path():
     off = CV.prepare_cv(stim, ci, T.ftp(rfType="gaussian-css", hrfType=LIB, algorithm=LM),
                         **common)
     f0 = off.folds[0].prepare()
-    one = D._fit_voxels(f0.static(1), f0.tasks(ys[:1])[0])
+    one = P.fit_task(f0.static(1), f0.tasks(ys[:1])[0])
     got = CV.fit_results([one])
     assert len(got[0]) == 3 and "nestedStartWon" not in f0.evaluate(ys[0], *got[0])
     f0.release()

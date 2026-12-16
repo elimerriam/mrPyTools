@@ -681,7 +681,6 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     the canonical HRF). A stored voxel of such an analysis: getModelResponse with its hrfIndex
     (d.hrfIndex, else the overlay's; none: said, and None), the HRF panel that kernel, titled
     :data:`HRF_TITLE`."""
-    from ..analysis.prf.driver import OVERLAY_NAMES
     from ..analysis.prf.fit import pRFFit
     roi = list(roi or [])
     a = view_get(v, "analysis")
@@ -730,20 +729,23 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
         pa_fit = float(np.ravel(fit.polarAngle)[0])
         ov = _fit_model(fit, model, rf_type, matlab).overlay_values(
             np.asarray(fit.params, dtype=float).ravel(), pa_fit)
-        new = {"r2": fit.r2, "polarAngle": fit.polarAngle, "eccentricity": fit.eccentricity,
-               "rfHalfWidth": ov["rfHalfWidth"],
-               # (hrfType 'GLMsingle library': the fit's HRF; NaN for the canonical HRF -- Shift
-               # may have changed hrfType)
-               _HRF_INDEX: fit.hrfIndex if "hrfIndex" in fit else np.nan}
-        for name in OVERLAY_NAMES + tuple(own.extra_overlays) + (_HRF_INDEX,):
+        # (the analysis' overlays -- pRF.m's four, its model's own, hrfIndex -- from the pRF
+        #  per-voxel field table: a 'fit' field from the fit struct's field of that name --
+        #  hrfIndex NaN for the canonical HRF: Shift may have changed hrfType --, a 'model' field
+        #  from the fit's model's overlay_values -- NaN for one of the analysis' model that the
+        #  fit's model, asked again with Shift, does not have)
+        from ..analysis.prf import fields as prf_fields
+        for name in prf_fields.overlay_fields(own.extra_overlays, library=True):
+            field = prf_fields.FIELDS[name]
             old = _overlay_data(v, scan, name)
-            if name not in OVERLAY_NAMES and (old is None or is_empty(old)):
+            if field.which != "always" and (old is None or is_empty(old)):
                 continue                        # (an overlay the analysis lacks: a model's own,
                 #                                  hrfIndex)
             old = np.asarray(old, dtype=float)
             data = _as3d(old).copy()
-            data[xi, yi, zi] = float(np.ravel(new[name])[0]) if name in new else \
-                float(ov.get(name, np.nan))
+            value = (fit[name] if name in fit else np.nan) if field.source == "fit" else \
+                ov.get(name, np.nan)
+            data[xi, yi, zi] = float(np.ravel(value)[0])
             view_set(v, "overlayDataReplace", data.reshape(old.shape), name)
         mlr.refresh_display(view_get(v, "viewNum"))
         return None

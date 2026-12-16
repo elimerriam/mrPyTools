@@ -194,6 +194,7 @@ def test_num2str_sprintf_g_and_sprintf_i():
     # a scalar goes through num2str's %g branch: whole numbers exactly up to 16 digits, and
     # num2str(1e20) is '1e+20' (MATLAB R2025b, glmv2plots_check.m section N)
     assert n2s([]) == "" and n2s(np.array([[2.0]])) == "2" and n2s(1e20) == "1e+20"
+    assert n2s(None) == ""                                     # MATLAB's num2str([]) (not 'NaN')
     assert n2s(2.0 ** 53) == "9007199254740992"
     # at most 16 significant digits (MATLAB R2025b: num2str(1e15/3), anatomy_check section E)
     assert n2s(1e15 / 3) == "333333333333333.3" and n2s(123456789.123) == "123456789.123"
@@ -252,12 +253,30 @@ def test_num2str_follows_num2str_m():
     assert n2s(np.array([[0.5, 1], [2, 0.25]])) == "0.5" + " " * 11 + "1\n  2" + " " * 8 + "0.25"
 
 
+def test_sprintf_f():
+    """MATLAB's sprintf('%.<n>f', x): C's %f, NaN / Inf / -Inf as MATLAB writes them (Python's
+    'nan', 'inf' otherwise); the one copy of the four the port had (plot/plots.py's '%0.<n>f',
+    io/mlrimage.py's, the GLM_v2 interrogators' and glmPlot's, which give the same text)."""
+    assert mlab.sprintf_f(2 / 3, 4) == "0.6667" and mlab.sprintf_f(2 / 3) == "0.666667"
+    assert mlab.sprintf_f(-0.5, 0) == "-0" and mlab.sprintf_f(2.5, 0) == "2"      # (C's %.0f)
+    assert mlab.sprintf_f(np.nan, 3) == "NaN" and mlab.sprintf_f(np.inf, 1) == "Inf"
+    assert mlab.sprintf_f(-np.inf, 2) == "-Inf" and mlab.sprintf_f(np.float32(0.1), 2.0) == "0.10"
+    rng = np.random.default_rng(0)
+    for x in np.concatenate([rng.normal(0, 10, 200), rng.normal(0, 1e9, 50), [0.0, -0.0, 1e300]]):
+        for n in (0, 1, 2, 4, 6):
+            assert mlab.sprintf_f(x, n) == "%0.*f" % (n, x) == "%.*f" % (n, float(x))
+
+
 def test_as_row_and_as_floats():
     for x in ([1, 2, 3], (1.0, 2.0, 3.0), range(1, 4), np.array([1, 2, 3]),
               np.array([[1.0], [2], [3]])):
         r = as_row(x)
         assert r.dtype == np.float64 and r.shape == (1, 3) and r.tolist() == [[1, 2, 3]]
     assert as_row([]).shape == (1, 0) and as_row(range(1, 1)).shape == (1, 0)
+    # MATLAB's [] (None) is an empty row too -- np.asarray(None, dtype=float) is NaN, which made
+    # it [[NaN]] until 2026-12-16 (num2str(as_row(None)) wrote 'NaN' where num2str([]) is '')
+    assert as_row(None).shape == (1, 0) and as_row(None).dtype == np.float64
+    assert mlab.num2str(as_row(None)) == ""
     assert as_row(5).shape == (1, 1)
     a = np.array([[1.0, 2.0]])
     assert np.shares_memory(as_row(a), a)          # like np.asarray: no copy
@@ -367,6 +386,25 @@ def test_matlab_colormaps():
         assert f().shape == (256, 3) and f(5).shape == (5, 3)
     from mrpytools.core import mlrutil
     assert mlrutil.jet is mlab.jet and mlrutil.color2rgb is cm.color2rgb
+
+
+def test_brighten_is_matlabs_and_the_one_copy():
+    """MATLAB's brighten(map, beta): map.^(1 - min(1-sqrt(eps), beta)) brightens, map.^(1/(1 +
+    max(-1+sqrt(eps), beta))) darkens. mrFlatViewer (plot/viewers.py, brighten(gray, -0.5)) and
+    selectCropRegion (plot/cropregion.py, colormap(gray); brighten(0.6)) share mlab's -- they
+    had a copy each."""
+    from mrpytools.plot import cropregion, viewers
+    g = mlab.gray(256)
+    np.testing.assert_array_equal(mlab.brighten(g, 0.6), g ** 0.4)          # 1 - 0.6 == 0.4
+    np.testing.assert_allclose(mlab.brighten(g, -0.5), g ** 2)
+    np.testing.assert_array_equal(mlab.brighten(g, 0), g)
+    seps = np.sqrt(np.finfo(float).eps)
+    np.testing.assert_array_equal(mlab.brighten(g, 1.0), g ** seps)        # beta clipped below 1
+    np.testing.assert_array_equal(mlab.brighten(g, -1.0), g ** (1 / seps))
+    assert mlab.brighten([[0.25, 0.5, 1.0]], 0.5).shape == (1, 3)
+    assert viewers.brighten is mlab.brighten
+    cropregion._BRIGHT = None
+    np.testing.assert_array_equal(cropregion._brightened_gray(), g ** 0.4)
 
 
 # ------------------------------------------------------------------------- colormap call paths

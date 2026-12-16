@@ -548,3 +548,117 @@ ask for it to assert on `headless_ui.calls` / `.warnings` / `.messages`, or assi
 `mlr.warn = ...` / monkeypatch the hooks -- nothing needs restoring by hand. A test fails if an
 error was reported through `mlr.ui` and it did not clear `headless_ui.errors`. The MATLAB comparison
 for Phase 1 is driven by `validation/phase1_check.m` (written after the ports).
+
+## Layers, and the two ratchet tests
+
+The package is layered (design review, notes/07 item 4); a module imports only its own layer and
+the layers below it -- **function-level imports included** (they are how the cycles hid). Lowest
+first:
+
+| layer | what | why there |
+|---|---|---|
+| 0 base | the package itself, `mlab`, `specfun` | MATLAB's built-ins and special functions on numpy alone |
+| 1 combine | the MATLAB expression evaluator (`mexpr`, `builtins`) and the combine functions | on mlab/specfun only; core's str2num and getArgs evaluate MATLAB expressions with it |
+| 2 io | file formats | |
+| 3 core | session and view model, viewGet/viewSet, prefs, transforms, `mlr.ui`, jobs -- **and plot/figure.py, plot/scene3d.py, with `plot/__init__.py`** | core/ui.py shows FigureSpecs and Scenes, and every layer builds them; importing either runs `plot/__init__.py` first (an entry `plot.__init__` in `LAYERS`) |
+| 4 render, roi, flatmesh | display pipeline, ROI operations, flat maps | |
+| 5 plugins | the analysis registry and the plugins | reconcile, the interrogators and the window read the registry; a registration names anything higher as a `'package.module:attribute'` string |
+| 6 edit | Edit / File commands, saving | analyses save through edit/filesave.py |
+| 7 analysis | the analyses | |
+| 8 plot | Plots menu, interrogators, viewers | they read the analyses' results |
+| 9 gui, align, cli | the Qt window, mrAlign, the terminal command | |
+
+Modules of one layer may import each other. **tests/test_layering.py** reads the import graph
+with `ast` (no module imported, ~0.8 s; one test checks the model against what Python loads, in a
+fresh process). An edge is every import of one module of the package by another:
+
+* every `import` / `from ... import` statement, at module level and inside functions, also
+  under `if TYPE_CHECKING:`;
+* a call of an importer -- `importlib.import_module`, `__import__` (the builtin, importlib's,
+  builtins', `__builtins__['__import__']`), `pkgutil.resolve_name`, `runpy.run_module`, under any
+  alias -- with a string literal: `importlib.import_module('mrpytools.gui.show')` is an import of
+  gui/show.py (cli.py's subcommands import the window so, within their own layer);
+* an attribute chain on a package bound by an import (`import mrpytools`, then
+  `mrpytools.gui.show.f()`).
+
+Each edge records whether its imports run when the module is imported -- at module level, or in
+a function the module itself calls then (`_load()` at module level, a decorator, the `__init__`
+of a class instantiated there) -- or only when a function first runs. The test fails on any
+import that goes up, except the pairs in its `ALLOWED_UPWARD` -- the 57 that existed when the test
+was written (2026-12-15), each with where its imports may sit and why: 30 MODULE (at module
+level too) and 27 FUNCTION (only inside functions: the importer loads without the higher layer;
+such a pair that gains a module-level import fails -- `from ..gui.show import *` at the top of
+analysis/dispoverlay.py passed the first version of the test, and the module then failed to
+import without PySide6). Among them: 38 io -> core (io's session-level readers use mlr's
+messages, prefs, core/mlrutil.py's file-name helpers and the view: loadTSeries, loadAnat,
+loadROITSeries), reconcile's feval from core and edit (notes/07 moves reconcile into the model
+layer), five analysis -> plot viewers, core -> plugins (two), and a few more.
+
+Three more lists guard what imports run implicitly:
+
+* **packages** -- importing `a.b.c` runs `a/__init__.py` and `a/b/__init__.py` first. Every
+  import reaches the `__init__` files above the module it names; one in a higher layer than that
+  module (`plot/__init__.py` above plot/figure.py) fails, so it is placed with the module and checked
+  as any module. A package `__init__` that imports modules at module level loads them with every
+  module of the package: `EAGER_INITS` lists those `__init__` files (3: flatmesh, plugins,
+  analysis/glmv2, each re-exporting its own subsystem). `combine/__init__.py`, whose re-exports made
+  core's lazy `from ..combine import builtins` (str2num, getArgs) load combine/functions.py and its
+  two upward imports, re-exports through a module `__getattr__` since 2026-12-16;
+* **names the test cannot read** -- an importer given a variable or an expression
+  (`importlib.import_module(name)`, an f-string), or passed around (`f =
+  importlib.import_module`, `getattr(importlib, 'import_module')`), is allowed only in the modules
+  `DYNAMIC_IMPORTS` lists (4: plugins/registry.py -- the registrations' `'module:attribute'`
+  strings and the plugins' modules --, core/view.py's HANDLER_MODULES, core/cpus.py's worker
+  start, analysis/prf/pool.py's FIT_SWITCHES); in those, every string that is exactly the name of
+  a module of the package counts as an import of it;
+* **import-time reach** -- importing a module loads its module-level imports, theirs, and so on.
+  Only the modules `IMPORT_REACH` lists load a higher layer that way (19: the ten io readers with a
+  MODULE pair to core, core/roi_coords.py, core/viewset_analysis.py and core/viewset_session.py,
+  five edit modules, analysis/motioncompgui.py), through a MODULE pair of their own or one further
+  down the chain; a module-level import of one of them from anywhere else -- also from its own
+  layer -- fails, so a MODULE pair's reach cannot grow unseen.
+
+Not followed: code run from a string (`exec`), files loaded by path (importlib.util -- the user's
+combine and ROI-transform functions, no modules of the package), lookups in `sys.modules`.
+
+**tests/test_mlab_rule.py** does the same for MATLAB-helper copies. A name MATLAB's helpers have
+been re-implemented under (`HELPERS`: `_round`/`round_`/`mround`, `num2str`/`_num2str`,
+`num2str_row`, `int2str`, `_colon`/`colon`/`mcolon`, `mat2str`, `nanmean`, `brighten`, `_betacf`,
+`_num`, `thisNum2str`/`this_num2str`/`num2str6`, `str2double`, `sprintf_f`, `isempty` -- most with
+a leading-underscore twin), bound anywhere in a module outside mlab.py and specfun.py, fails: a
+`def` or `class` at any depth (a staticmethod, a nested function, a fallback under `try` /
+`except`), any assignment (`mround = np.round`, `num2str = functools.partial(...)`, a tuple, a
+lambda, a loop or `with` target), any import (`from numpy import round as mround`) -- unless it is
+the helper's home (`HELPERS` names one per name: mlab.mround, ..., combine.mexpr.mat2str,
+core.paramsinfo.this_num2str, io.matfile.is_empty), binds the home's function (`from ..mlab import
+num2str`, also through a re-export, or `_round = mlab.mround`), reuses an allowed copy (`from
+.mexpr import _num`), or is in `ALLOWED_COPIES` (35 on 2026-12-16: 29 `_num` -- 26 scalar
+converters, each with its own default, and three other functions of that name --, two wrappers of
+mlab.num2str, edit/imports.py's dimension text, a wrapper of mat2str, and glmPlot's and the GLM_v2
+interrogators' `sprintf_f`, which are mlab.sprintf_f and wait to be replaced by it). Every module
+whose text holds a watched name as a word is parsed (~1 s). On 2026-12-16 the wider scan replaced
+averageTSeriesGUI's str2double (Python's float(): '1_0' read as 10, '1,000' and '0x10' refused), the
+window's overlay Min/Max thisNum2str ('nan', 'inf', '10000000000000000'), two `sprintf_f` copies
+and mrAlign's two `isempty` copies by the shared helpers, and renamed gui/panellayout.py's pixel
+rounding (`floor(x + 0.5)`, not MATLAB's round) `_round_half_up`.
+
+All these lists are ratchets -- they only shrink:
+
+* A new upward import or a new copy fails with what it is and how to fix it. Fix it rather than
+  list it: import from a lower layer or move the code down to the lowest layer that uses it
+  (MATLAB's built-ins into mlab.py, tested in tests/test_mlab.py); pass a function in (a callback,
+  an `mlr.ui` hook) instead of importing the higher layer; name a registration's function as a
+  `'package.module:attribute'` string. A function that follows another rule on purpose gets
+  another name. Only when none of that is possible yet, add the pair with a comment saying why
+  (a FUNCTION pair when its imports are inside functions only).
+* When an upward import or a copy goes, the test fails until its entry is deleted ("the list only
+  shrinks") -- delete it in the same change; a MODULE pair whose imports are all inside functions
+  now must become FUNCTION.
+* A new package goes into `LAYERS` where its imports and its users place it (the test fails
+  until it has a layer); a module that belongs to another layer than its package -- like
+  plot/figure.py -- gets an entry of its own there, and so does that package's `__init__`.
+* Imports by string are edges like any other: an importer's call with a literal name, an
+  attribute chain on a bound package. **The one sanctioned way up is the plugin registry's
+  `'package.module:attribute'` strings** (plugins/registry.py `resolve`), imported by name when
+  first used. A module name in a variable is allowed only in `DYNAMIC_IMPORTS`' modules: write the
+  name into the call instead, where the test can read it.

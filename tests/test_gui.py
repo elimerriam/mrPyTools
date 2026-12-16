@@ -632,7 +632,8 @@ def _background_tsstats(win, monkeypatch, compute=None, slices=2):
     saved, jobs, threads = [], [], []
     _allow_session_writes()
     monkeypatch.setattr("mrpytools.edit.filesave.save_analysis", lambda *a, **k: saved.append(1))
-    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1])       # the scan dialog
+    # the scan dialog: timeSeriesStats' selectInList (core/selectinlist.py, since 2026-12-16)
+    monkeypatch.setattr(mlr.ui, "select_from_list", lambda title, items, pre=None, **k: [1])
     real_prepare, real_compute = S.prepare_time_series_stats, S.compute_time_series_stats
 
     def prepare(v, params, **kw):

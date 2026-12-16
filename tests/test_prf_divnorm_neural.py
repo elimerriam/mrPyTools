@@ -26,7 +26,7 @@ Norm_Iso2DGaussianModel's -- in pRFv2's machinery:
    prefit's responses are all finite;
 7. pRFFit end to end: a noise-free voxel made with divNorm-neural comes back (levenberg-marquardt,
    both HRF types) with r2 = 1 to rounding and the identified quantities -- x, y, the two widths,
-   gs/dc and ac/gc -- of the truth; the verbose line is divNorm's; the driver's FitPool (2 worker
+   gs/dc and ac/gc -- of the truth; the verbose line is divNorm's; the FitPool (2 worker
    processes) gives the in-process fits' numbers, bit for bit.
 
 Tolerances: bit for bit where the code computes the same numbers (3, the pool); 1e-12 of the
@@ -54,6 +54,7 @@ from mrpytools.analysis.prf import hrflibrary as HL
 from mrpytools.analysis.prf import lean as L
 from mrpytools.analysis.prf import merge as MG
 from mrpytools.analysis.prf import models as M
+from mrpytools.analysis.prf import pool as P
 from mrpytools.analysis.prf import stimulus as S
 from mrpytools.analysis.prf.hrf import get_canonical_hrf
 from mrpytools.core.mlr import close_session, mlr
@@ -612,10 +613,11 @@ def test_noise_free_fit_recovers_the_truth(hrf):
 
 
 def test_fit_pool_gives_the_in_process_numbers():
-    """The driver's FitPool (2 spawned worker processes) fits divNorm-neural voxels with the
-    library (levenberg-marquardt) from the scan's static data as driver._fit_voxels does in this
-    process: the same r2, polar angle, eccentricity, std, params, r and hrfIndex, bit for bit;
-    the static data's fitTypeParams name the rfType, which alone tells the workers the model."""
+    """The FitPool (2 spawned worker processes) fits divNorm-neural voxels with the library
+    (levenberg-marquardt) from the scan's static data (pool.FitStatic) as pool.fit_task does in
+    this process: the same r2, polar angle, eccentricity, std, params, r and hrfIndex, bit for
+    bit; the static data's fitTypeParams name the rfType, which alone tells the workers the
+    model."""
     stim, ci = bar_stim_and_ci()
     op = M.prepare_stim(stim, double=True)
     f0 = first_call(op, ci, LM, LIB)
@@ -625,11 +627,12 @@ def test_fit_pool_gives_the_in_process_numbers():
     rows += [voxel(op, ci, LM, LIB, [-3.0, 2.0, 2.0, 5.0, 1.0, 1.0, 10.0, 100.0], k=14)
              + rng.normal(0, 1.0, op.n_frames(1)) for _ in range(2)]
     rows = np.stack(rows)
-    static = {"scan": 1, "groupName": "", "stim": op, "concatInfo": f0.concatInfo,
-              "prefit": f0.prefit, "fitTypeParams": ftp(rfType=DNN, algorithm=LM, hrfType=LIB),
-              "n": rows.shape[0], "framePeriod": 1.5, "junkFrames": 0.0,
-              "paramsInfo": f0.paramsInfo, "matlab": False, "model": None,
-              "literalPower": False, "double": True, "lean": True}
+    static = P.FitStatic(stim=op, concat_info=f0.concatInfo, prefit=f0.prefit,
+                         params_info=f0.paramsInfo,
+                         fit_type_params=ftp(rfType=DNN, algorithm=LM, hrfType=LIB),
+                         frame_period=1.5, junk_frames=0.0, scan=1, group_name="",
+                         n=rows.shape[0], matlab=False, model=None, literal_power=False,
+                         double=True, lean=True)
     ones = np.ones(rows.shape[0])
     tasks = [(np.arange(4)[s], ones[s], ones[s], ones[s], rows[s])
              for s in (slice(0, 2), slice(2, 4))]
@@ -637,13 +640,14 @@ def test_fit_pool_gives_the_in_process_numbers():
         assert pool.executor is not None                     # (two processes, not this thread)
         done = pool.run(tasks, cancelled=lambda: False)
     for task, (got, _msgs) in zip(tasks, done):
-        want, _ = D._fit_voxels(static, task)
+        want, _ = P.fit_task(static, task)
         assert len(got) == len(want) == 2
         for g, w in zip(got, want):
-            assert len(g) == len(w) == 7                     # (with the library's hrfIndex)
+            # (with the library's hrfIndex; no nested start)
+            assert g.hrf_index is not None and g.nested_start_won is None
             for a, b in zip(g, w):
                 np.testing.assert_array_equal(a, b)
-            assert np.isfinite(w[0]) and w[0] > 0.5 and 1 <= w[6] <= 20
+            assert np.isfinite(w.r2) and w.r2 > 0.5 and 1 <= w.hrf_index <= 20
 
 
 # ----------------------------------------------------------------------------------------------

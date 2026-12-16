@@ -18,6 +18,7 @@ import pytest
 
 from mrpytools.analysis.prf import driver as D
 from mrpytools.analysis.prf import merge as MG
+from mrpytools.analysis.prf import pool as P
 from mrpytools.analysis.prf import stimulus as S
 from mrpytools.core.jobs import Cancelled, check_cancelled
 from mrpytools.core.mlr import close_session, mlr, open_session
@@ -332,7 +333,8 @@ def test_driver_on_mini_session(tmp_path, prf_session_dir):
     assert check_analysis_struct(a) == []
     assert a.name == "pRF" and a.type == "pRFAnal" and a.guiFunction == "pRFGUI"
     assert list(d.keys()) == ["ver", "linearCoords", "params", "stim", "stimX", "stimY",
-                              "stimT", "concatInfo", "paramsInfo", "r", "canonicalModel", "r2"]
+                              "stimT", "concatInfo", "paramsInfo", "r", "canonicalModel",
+                              "mrpytoolsProvenance", "r2"]
     assert d.ver == 1.0 and d.params.shape == (3, 12) and d.r.shape == (12, 1)
     assert list(d.linearCoords.ravel()) == [1, 7, 4, 10, 2, 8, 5, 11, 3, 9, 6, 12]
     assert d.concatInfo.isConcat is False and d.canonicalModel is not None
@@ -803,7 +805,7 @@ def dog_session(tmp_path, monkeypatch, n_vox=4):
         data[k, 0, 0] = 100 + 2 * resp / resp.max()
     v = make_session(str(tmp_path / "dog"), [data], junk=0, tr=1.5, monkeypatch=monkeypatch)
     # (the reader's struct by default: x / y at the pixel centres, which it says -- what a
-    # continued analysis' d.stim tells the driver: driver._continue_coordinates)
+    # continued analysis' d.stim tells the driver: signature.Continuation.grid)
     stim[S.COORDINATES_FIELD] = S.PIXEL_CENTRES
     monkeypatch.setattr(S, "get_stim", lambda *a, **k: [stim])
     warns, said = [], []
@@ -848,13 +850,13 @@ def matlab_made_dog_css(v, monkeypatch, coords=((1, 1, 1), (2, 1, 1))):
 def _spy_spawn(monkeypatch):
     """Record each worker pool the driver starts (the processes' number): a list."""
     spawned = []
-    real = D._spawn_executor
+    real = P._spawn_executor
 
     def spawn(n, static_file, *a, **k):
         spawned.append(n)
         return real(n, static_file, *a, **k)
 
-    monkeypatch.setattr(D, "_spawn_executor", spawn)
+    monkeypatch.setattr(P, "_spawn_executor", spawn)
     return spawned
 
 
@@ -909,7 +911,9 @@ def test_workers_get_the_precision_and_the_power(tmp_path, monkeypatch):
     single-precision 'levenberg-marquardt') and models.DOG_CSS_LITERAL_POWER (pRF_DoG_CSS's power
     as its file writes it, NaN where MATLAB's is complex). Two workers (one voxel a task: the
     processes start) give one worker's numbers, and the switches change the numbers (else the
-    comparison would prove nothing)."""
+    comparison would prove nothing). (Here the values equal the switches, which the scan's
+    snapshot carries as well: that the values themselves reach every fit -- also where the
+    switches say otherwise -- is test_prf_pool.py's test_explicit_choices_reach_every_fit.)"""
     from mrpytools.analysis.prf import fit as F
     from mrpytools.analysis.prf import models as M
     v, _warns, _said = dog_session(tmp_path, monkeypatch)
@@ -971,6 +975,31 @@ def test_dog_css_lm_from_a_parameter_on_its_bound(tmp_path, monkeypatch):
     monkeypatch.setattr(O, "MATLAB_QUAD1D", True)
     with pytest.raises(ArithmeticError, match="trdog/quad1d"):
         D.pRF(v, lm, n_workers=1, save=False)
+
+
+def test_quad1d_switch_reaches_the_worker_processes(tmp_path, monkeypatch):
+    """optim.MATLAB_QUAD1D set alone (without matlab=True) is a module switch of this process: the
+    scan's static data (pool.FitStatic) carry its value to the worker processes, which set it for
+    themselves, so that the 'gaussian-DoG-CSS' levenberg-marquardt fit reaching quad1d's sign(0)
+    case (test_dog_css_lm_from_a_parameter_on_its_bound) stops with MATLAB's error in two worker
+    processes (one voxel a task: they start) as in one -- before 2026-12-15 the processes, which
+    import optim afresh, took the port's reflected step and fitted every voxel. With the switch
+    off both fit every voxel, with the same numbers."""
+    from mrpytools.analysis.prf import optim as O
+    v, _warns, _said = dog_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 1)
+    spawned = _spy_spawn(monkeypatch)
+    lm = quick_params(v, [1], rfType=DOG, diffOfGamma=1.0, algorithm="levenberg-marquardt")
+    monkeypatch.setattr(O, "MATLAB_QUAD1D", True)
+    for nw in (1, 2):
+        with pytest.raises(ArithmeticError, match="trdog/quad1d"):
+            D.pRF(v, lm, n_workers=nw, save=False)
+    assert spawned == [2] and multiprocessing.active_children() == []
+    monkeypatch.setattr(O, "MATLAB_QUAD1D", False)
+    one, two = (D.pRF(v, lm, n_workers=nw, save=False) for nw in (1, 2))
+    assert spawned == [2, 2]
+    assert np.all(np.isfinite(np.asarray(one.params)))
+    np.testing.assert_array_equal(one.params, two.params)
 
 
 def test_continue_a_matlab_made_dog_css_analysis(tmp_path, monkeypatch):
@@ -1516,14 +1545,17 @@ def _scan_pool_input(tmp_path, monkeypatch):
 
 
 def _assert_same_fits(a, b):
-    """Two lists of _fit_voxels results (per task: the voxels' results, the messages) equal."""
+    """Two lists of pool.fit_task results (per task: the voxels' VoxelFits, the messages)
+    equal."""
     assert len(a) == len(b)
     for (ra, ma), (rb, mb) in zip(a, b):
         assert ma == mb and len(ra) == len(rb)
         for x, y in zip(ra, rb):
             assert (x is None) == (y is None)
             for u, w in zip(x or (), y or ()):
-                np.testing.assert_array_equal(u, w)
+                assert (u is None) == (w is None)
+                if u is not None:
+                    np.testing.assert_array_equal(u, w)
 
 
 def test_workers_blas_threads(tmp_path, monkeypatch):
@@ -1566,7 +1598,7 @@ def test_workers_blas_threads(tmp_path, monkeypatch):
             assert len(multiprocessing.active_children()) == 2
         assert len(at_start) == 2 and at_start == [before] * 2
         assert seen == [before] * 4 and env() == before
-        _assert_same_fits(got, [D._fit_voxels(static, t) for t in tasks[:4]])
+        _assert_same_fits(got, [P.fit_task(static, t) for t in tasks[:4]])
         assert all(s["numpy_loaded_at_start"] is False for s in states), states
         return [s["env"] for s in states]
 
@@ -1599,7 +1631,7 @@ def test_fit_pool_raises_the_first_failed_task_at_once():
     executor = pool.executor = Executor()
 
     def batch(n, on_done=None):
-        b = D._Batch([None] * n, on_done, local=False)
+        b = P._Batch([None] * n, on_done, local=False)
         futures = [cf.Future() for _ in range(n)]
         for k, f in enumerate(futures):
             b.index[f] = k
@@ -1640,7 +1672,7 @@ def test_fit_pool_batches(tmp_path, monkeypatch):
     import concurrent.futures as cf
     import threading
     static, tasks = _scan_pool_input(tmp_path, monkeypatch)
-    one = [D._fit_voxels(static, t) for t in tasks]
+    one = [P.fit_task(static, t) for t in tasks]
     ended = []
     me = threading.get_ident()
 
@@ -1735,13 +1767,14 @@ def _assert_same_struct(a, b):
             np.testing.assert_array_equal(a[k], b[k], err_msg=k)
 
 
-def _sequential_fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params, r,
-                           vals, lin_all, state, msgs, progress, cancelled, done_before, total,
-                           t0):
-    """driver._fit_blocks as it was before the read-ahead (2026-12-02), statement by statement:
-    each block sorted in place, read, fitted (FitPool.run: the pool waits at the block's end),
-    its results and messages, its canonical model -- the reference of the order of everything
-    that shows."""
+def _sequential_fit_blocks(fits, pool, run):
+    """driver._fit_blocks as it was before the read-ahead (2026-12-02), statement by statement
+    (the scan's state in driver._ScanFits, the run's in driver._Run since 2026-12-15): each block
+    sorted in place, read, fitted (FitPool.run: the pool waits at the block's end), its results
+    and messages, its canonical model -- the reference of the order of everything that shows."""
+    job, sj, msgs, static, state = run.job, fits.sj, fits.say, fits.static, run.state
+    x, y, z, n, t0, cancelled = fits.x, fits.y, fits.z, fits.n, fits.t0, run.cancelled
+    vals, raw_params, r, lin_all = fits.vals, fits.raw_params, fits.r, fits.lin_all
     canonical = None
     for block_start in range(0, n, D.BLOCK_SIZE):
         check_cancelled(cancelled)
@@ -1778,9 +1811,9 @@ def _sequential_fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, 
                 if one is None:
                     continue
                 vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i], \
-                    vals["rfHalfWidth"][i], p, rr = one
-                raw_params[:, i] = p[:n_params]
-                r[i, :] = rr[:n_runs]
+                    vals["rfHalfWidth"][i], p, rr = one[:6]
+                raw_params[:, i] = p[:fits.n_params]
+                r[i, :] = rr[:fits.n_runs]
         msgs.disp(D._header())
         msgs.disp("(pRF) Fitting %i voxels took %s." % (n, D.elapsed_text(time.time() - t0)))
         msgs.disp(D._header())
@@ -1898,18 +1931,22 @@ def _spy_submits(monkeypatch):
     return submits
 
 
-def _held_fit(task):
+#: pool.fit_task itself (_hold_fits replaces the module's name in this process)
+_FIT_TASK = P.fit_task
+
+
+def _held_fit(static, task):
     """(Run in a worker process, which imports this module to unpickle it: a test's stand-in
-    for driver._worker_fit, which FitPool submits -- _hold_fits.) Leaves the file '<first
-    voxel>_<process id>' in $MRPY_TEST_HELD_FITS -- this process is in this task -- and holds
-    the task until the file 'go' is there (20 s at most), then fits: a fit going on for as long
-    as a test needs to Cancel it or kill its process."""
+    for pool.fit_task, the worker function FitPool submits by default -- _hold_fits.) Leaves the
+    file '<first voxel>_<process id>' in $MRPY_TEST_HELD_FITS -- this process is in this task --
+    and holds the task until the file 'go' is there (20 s at most), then fits: a fit going on for
+    as long as a test needs to Cancel it or kill its process."""
     folder = os.environ["MRPY_TEST_HELD_FITS"]
     open(os.path.join(folder, "%i_%i" % (int(task[0][0]), os.getpid())), "w").close()
     end = time.time() + 20
     while time.time() < end and not os.path.exists(os.path.join(folder, "go")):
         time.sleep(0.01)
-    return D._worker_fit(task)
+    return _FIT_TASK(static, task)
 
 
 def _hold_fits(tmp_path, monkeypatch):
@@ -1919,7 +1956,7 @@ def _hold_fits(tmp_path, monkeypatch):
     folder = tmp_path / "held"
     folder.mkdir()
     monkeypatch.setenv("MRPY_TEST_HELD_FITS", str(folder))
-    monkeypatch.setattr(D, "_worker_fit", _held_fit)
+    monkeypatch.setattr(P, "fit_task", _held_fit)
 
     def begun():
         return sorted(tuple(int(s) for s in name.split("_"))

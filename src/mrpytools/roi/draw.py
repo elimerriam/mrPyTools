@@ -184,10 +184,14 @@ def _flat_mask_space(v, mask, scan, base_num):
     grid at every cortical depth bin. Returns (mask (rows, cols, bins) with NaN -> 0,
     coords (rows, cols, bins, 3) = the base coordinates of each flat voxel)."""
     from ..core.prefs import get_pref
+    from ..mlab import mcolon
     from ..render.imgproc import interp3, mr_im_rotate
     bins = int(get_pref("corticalDepthBins"))
     rotate = float(view_get(v, "rotate") or 0)
-    cm = view_get(v, "baseCoordMap", base_num, np.arange(bins) / (bins - 1) if bins > 1 else np.zeros(1))
+    # getBaseSpaceOverlay's depths, 0:1/(depthBins-1):1 with MATLAB's colon (render/basespace.py
+    # flat_depths; one bin: 0:Inf:1 = 0)
+    depths = mcolon(0, 1 / (bins - 1) if bins != 1 else np.inf, 1)
+    cm = view_get(v, "baseCoordMap", base_num, depths)
     if is_empty(cm):
         raise RuntimeError("(drawROI) no coordMap for this flat map")
     c = np.asarray(cm.coords, dtype=float)
@@ -198,7 +202,11 @@ def _flat_mask_space(v, mask, scan, base_num):
                             axis=2) for a in (x0, y0, z0))
     else:
         x, y, z = x0, y0, z0
-    xform = np.round(np.asarray(view_get(v, "base2scan", scan, None, base_num), dtype=float) / 1e-7) * 1e-7
+    # getNewSpaceOverlay.m:30-31: the xform rounded to the 7th decimal with MATLAB's round (halves
+    # away from zero: a translation of 2.5e-7 is 3e-7; numpy's round, here until 2026-12-16, made
+    # it 2e-7), as plot/roibaseoverlay.py rounds it
+    base2scan = np.asarray(view_get(v, "base2scan", scan, None, base_num), dtype=float)
+    xform = mround(base2scan / 1e-7) * 1e-7
     out = np.full(x.shape, np.nan)
     m = np.asarray(mask, dtype=float)
     for d in range(x.shape[2]):

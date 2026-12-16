@@ -1354,3 +1354,21 @@ def test_example_session_coranal(coranal_view):
         with np.errstate(invalid="ignore"):
             ok &= ((arr >= c[0]) & (arr <= c[1])) | np.isnan(arr)
     np.testing.assert_array_equal(masked, np.where(ok, ph, np.nan))
+
+
+def test_the_package_re_exports_lazily():
+    """combine/__init__.py's names (combine.register_combine_function -- docs/differences/menus.md
+    --, combine.evaluate, ...) are the modules' own objects, imported when first asked for (a
+    module __getattr__: core's str2num and getArgs import builtins / mexpr without loading
+    functions.py -- tests/test_layering.py checks that in a fresh process); a name it does not
+    re-export is an AttributeError; ``from mrpytools.combine import *`` gives __all__."""
+    import mrpytools.combine as C
+    assert C.register_combine_function is F.register_combine_function
+    assert C.COMBINE_FUNCTIONS is F.COMBINE_FUNCTIONS and C.evaluate is M.evaluate
+    assert C.MatlabExprError is M.MatlabExprError and C.parse_arguments is M.parse_arguments
+    assert set(C.__all__) <= set(dir(C))
+    with pytest.raises(AttributeError, match="no attribute 'nothing'"):
+        C.nothing
+    scope = {}
+    exec("from mrpytools.combine import *", scope)
+    assert {k for k in scope if not k.startswith("__")} == set(C.__all__)

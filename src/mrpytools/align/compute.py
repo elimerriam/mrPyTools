@@ -52,6 +52,7 @@ import numpy as np
 
 from .. import mlab
 from ..analysis.registration import est_motion3
+from ..io.matfile import is_empty
 from . import numerics as nm
 
 __all__ = ["AlignmentRun", "compute_alignment", "check_alignment", "mosaic_data",
@@ -84,10 +85,6 @@ QUESTION_TEXTS = {
 _YES_NO = ("Yes", "No")
 _WAIT_IC = "Please wait: interpolating slices, correcting intensity & contrast..."
 _NO_ANSWER = object()
-
-
-def _isempty(x) -> bool:
-    return x is None or np.size(x) == 0
 
 
 def _mm(A, B):
@@ -289,11 +286,11 @@ class AlignmentRun:
         if st.currently_computing_alignment:
             yield self._message("warn", "(computeAlignment) An alignment is already being computed")
             return None
-        if _isempty(st.volume) or _isempty(st.inplanes):
+        if is_empty(st.volume) or is_empty(st.inplanes):
             yield self._message("warn", "(computeAlignment) Load source and destination volumes "
                                         "before computing alignment")
             return None
-        if _isempty(st.xform):
+        if is_empty(st.xform):
             yield self._message("warn", "(computeAlignment) Initialize aligment or load a "
                                         "previously saved alignment before computing.")
             return None
@@ -307,7 +304,7 @@ class AlignmentRun:
         else:
             raise ValueError(f"computeAlignment: resolution {self.resolution!r} ('fine' or "
                              "'coarse')")
-        crop = None if _isempty(st.crop) else np.array(st.crop, dtype=float).reshape(2, 3)
+        crop = None if is_empty(st.crop) else np.array(st.crop, dtype=float).reshape(2, 3)
         old_xform = np.array(st.xform, dtype=float)
         old_trans = st.gui.get_values("trans")
         old_rot = st.gui.get_values("rot")
@@ -573,7 +570,7 @@ def check_alignment(state, correction, *, disp=None):
     volume = nm.interp_volume(volume, xform, np.shape(inplanes)[:3])
     if correction:
         crop = st.crop
-        if not _isempty(crop):
+        if not is_empty(crop):
             factor = np.diag(inp_rm)[:3]
             crop = np.floor(np.array(crop, dtype=float).reshape(2, 3) / factor[None, :])
         volume = nm.intensity_contrast_correction(volume, crop, disp=disp, overwrite_input=True)
@@ -598,17 +595,17 @@ def mosaic_data(state, *, disp=None):
     alignment before checking it.')."""
     from ..core.mlr import mlr
     st = state
-    if _isempty(st.volume) or _isempty(st.inplanes):
+    if is_empty(st.volume) or is_empty(st.inplanes):
         mlr.warn("(mrAlignGUI) Load Volume and Load Inplanes before checking alignment.")
         return None
-    if _isempty(st.xform):
+    if is_empty(st.xform):
         mlr.warn("(mrAlignGUI) Load, Initialize, or Compute the alignment before checking it.")
         return None
-    same = (not _isempty(st.xform_ic_correction)
+    same = (not is_empty(st.xform_ic_correction)
             and np.shape(st.xform_ic_correction) == (4, 4)
             and np.array_equal(np.asarray(st.xform_ic_correction, dtype=float),
                                st.composed_xform))
-    if same and not _isempty(st.corrected_inplanes) and not _isempty(st.corrected_volume):
+    if same and not is_empty(st.corrected_inplanes) and not is_empty(st.corrected_volume):
         inplanes = st.corrected_inplanes
         volume = st.corrected_volume
         mosaic = nm.image_mosaic(volume, inplanes)
@@ -630,7 +627,7 @@ def joint_histogram(state, *, matlab_xform: bool = False, disp=None):
     if disp is None:
         disp = mlr.disp
     st = state
-    if _isempty(st.volume) or _isempty(st.inplanes):
+    if is_empty(st.volume) or is_empty(st.inplanes):
         mlr.warn("(mrAlignGUI) Load Volume and Load Inplanes before checking alignment.")
         return None
     xform = np.asarray(st.xform, dtype=float) if matlab_xform else st.composed_xform

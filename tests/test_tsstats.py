@@ -67,13 +67,53 @@ def test_time_series_stats_overlays(sess):
 
 def test_scan_selection_and_short_scans(sess, monkeypatch):
     v, _ = sess
-    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: None)
+    monkeypatch.setattr(mlr.ui, "select_from_list", lambda t, i, pre=None, **k: None)
     assert time_series_stats(v) is None                   # cancelled
     seen = {}
-    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: seen.update(items=c["items"], pre=c["preselected"]) or [1])
+
+    def select(title, items, preselected=None, **kwargs):
+        seen.update(title=title, items=list(items), pre=list(preselected or []))
+        return [1]
+    monkeypatch.setattr(mlr.ui, "select_from_list", select)
     time_series_stats(v)
-    assert seen["pre"] == [1] and "1:scan1" in seen["items"][0]
+    assert seen == {"title": "Select scans for timeSeriesStats", "items": ["1:scan1 (run01.nii)"],
+                    "pre": [1]}                           # (one scan: no 'All')
     assert view_get(v, "analysisName") == "timeSeriesStats"
+
+
+def test_the_scan_list_is_selectinlists(tmp_path, monkeypatch, headless_ui):
+    """timeSeriesStats.m:55: selectInList(view,'scans','Select scans for timeSeriesStats',
+    scanList) -- every scan of the group as selectInList writes it (a description [] as
+    '2:run02.nii ('; until 2026-12-16 '2:None (run02.nii)'), 'All' last, the scans of more than 2
+    volumes ticked (until 2026-12-16 a plain list: no 'All'); Cancel and OK with nothing chosen
+    cancel; 'All' gives every scan, the short one too, as in MATLAB."""
+    from mrpytools.core import paramsinfo as P
+    rng = np.random.default_rng(6)
+    d = (100 + rng.standard_normal(DIMS + (T,)) * 4).astype(np.float32)
+    v = make_session(str(tmp_path / "s"), [d, d, d], junk=JUNK, monkeypatch=monkeypatch)
+    try:
+        mlr.groups[0].scanParams[1].description = None                    # MATLAB's []
+        mlr.groups[0].scanParams[1].nFrames = 2.0                         # (too short)
+        seen, answers = [], [None, ("none", "ok"), [3]]
+
+        def select(title, items, preselected=None, **kwargs):
+            seen.append((title, list(items), list(preselected or [])))
+            a = answers.pop(0)
+            if isinstance(a, tuple):
+                P.note_dialog_end(a[1])
+                return None
+            P.note_dialog_end(P.DIALOG_CANCEL if a is None else P.DIALOG_OK)
+            return a
+        monkeypatch.setattr(mlr.ui, "select_from_list", select)
+        assert time_series_stats(v, save=False) is None and time_series_stats(v, save=False) is None
+        assert seen[0] == ("Select scans for timeSeriesStats",
+                           ["1:scan1 (run01.nii)", "2:run02.nii (", "3:scan3 (run03.nii)", "All"],
+                           [1, 3])
+        assert any("Scan Raw:2 has 2 volumes" in m for m in headless_ui.messages)
+        params = time_series_stats(v, save=False)
+        assert list(np.ravel(params.scanList)) == [3]
+    finally:
+        mlr.reset()
 
 
 def test_interrogator_plot(sess):

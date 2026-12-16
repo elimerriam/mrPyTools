@@ -189,6 +189,27 @@ def test_nothing_to_choose_and_unknown_types(sv, headless_ui, monkeypatch):
     assert len(headless_ui.calls_to("select_from_list")) == n
 
 
+def test_select_scans_is_select_in_list_as_a_list(sv, monkeypatch, headless_ui):
+    """select_scans -- selectInList(view,'scans') for the callers that only test isempty (the
+    Plots menu's Select Scan items, importOverlay, Copy scan(s)..., deleteScans) -- is
+    select_in_list's list with [] for every empty answer, in the core layer (it was a copy in
+    plot/plots.py, which edit/ imported upwards); plot/plots.py re-exports it."""
+    from mrpytools.plot import plots
+    v = sv
+    assert plots.select_scans is S.select_scans
+    ask = Answers(monkeypatch, [2], [1, 4], None, ("none", "window"), ("none", "ok"), [1])
+    assert S.select_scans(v) == [2]
+    assert ask.seen[-1] == ("Choose Scans", ["1:scan1 (run01.nii)", "2:scan2 (run02.nii)",
+                                             "3:scan3 (run03.nii)", "All"], [2], None)
+    assert S.select_scans(v, None, "Select Scans to copy") == [1, 2, 3]          # 'All'
+    assert ask.seen[-1][0] == "Select Scans to copy"
+    assert S.select_scans(v) == [] and S.select_scans(v) == [] and S.select_scans(v) == []
+    assert S.select_scans(v, 1) == [1]
+    n = len(ask.seen)
+    assert S.select_scans(v, 2) == []                                # group 'Other': no scans
+    assert headless_ui.warnings[-1] == "(selectInList) No Scans found!" and len(ask.seen) == n
+
+
 def test_scan_entries_are_matlabs_sprintf():
     """sprintf('%i:%s (%s)', i, description, file): an empty text fills its %s with nothing
     (his MATLAB, 2026-12-05: sprintf('[%s|%s]', '', 'x') is '[|x]'); an empty number has no
@@ -204,6 +225,21 @@ def test_scan_entries_are_matlabs_sprintf():
     assert S.scan_entry(8, "", None) == "8: ("
     assert S.scan_entry(9, np.zeros((1, 0)), "") == "9: ("
     assert S.list_entries(None, "nonsense") is None
+
+
+def test_prf_scan_list_writes_selectscans_entries(sv, monkeypatch):
+    """pRFGUI's scan list is selectScans.m's (deprecated, without 'All', nothing ticked), whose
+    entries are sprintf('%i:%s (%s)', ...) as selectInList's: a description that is MATLAB's []
+    is '2:run02.nii (' (scan_entry; until 2026-12-16 '2:None (run02.nii)'), an empty text
+    '3: (run03.nii)'."""
+    from mrpytools.analysis.prf import gui as G
+    v = sv
+    mlr.groups[0].scanParams[1].description = None                 # MATLAB's []
+    mlr.groups[0].scanParams[2].description = ""
+    ask = Answers(monkeypatch, [1, 3])
+    assert G._select_scans(v) == [1, 3]
+    assert ask.seen[-1][:3] == ("Choose scans", ["1:scan1 (run01.nii)", "2:run02.nii (",
+                                                 "3: (run03.nii)"], [])
 
 
 # ---------------------------------------------------------------------------------------------

@@ -204,7 +204,8 @@ The fit uses all four runs at once: concatenating them joins them end to end int
 new group, Concatenation. Choose the **MotionComp** group and **Analysis > Concatenate Time
 Series**. Its dialog, "Set parameters", is described in [tutorial 4](04_event_related.md), step 2:
 keep its defaults (filterType Detrend and highpass, filterCutoff 0.01, percentSignal ticked) and
-click **OK**, then OK in the list of scans, "Select Scans", which has all four selected. The line
+click **OK**, then OK in the list of scans, "Select Scans", which has all four selected (its last
+entry, All, selects every scan at once). The line
 "(mlrImageHeaderLoad) Ignoring associated mat file ... because is not a MLR header" in the
 terminal is harmless (tutorial 4, step 2). When it is done the group popup lists
 **Concatenation**, whose one scan holds the four runs without their junk frames, 4 × 160 = 640

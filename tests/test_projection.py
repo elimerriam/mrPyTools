@@ -671,22 +671,29 @@ def test_dialogs_and_cancel(sess, headless_ui, monkeypatch):
     v, _, _ = sess
     monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d,
                         projectOutMeanVector=1))
-    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1, 2])
+
+    def lists(seq, shown=None):
+        """the scans' selectInList ('Select Scans') answers scans 1 and 2; the ROI lists answer
+        in turn from ``seq`` (or are noted in ``shown``)"""
+        def select(title, items, pre=None, **k):
+            if title == "Select Scans":
+                return [1, 2]
+            if shown is not None:
+                return shown.append(title)
+            return seq.pop(0)
+        monkeypatch.setattr(headless_ui, "select_from_list", select)
     for replies in ([None], [[1], None]):
-        seq = list(replies)
-        monkeypatch.setattr(headless_ui, "select_from_list",
-                            lambda *a, **k: seq.pop(0))
+        lists(list(replies))
         assert concat_tseries(v) is None
     assert view_get(v, "groupNames") == ["Raw"]
-    seq = [[2], [3]]
-    monkeypatch.setattr(headless_ui, "select_from_list", lambda *a, **k: seq.pop(0))
+    lists([[2], [3]])
     p = concat_tseries(v, just_get_params=True)
     assert list(np.ravel(p.projectOutMeanVectorParams.sourceROI)) == ["src"]
     assert list(np.ravel(p.projectOutMeanVectorParams.targetROI)) == ["tgt"]
-    # without the checkbox no list is shown
+    # without the checkbox no ROI list is shown
     monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d))
     shown = []
-    monkeypatch.setattr(headless_ui, "select_from_list", lambda *a, **k: shown.append(a))
+    lists([], shown)
     q = concat_tseries(v, just_get_params=True)
     assert not shown and q.projectOutMeanVector == 0 and "projectOutMeanVectorParams" not in q
 

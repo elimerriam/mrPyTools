@@ -17,10 +17,13 @@ interrogator registry (it returns None: the figure is shown by dispModelFit).
 
 **Worker calls.** Given ``stim``, ``concatInfo``, ``prefit``, ``tSeries``, ``framePeriod``,
 ``junkFrames`` and ``paramsInfo`` -- pRF.m's per-voxel call -- pRFFit touches neither ``mlr``
-nor a view (``v`` may be None): S's driver runs these calls in worker processes. Everything such
-a call needs comes in its arguments (all picklable: MatStruct, ndarray, lists); messages go to
-``disp`` / ``warn`` (callables; default: ``mlr.disp`` / ``mlr.warn`` with a view, the logging
-module without one). No module-level state is read or written on that path. MATLAB's global
+nor a view (``v`` may be None): S's driver runs these calls in worker processes (pool.py:
+fit_voxel with a scan's FitStatic). Everything such a call needs comes in its arguments (all
+picklable: MatStruct, ndarray, lists); messages go to ``disp`` / ``warn`` (callables; default:
+``mlr.disp`` / ``mlr.warn`` with a view, the logging module without one). No module-level state
+is written on that path; the module switches it reads (MATLAB_LM_SINGLE, LEAN_OBJECTIVE,
+optim.MATLAB_QUAD1D, ...: pool.FIT_SWITCHES) reach worker processes through the FitStatic's
+snapshot. MATLAB's global
 gpRFFitStimImage (getStim's cache of the stimulus image) is S's (analysis/prf/stimulus.py);
 MATLAB's global gpRFFitTypeParams (the interrogator's parameters, and the last prefit) is kept
 only for the interrogator form, in a registered memo cache (cleared when the session closes),
@@ -28,6 +31,11 @@ the prefit keyed by what it was computed from (docs/differences.md). A call with
 never asks anything and never draws: the constraint dialog it would need raises RuntimeError
 (:func:`prepare_fit_constraints` asks on the GUI thread first, and its paramsInfo goes to every
 later call), and dispFit draws nothing.
+
+**A model time course outside a fit** (:func:`model_context`, :func:`model_time_course`): the
+fitParams pRFFit's parse step and setFitParams make for a call given the stimulus, a
+concatInfo, fitTypeParams and paramsInfo, with the call's options, and getModelResidual's
+unscaled model of given parameters in it -- crossval.py's held-out predictions.
 
 ``stim`` may also be a :class:`~.models.StimOperator` (:func:`.models.prepare_stim`, or
 ``StimOperator.from_arrays`` of memory-mapped files in a worker): its stim cell is the stimulus
@@ -247,13 +255,14 @@ from .optim import fminsearchbnd, lsqnonlin
 __all__ = ["pRFFit", "prf_fit", "prf_fit_interrogator", "set_fit_params", "get_model_residual",
            "prefit_grid", "prefit_model_responses", "best_prefit", "best_prefit_pair",
            "get_fit_params", "disp_model_fit", "clear_interrogator_state",
-           "prepare_fit_constraints", "check_hrf_type", "fit_in_double", "LIBRARY_REFUSAL",
+           "prepare_fit_constraints", "check_hrf_type", "fit_in_double", "lm_single_applies",
+           "LIBRARY_REFUSAL",
            "MATLAB_INTERROGATOR_PREFIT", "MATLAB_LM_SINGLE", "PREFIT_BATCH",
            "ALGORITHMS_WITH_CONSTRAINTS", "SCAN_LENGTH_WARNING", "LEAN_OBJECTIVE",
            "NESTED_START_VALUES", "NESTED_AUTO_RF_TYPES", "nested_start_setting",
            "nested_start_wanted", "nested_start_applies", "nested_fit_type_params",
            "nested_params_info", "nested_parts", "voxel_concat_info", "fit_algorithm",
-           "nested_auto_declined"]
+           "nested_auto_declined", "model_context", "model_time_course", "ModelContext"]
 
 _log = logging.getLogger(__name__)
 
@@ -690,49 +699,12 @@ def _parse_args(args, kw, ctx, shift_down):
         if unknown:
             # MATLAB's getArgs makes any name a variable; pRFFit then reads none of these
             _log.debug("pRFFit: arguments not used: %s", unknown)
-        fp.dispFit = a["dispFit"]
-        fp.stim = a["stim"]
-        fp.optimDisplay = "off"
-        fp.getModelResponse = a["getModelResponse"]
-        fp.params = a["params"]
-        fp.concatInfo = a["concatInfo"]
-        fp.prefit = a["prefit"]
-        fp.xFlipStimulus = a["xFlipStimulus"]
-        fp.yFlipStimulus = a["yFlipStimulus"]
-        fp.timeShiftStimulus = a["timeShiftStimulus"]
-        fp.rfType = a["rfType"]
-        fp.betaEachScan = a["betaEachScan"]
-        fp.justGetStimImage = a["justGetStimImage"]
-        fp.verbose = a["verbose"]
-        fp.returnPrefit = a["returnPrefit"]
-        fp.junkFrames = a["junkFrames"]
-        fp.framePeriod = a["framePeriod"]
-        t_series = a["tSeries"]
-        ctx.hrf_index_given = a["hrfIndex"]
-        _copy_fields(fp, a["paramsInfo"])
-        _copy_fields(fp, a["fitTypeParams"])
-        if not _empty(a["dispIndex"]) and not _empty(a["dispN"]):
-            prefit_only_str = " (prefit only)" if (_isfield(fp, "prefitOnly")
-                                                   and _true(fp.prefitOnly)) else ""
-            width = len(sprintf_i(a["dispN"]))
-            fp.dispstr = ("Voxel %" + str(width) + ".f/%s%s: ") % (
-                _scalar(a["dispIndex"]), sprintf_i(a["dispN"]), prefit_only_str)
-        if _true(a["getModelResponse"]) and _empty(a["params"]):
-            ctx.disp("(pRFFit) Must pass in params when using getModelResponse")
-            fp.getModelResponse = False
+        fp, t_series = _normal_fit_params(a, ctx)
     else:
         ctx.disp("usage: pRFFit(v,scanNum,x,y,s,<dispFit=0>)")
         raise _Abort()
 
-    # some default parameters
-    if not _isfield(fp, "prefitOnly") or _empty(fp.prefitOnly):
-        fp.prefitOnly = False
-    if not _isfield(fp, "dispstr"):
-        fp.dispstr = ""
-    if not _isfield(fp, "quickPrefit") or _empty(fp.quickPrefit):
-        fp.quickPrefit = False
-    if not _isfield(fp, "verbose") or _empty(fp.verbose):
-        fp.verbose = True
+    _default_fit_params(fp)
     # some info about the scan (from the view: not reached when the caller passes them)
     if not _isfield(fp, "framePeriod") or _empty(fp.framePeriod):
         fp.framePeriod = _view_get(v, "framePeriod")
@@ -745,6 +717,59 @@ def _parse_args(args, kw, ctx, shift_down):
             ctx.disp("(pRFFit) Doing quick prefit")
         fp.prefit = prefit_grid(fp.quickPrefit)
     return v, scan_num, x, y, z, fp, t_series
+
+
+def _normal_fit_params(a, ctx):
+    """parseArgs' fitParams of pRFFit's normal calling convention, from its arguments ``a`` (a
+    dict of every name of _NORMAL_DEFAULTS): the fields in parseArgs' order, then paramsInfo's
+    and fitTypeParams' fields over them, the voxel's display string, getModelResponse without
+    params refused (said). Returns (fitParams, tSeries); records the hrfIndex argument in
+    ``ctx``. (:func:`model_context` builds its fitParams with this too.)"""
+    fp = MatStruct()
+    fp.dispFit = a["dispFit"]
+    fp.stim = a["stim"]
+    fp.optimDisplay = "off"
+    fp.getModelResponse = a["getModelResponse"]
+    fp.params = a["params"]
+    fp.concatInfo = a["concatInfo"]
+    fp.prefit = a["prefit"]
+    fp.xFlipStimulus = a["xFlipStimulus"]
+    fp.yFlipStimulus = a["yFlipStimulus"]
+    fp.timeShiftStimulus = a["timeShiftStimulus"]
+    fp.rfType = a["rfType"]
+    fp.betaEachScan = a["betaEachScan"]
+    fp.justGetStimImage = a["justGetStimImage"]
+    fp.verbose = a["verbose"]
+    fp.returnPrefit = a["returnPrefit"]
+    fp.junkFrames = a["junkFrames"]
+    fp.framePeriod = a["framePeriod"]
+    t_series = a["tSeries"]
+    ctx.hrf_index_given = a["hrfIndex"]
+    _copy_fields(fp, a["paramsInfo"])
+    _copy_fields(fp, a["fitTypeParams"])
+    if not _empty(a["dispIndex"]) and not _empty(a["dispN"]):
+        prefit_only_str = " (prefit only)" if (_isfield(fp, "prefitOnly")
+                                               and _true(fp.prefitOnly)) else ""
+        width = len(sprintf_i(a["dispN"]))
+        fp.dispstr = ("Voxel %" + str(width) + ".f/%s%s: ") % (
+            _scalar(a["dispIndex"]), sprintf_i(a["dispN"]), prefit_only_str)
+    if _true(a["getModelResponse"]) and _empty(a["params"]):
+        ctx.disp("(pRFFit) Must pass in params when using getModelResponse")
+        fp.getModelResponse = False
+    return fp, t_series
+
+
+def _default_fit_params(fp):
+    """parseArgs' 'some default parameters': prefitOnly, dispstr, quickPrefit and verbose where
+    they are missing or empty."""
+    if not _isfield(fp, "prefitOnly") or _empty(fp.prefitOnly):
+        fp.prefitOnly = False
+    if not _isfield(fp, "dispstr"):
+        fp.dispstr = ""
+    if not _isfield(fp, "quickPrefit") or _empty(fp.quickPrefit):
+        fp.quickPrefit = False
+    if not _isfield(fp, "verbose") or _empty(fp.verbose):
+        fp.verbose = True
 
 
 def _view_get(v, *a):
@@ -907,14 +932,22 @@ def prepare_fit_constraints(v, scanNum, fitTypeParams, stim, concatInfo=None, *,
     return info
 
 
+def lm_single_applies(fitTypeParams, matlab=False) -> bool:
+    """Whether :data:`MATLAB_LM_SINGLE` decides the precision of a fit with ``fitTypeParams``
+    (:func:`fit_in_double`): a 'levenberg-marquardt' fit without ``matlab`` -- the other fits'
+    models are single whatever the switch says (pool.FitStatic writes its precision into the
+    switch's entry of its snapshot only for such a fit)."""
+    algorithm = fitTypeParams.get("algorithm") if hasattr(fitTypeParams, "get") else None
+    return (not matlab) and \
+        str(algorithm if algorithm is not None else "").lower() == "levenberg-marquardt"
+
+
 def fit_in_double(fitTypeParams, matlab=False) -> bool:
     """Whether pRFFit computes the nonlinear fit's model with the stimulus products in double:
     for 'levenberg-marquardt' (its finite-difference Jacobian; module docstring), unless
-    ``matlab`` or :data:`MATLAB_LM_SINGLE`. A driver prepares the stimulus so:
-    ``models.prepare_stim(stim, double=fit_in_double(fitTypeParams, matlab))``."""
-    algorithm = fitTypeParams.get("algorithm") if hasattr(fitTypeParams, "get") else None
-    return (not matlab) and (not MATLAB_LM_SINGLE) and \
-        str(algorithm if algorithm is not None else "").lower() == "levenberg-marquardt"
+    ``matlab`` or :data:`MATLAB_LM_SINGLE` (:func:`lm_single_applies`). A driver prepares the
+    stimulus so: ``models.prepare_stim(stim, double=fit_in_double(fitTypeParams, matlab))``."""
+    return lm_single_applies(fitTypeParams, matlab) and (not MATLAB_LM_SINGLE)
 
 
 #: What pRFFit (and :func:`check_hrf_type`) says when hrfType 'GLMsingle library' meets a model
@@ -1128,6 +1161,85 @@ def get_model_residual(params, tseries, fp, just_get_model=False, *, ctx=None, h
     if str(fp.algorithm).lower() in ("nelder-mead", "nelder-mead-bnd"):
         residual = -M.corr(model_response, ts)
     return residual, model_response, rf, r
+
+
+class ModelContext:
+    """What a model time course of given parameters is computed with outside a pRFFit call
+    (:func:`model_context`): ``fp`` -- fitParams as pRFFit's parse step and setFitParams make them
+    -- and ``ctx`` -- the call context (the stimulus operator, the model file, pRF_DoG_CSS's power,
+    the precision of the stimulus products, the HRF option). :func:`model_time_course` uses it;
+    one context serves any number of parameter vectors (crossval keeps one per
+    sub-concatenation)."""
+
+    __slots__ = ("fp", "ctx")
+
+    def __init__(self, fp, ctx):
+        self.fp = fp
+        self.ctx = ctx
+
+    @property
+    def hrf_type(self) -> str:
+        """The context's HRF option: 'canonical' or 'GLMsingle library' (hrflibrary.py)."""
+        return self.ctx.hrf_type
+
+
+def model_context(stim, concat_info, fit_type_params, params_info, *, frame_period,
+                  model=None, matlab=False, double=None, literal_power=None,
+                  junk_frames=0.0) -> ModelContext:
+    """The context of a voxel's model time courses (:func:`model_time_course`) as pRFFit has it
+    for a call given ``stim`` (a models.StimOperator -- its stim cell and matrices -- or a stim
+    cell), ``concat_info`` (a concatInfo passed in: copied, marked isConcat true as pRFFit marks
+    it), ``fit_type_params`` (the run's pRFFit parameters), ``params_info`` (the constraints:
+    paramsInfo, whose paramNames name the model where ``model`` does not), ``frame_period`` and
+    ``junk_frames`` (a concatenation's: 0): pRFFit's parse step (the normal calling convention's
+    fitParams, :func:`_normal_fit_params`, and its defaults) and setFitParams -- no view, no
+    dialog, quiet --, and the call's options: ``model`` (the model file; None: the one the
+    parameters name, else the rfType's dispatch), ``matlab``, ``double`` (the stimulus products
+    in double; None: pRFFit's choice, :func:`fit_in_double` -- double for 'levenberg-marquardt'
+    unless ``matlab`` or :data:`MATLAB_LM_SINGLE`), ``literal_power`` (pRF_DoG_CSS's power as its
+    file writes it; None: pRFFit's choice, models.DOG_CSS_LITERAL_POWER). The HRF option is
+    fitTypeParams' hrfType."""
+    ctx = _Ctx(matlab, _quiet, _quiet, None)
+    op = stim if isinstance(stim, M.StimOperator) else None
+    ci = concat_info.copy(deep=False)
+    ci.isConcat = True                          # (pRFFit's copy of a concatInfo passed in)
+    a = {name: default for name, default in _NORMAL_DEFAULTS}
+    a.update(stim=list(op.stim) if op is not None else _cell_list(stim), concatInfo=ci,
+             junkFrames=junk_frames, framePeriod=frame_period, paramsInfo=params_info,
+             fitTypeParams=fit_type_params)
+    fp, _ts = _normal_fit_params(a, ctx)
+    _default_fit_params(fp)
+    model = None if model is None or _empty(model) else str(model)
+    set_fit_params(fp, matlab=matlab, disp=_quiet, allow_dialog=False, model=model)
+    ctx.given_op = op
+    ctx.model_name = model
+    # (pRFFit's choices where none is given: the switches, as its own call reads them)
+    ctx.literal_power = bool(M.DOG_CSS_LITERAL_POWER) if literal_power is None \
+        else bool(literal_power)
+    ctx.double = fit_in_double(fp, matlab=ctx.matlab) if double is None else bool(double)
+    ctx.hrf_type = HL.hrf_type(fp)
+    return ModelContext(fp, ctx)
+
+
+def model_time_course(context, params, hrf_index=None) -> np.ndarray:
+    """A model time course of the parameters ``params`` in ``context`` (:func:`model_context`):
+    unscaled -- what pRFFit's getModelResidual computes before scaleAndOffset (justGetModel: each
+    run's model, resampled where its length is not the run's, its concatenation filtering or its
+    mean removed), the runs concatenated --, with the library HRF ``hrf_index`` (1-based; needed
+    with hrfType 'GLMsingle library', ignored with 'canonical'). 1-D, the concatInfo's frames."""
+    fp, ctx = context.fp, context.ctx
+    k = HL.check_hrf_index(hrf_index)
+    if ctx.library and k is None:
+        raise ValueError("(pRFFit) a model time course with hrfType 'GLMsingle library' needs "
+                         "hrfIndex: the voxel's library HRF, 1 to %i" % HL.LIBRARY_SIZE)
+    ctx.hrf_index = k
+    _res, m, _rf, _r = get_model_residual(np.asarray(params, dtype=float).ravel(), None, fp,
+                                          True, ctx=ctx, hrf_index=k)
+    return np.asarray(m, dtype=float).ravel()
+
+
+def _quiet(_msg):
+    pass
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1440,13 +1552,14 @@ _PARULA = []
 
 def _parula():
     """MATLAB's default colormap (imagesc in a new figure): plot/prfplot.py's parula, which
-    pRFPlot's RF panel uses too ('gray' if that module is not there); made once."""
+    pRFPlot's RF panel uses too ('gray' if that module cannot be imported -- any other error
+    there is raised, not hidden behind other colours); made once."""
     if not _PARULA:
         try:
             from ...plot.prfplot import parula
-            _PARULA.append(parula(256))
-        except Exception:  # noqa: BLE001
+        except ImportError:
             return "gray"
+        _PARULA.append(parula(256))
     return _PARULA[0]
 
 

@@ -17,9 +17,10 @@ tests/_example_data.py):
 * the nested start (the default --nested-start on: CSS also fitted from the Gaussian's fold fit):
   each CSS fold's nestedStartWon and training r2 against the Gaussian's (never below it); the
   tool's Gaussian -- the reference fit given as the nested start -- equal bit for bit to the
-  nested Gaussian crossval makes for CSS's own plan, and the tool's worker function
-  (_fit_nested, the Gaussian's fit given with the task) equal bit for bit to crossval's
-  fold.fit(series, nested=g), in this process and in two worker processes; the same run with
+  nested Gaussian crossval makes for CSS's own plan, and the workers' fits of tasks carrying the
+  Gaussian's fit (pool.fit_task, which crossval.cross_validate runs for the tool) equal bit for
+  bit to crossval's fold.fit(series, nested=g), in this process and in two worker processes; the
+  same run with
   --nested-start off: the same synthetic voxels and Gaussian fits, the CSS folds whose usual
   start won in the nested run identical to its folds, no nestedStartWon; --merge with
   --compare-with the 'off' run: the comparison pairs the voxels and finds the same.
@@ -210,9 +211,11 @@ def test_simulation_two_voxels(prf_session_dir, truths_file, tmp_path, capsys):
         [r["SSres"] for r in b["runs"]]
 
     # the nested start: the tool's Gaussian (its plan with the model pRF_gaussian, shared by the
-    # models' plans) is the nested Gaussian crossval makes for CSS's own plan, and the tool's
-    # worker function -- the Gaussian's fold fit given with the task, in this process and in two
-    # worker processes -- fits as crossval's fold.fit(series, nested=g), bit for bit
+    # models' plans) is the nested Gaussian crossval makes for CSS's own plan, and the workers'
+    # fits of tasks carrying the Gaussian's fold fit (pool.fit_task, as crossval.cross_validate
+    # gives them; in this process and in two worker processes) fit as crossval's
+    # fold.fit(series, nested=g), bit for bit
+    from mrpytools.analysis.prf import pool as P
     ftp_on = sim.fit_type_params("gaussian-css", "levenberg-marquardt", True, "on")
     gplan = CV.prepare_cv(stim64, scan.concat_info, ftp_g, k=4, frame_period=scan.frame_period,
                           model=M.GAUSSIAN_MODEL)
@@ -226,16 +229,19 @@ def test_simulation_two_voxels(prf_session_dir, truths_file, tmp_path, capsys):
     assert np.array_equal(g["params"], g_own["params"]) and g["hrfIndex"] == g_own["hrfIndex"]
     assert g["r2"] == g_own["r2"]
     want = fo.fit(y, nested=g)
-    static = fo.static(2)
-    static.pop("nested")
+    static = fo.static(2).replace(nested=None)
     gauss = {"params": g["params"], "hrfIndex": g["hrfIndex"], "r2": g["r2"]}
     tasks = [t + ([gauss] * len(t[0]),) for t in fo.tasks(np.vstack([y, y]), chunk=1)]
-    for done in ([sim._fit_nested(static, t) for t in tasks], sim._run_tasks(static, tasks, 2)):
+    with P.FitPool(static, 2, len(tasks), blas_threads=1) as pool:
+        assert pool.executor is not None                    # (two processes, not this thread)
+        in_pool = pool.run(tasks, cancelled=lambda: False)
+    for done in ([P.fit_task(static, t) for t in tasks], in_pool):
         assert len(done) == 2
         for res, _msgs in done:
             one = res[0]
-            assert np.array_equal(one[4], want["params"]) and one[6] == want["hrfIndex"]
-            assert one[0] == want["r2"] and one[7] == want["nestedStartWon"]
+            assert np.array_equal(one.params, want["params"])
+            assert one.hrf_index == want["hrfIndex"]
+            assert one.r2 == want["r2"] and one.nested_start_won == want["nestedStartWon"]
     fo.release()
     fo_own.release()
 

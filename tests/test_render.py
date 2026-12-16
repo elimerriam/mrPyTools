@@ -10,7 +10,7 @@ import pytest
 from mrpytools.render.display import blend
 from mrpytools.render.imgproc import (conv2_same, gaussian_kernel_2d, interp2, interp3, matlab_gray,
                                       mr_im_rotate, mround, rescale2rgb)
-from mrpytools.render.rois import mr_sub2ind, roi_lines, xform_roi_coords, _colon
+from mrpytools.render.rois import mr_sub2ind, roi_lines, xform_roi_coords
 
 
 # ---------------------------------------------------------------------------- primitives
@@ -113,10 +113,17 @@ def test_mr_sub2ind():
 
 
 def test_colon_matches_matlab_length():
+    """xformROIcoords' sub-voxel offsets -.5+1/(2s):1/s:.5-1/(2s) are MATLAB's colon (mlab.mcolon:
+    the module's own copy is gone; its middle offset for s = 3 was -5.6e-17 where MATLAB's colon
+    gives (a+c)/2 = 0)."""
+    import mrpytools.render.rois as R
+    from mrpytools.mlab import mcolon
+    assert not hasattr(R, "_colon")
     for s in (1, 3, 5, 9):
-        vals = _colon(-.5 + 1 / (2 * s), 1 / s, .5 - 1 / (2 * s))
+        vals = mcolon(-.5 + 1 / (2 * s), 1 / s, .5 - 1 / (2 * s)).ravel()
         assert len(vals) == s and vals[0] == pytest.approx(-.5 + 1 / (2 * s))
         assert vals[-1] == pytest.approx(.5 - 1 / (2 * s))
+    assert mcolon(-.5 + 1 / 6, 1 / 3, .5 - 1 / 6)[0, 1] == 0.0
 
 
 def test_roi_lines_single_pixel_and_perimeter():
@@ -312,3 +319,28 @@ def test_set_range_to_max_around_zero_scales_each_overlay_by_its_own_values(rv):
     m = np.abs(amp[:, :, 1]).max()                     # the displayed slice is z = 2
     np.testing.assert_allclose(cr[1], [-m, m])
     assert m > 1.0                                     # overlay 1's values (<= 0.5) would not do
+
+
+def test_cortical_depths_are_matlabs_colon(monkeypatch):
+    """refreshMLRDisplay.m:303-304 selects the depth bins of the view's cortical depth range from
+    ``corticalDepths = 0:1/(corticalDepthBins-1):1`` -- MATLAB's colon (render/basespace.py
+    flat_depths, getBaseSpaceOverlay's grid) -- within +-eps. The colon's 0.6666666666666667
+    (counted back from 1) is not k/(bins-1)'s 0.6666666666666666 (the port's grid until
+    2026-12-16): a depth 2 ulps below 2/3 picks no bin in MATLAB, and picked the third here.
+    Away from such ties the two grids select the same bins."""
+    from mrpytools.mlab import mcolon
+    from mrpytools.render import basespace, overlay
+    np.testing.assert_array_equal(basespace.flat_depths(4), mcolon(0, 1 / 3, 1))
+    np.testing.assert_array_equal(basespace.flat_depths(1), [[0.0]])          # 0:Inf:1
+    depth = {"value": None}
+    monkeypatch.setattr(overlay, "_pref", lambda name: 4)
+    monkeypatch.setattr(overlay, "_vg", lambda v, what, base: depth["value"])
+    eps = np.finfo(float).eps
+    for value, want in (([0.6666666666666664] * 2, [False] * 4),
+                        ([1 / 3, 1.0], [False, True, True, True]),
+                        ([0.5, 0.5], [False] * 4), ([0.0, 0.0], [True, False, False, False])):
+        depth["value"] = np.array([value])
+        assert overlay._depth_selection(None, 1, 4).tolist() == want, value
+    old = np.arange(4) / 3                                     # (the grid before)
+    assert ((old >= 0.6666666666666664 - eps) & (old <= 0.6666666666666664 + eps)).tolist() == [
+        False, False, True, False]

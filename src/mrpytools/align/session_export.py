@@ -99,15 +99,11 @@ _YES_NO_CANCEL = ["Yes", "No", "Cancel"]
 # ==============================================================================================
 # small helpers
 # ==============================================================================================
-def _isempty(x) -> bool:
-    return x is None or is_empty(x)
-
-
 def _isequal(a, b) -> bool:
     """MATLAB's isequal of two matrices (both empty: equal)."""
-    if _isempty(a) and _isempty(b):
+    if is_empty(a) and is_empty(b):
         return True
-    if _isempty(a) or _isempty(b):
+    if is_empty(a) or is_empty(b):
         return False
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     return a.shape == b.shape and bool(np.array_equal(a, b))
@@ -115,7 +111,7 @@ def _isequal(a, b) -> bool:
 
 def _has_window(v) -> bool:
     fig = v.s.get("figure") if isinstance(v.s, MatStruct) else None
-    return not _isempty(fig)
+    return not is_empty(fig)
 
 
 def _choose_session(question_fmt, dialog_title, who, session_dir):
@@ -410,11 +406,11 @@ def save_sform(sform, basesformcode=1, vol2tal=None, vol2mag=None, *, session_di
                 written.append(filename)
                 from ..io import mlrimage
                 view_set(v, "niftiHdr", mlrimage.read_nifti_header(filename), s, g)
-                if not _isempty(vol2tal):
-                    if not _isempty(view_get(v, "scanvol2tal", s, g)):
+                if not is_empty(vol2tal):
+                    if not is_empty(view_get(v, "scanvol2tal", s, g)):
                         mlr.warn("(saveSform) Overwriting an old Tal xForm")
                     view_set(v, "scanvol2tal", np.asarray(vol2tal, dtype=float), s, g)
-                if not _isempty(vol2mag):
+                if not is_empty(vol2mag):
                     view_set(v, "scanvol2mag", np.asarray(vol2mag, dtype=float), s, g)
             filename = None
             save_session()
@@ -443,7 +439,7 @@ def save_sform(sform, basesformcode=1, vol2tal=None, vol2mag=None, *, session_di
 
 def _code_of(code) -> float:
     """A sform_code as a number ([] -> 0)."""
-    return 0.0 if _isempty(code) else float(np.ravel(np.asarray(code, dtype=float))[0])
+    return 0.0 if is_empty(code) else float(np.ravel(np.asarray(code, dtype=float))[0])
 
 
 def _export_cancelled(e, n, failed):
@@ -474,7 +470,7 @@ def _write_scan_sform(filename, sform, code, *, matlab):
     """saveSform's write of one scan's header: by default only its sform and sform_code;
     ``matlab``: the header mlrImageReadNiftiHeader makes, with the sform set, written whole
     (cbiWriteNiftiHeader)."""
-    code = 0.0 if _isempty(code) else float(np.ravel(np.asarray(code, dtype=float))[0])
+    code = 0.0 if is_empty(code) else float(np.ravel(np.asarray(code, dtype=float))[0])
     if matlab:
         from ..io import mlrimage
         h = mlrimage.read_nifti_header(filename)
@@ -609,7 +605,7 @@ def export_tal_to_mrlr(state, *, session_dir=None, types=None, groups=None, rois
         mlr.warn("(mrAlignGUI) No volume loaded")
         return None
     vol2tal = base.get("vol2tal")
-    if _isempty(vol2tal):
+    if is_empty(vol2tal):
         mlr.warn("(mrAlignGUI) The destination volume has no Talairach transform (vol2tal): "
                  "set it first (Talairach > Set Talairach Tranform)")
         return None
@@ -682,7 +678,7 @@ def export_tal2mrlr(vol2tal, vol2mag, tal_info=None, *, session_dir=None, types=
         else:
             tal_params = {op: int(op in types or op.rstrip("_") in types) for op in list_ops}
         vol2tal = np.asarray(vol2tal, dtype=float)
-        vol2mag = None if _isempty(vol2mag) else np.asarray(vol2mag, dtype=float)
+        vol2mag = None if is_empty(vol2mag) else np.asarray(vol2mag, dtype=float)
         group_names = list(view_get(v, "groupNames") or [])
         remembered = []
         change_before = mlr.unsaved_change
@@ -712,12 +708,12 @@ def export_tal2mrlr(vol2tal, vol2mag, tal_info=None, *, session_dir=None, types=
                     cur_tal = view_get(v, "scanVol2Tal", s, g)
                     cur_mag = view_get(v, "scanVol2Mag", s, g)
                     skip = False
-                    if not _isempty(code) and float(np.ravel(code)[0]) == 3:
+                    if not is_empty(code) and float(np.ravel(code)[0]) == 3:
                         mlr.warn(_SFORM3.format(
                             what=f"Scan {s} in group {group_names[g - 1]}  has been directly "
                                  f"aligned to a base"))
                         skip = True
-                    elif not _isequal(cur_mag, vol2mag) and not _isempty(cur_mag):
+                    elif not _isequal(cur_mag, vol2mag) and not is_empty(cur_mag):
                         skip, abort = _skip_question(
                             f"Scan {s} in {group_names[g - 1]} group is aligned to a different "
                             "volume. This is almost certainly an error. Please indicate whether "
@@ -733,10 +729,10 @@ def export_tal2mrlr(vol2tal, vol2mag, tal_info=None, *, session_dir=None, types=
                     if skip:
                         continue
                     if not _isequal(cur_tal, vol2tal):
-                        what = "added" if _isempty(cur_tal) else "changed"
+                        what = "added" if is_empty(cur_tal) else "changed"
                         mlr.disp(f"vol2tal for scan {s} in {group_names[g - 1]} group has been "
                                  f"{what}")
-                    if _isempty(cur_mag):
+                    if is_empty(cur_mag):
                         mlr.disp(f"vol2mag for scan {s} in {group_names[g - 1]} group has been "
                                  "added")
                     sp = _scan_params(g, s)
@@ -765,10 +761,10 @@ def export_tal2mrlr(vol2tal, vol2mag, tal_info=None, *, session_dir=None, types=
                 cur_tal = view_get(v, "roiVol2Tal", r)
                 cur_mag = view_get(v, "roiVol2Mag", r)
                 skip = False
-                if not _isempty(code) and float(np.ravel(code)[0]) == 3:
+                if not is_empty(code) and float(np.ravel(code)[0]) == 3:
                     mlr.warn(_SFORM3.format(what=f"ROI {name} has been defined on a base "))
                     skip = True
-                elif not _isequal(cur_mag, vol2mag) and not _isempty(cur_mag):
+                elif not _isequal(cur_mag, vol2mag) and not is_empty(cur_mag):
                     skip, abort = _skip_question(
                         f"ROI {name} is defined relative to a different volume. This is almost "
                         "certainly an error. Please indicate whether to continue anyway, or skip "
@@ -782,9 +778,9 @@ def export_tal2mrlr(vol2tal, vol2mag, tal_info=None, *, session_dir=None, types=
                 if skip:
                     continue
                 if not _isequal(cur_tal, vol2tal):
-                    what = "added" if _isempty(cur_tal) else "modified"
+                    what = "added" if is_empty(cur_tal) else "modified"
                     mlr.disp(f"vol2tal for ROI {name} has been {what}")
-                if _isempty(cur_mag):
+                if is_empty(cur_mag):
                     mlr.disp(f"vol2mag for ROI {name} has been added")
                 view_set(v, "roivol2tal", vol2tal, r)
                 view_set(v, "roivol2mag", vol2mag, r)
@@ -820,10 +816,10 @@ def export_tal2mrlr(vol2tal, vol2mag, tal_info=None, *, session_dir=None, types=
                 cur_tal = view_get(v, "baseVol2Tal", b)
                 cur_mag = view_get(v, "baseVol2Mag", b)
                 skip = False
-                if not _isempty(code) and float(np.ravel(code)[0]) == 3:
+                if not is_empty(code) and float(np.ravel(code)[0]) == 3:
                     mlr.warn(_SFORM3.format(what=f"Base {name} has been defined from a base "))
                     skip = True
-                elif not _isequal(cur_mag, vol2mag) and not _isempty(cur_mag):
+                elif not _isequal(cur_mag, vol2mag) and not is_empty(cur_mag):
                     skip, abort = _skip_question(
                         f"Base {name} is defined relative to a different volume. This is almost "
                         "certainly an error. Please indicate whether to continue anyway, or skip "
@@ -837,9 +833,9 @@ def export_tal2mrlr(vol2tal, vol2mag, tal_info=None, *, session_dir=None, types=
                 if skip:
                     continue
                 if not _isequal(cur_tal, vol2tal):
-                    what = "added" if _isempty(cur_tal) else "modified"
+                    what = "added" if is_empty(cur_tal) else "modified"
                     mlr.disp(f"vol2tal for Base {name} has been {what}")
-                if _isempty(cur_mag):
+                if is_empty(cur_mag):
                     mlr.disp(f"vol2mag for Base {name} has been added")
                 view_set(v, "basevol2tal", vol2tal, b)
                 view_set(v, "basevol2mag", vol2mag, b)

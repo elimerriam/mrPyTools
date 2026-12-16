@@ -114,7 +114,7 @@ def copy_scans(v, scan_list=None):
     params with fileName emptied, and the path of its time series (the file is read only when
     pasting). Returns the scan numbers copied, or None (no scan: MATLAB's warning; cancelled:
     the clipboard is left as it was)."""
-    from ..plot.plots import select_scans
+    from ..core.selectinlist import select_scans
     n = int(view_get(v, "nScans") or 0)
     if scan_list is None:
         if n > 1:
@@ -191,7 +191,7 @@ def delete_scans(v, scan_list=None, group=None, *, fix_aux_params=True):
     already in the TSeries directory makes such twins): the first twin goes, whichever was
     chosen. Here the chosen numbers are deleted, highest first, so that the numbers of the scans
     still to go do not move."""
-    from ..plot.plots import select_scans
+    from ..core.selectinlist import select_scans
     if group is not None:
         view_set(v, "curGroup", group)
     if int(view_get(v, "nScans") or 0) == 0:

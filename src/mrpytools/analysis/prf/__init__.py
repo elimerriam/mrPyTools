@@ -35,6 +35,12 @@ Modules (two implementers work in parallel; each owns its files):
 * :mod:`.driver` -- pRF.m (params, the four overlays, the voxel restriction, blockwise
   time-series loading, the per-voxel fits in a process pool as a prepare / compute / install
   analysis with progress and Cancel, the canonical model, install and saveAnalysis, continue and
-  merge); :mod:`.merge` -- merge/pRFMergeParams.m; :mod:`.gui` -- pRFGUI.m; plot/prfplot.py --
-  pRFPlot.m; the plugin's registration (the Analysis menu item, the interrogators).
+  merge); :mod:`.pool` -- the per-voxel fits and their worker processes, shared by the driver,
+  :mod:`.crossval` (cross-validation across runs) and the tools: the static data of a scan's
+  fits (FitStatic, with the module switches a fit reads), one voxel's result (VoxelFit),
+  pRF.m's first call and per-voxel call, the block loop, FitPool; :mod:`.merge` --
+  merge/pRFMergeParams.m; :mod:`.signature` -- whether fits can be joined in one analysis or
+  compared as two models' fits (every key's policy and message); :mod:`.fields` -- the per-voxel
+  fields' table; :mod:`.gui` -- pRFGUI.m; plot/prfplot.py -- pRFPlot.m; the plugin's
+  registration (the Analysis menu item, the interrogators).
 """

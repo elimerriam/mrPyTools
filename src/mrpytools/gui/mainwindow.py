@@ -350,7 +350,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Min/Max: the edits on one row, each slider on its own row (as GLM_v2 lays them out)
         self.minSE = SliderEdit(0, 1, edit_width=90)
         self.maxSE = SliderEdit(0, 1, edit_width=90)
-        self.minSE.formatter = self.maxSE.formatter = L.num2str6
+        self.minSE.formatter = self.maxSE.formatter = L.this_num2str
         self.minSE.committed.connect(lambda val, t: self._do(L.on_overlay_min, val, self.minSE.range(), t))
         self.maxSE.committed.connect(lambda val, t: self._do(L.on_overlay_max, val, self.maxSE.range(), t))
         lay.addWidget(_hrow(QtWidgets.QLabel("Min"), self.minSE.edit, None, QtWidgets.QLabel("Max"), self.maxSE.edit))

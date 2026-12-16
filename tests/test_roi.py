@@ -314,6 +314,37 @@ def test_contiguous_on_flat_map(rv, monkeypatch):  # noqa: F811
     assert "non-zero voxel" in warned[-1]
 
 
+def test_contiguous_on_flat_map_asks_for_matlabs_depths(rv, monkeypatch):  # noqa: F811
+    """drawROI's flat-map mask (getBaseSpaceOverlay) asks for the coordMap at
+    0:1/(depthBins-1):1 with MATLAB's colon, as render/basespace.py flat_depths does -- bit for
+    bit (its 4th of 11 values is 0.30000000000000004; the module's own arange(bins)/(bins-1)
+    gave 3/10 = 0.3)."""
+    from mrpytools.core.prefs import get_pref
+    from mrpytools.render.basespace import flat_depths
+    v = rv
+    flat, inner = _flat_base_on_scan_grid()
+    v.s.baseVolumes = MatStructArray([flat])
+    v.s.curBase = 1.0
+    d = np.full(DIMS, 5.0)
+    d[1:3, 1:3, 1] = 0.5
+    _set_overlay(v, d)
+    view_set(v, "cursliceBaseCoords", inner[:, :, 0, :])
+    asked = []
+    real = draw.view_get
+
+    def spy(view, param, *args):
+        if str(param).lower() == "basecoordmap":
+            asked.append(args[1])
+        return real(view, param, *args)
+    monkeypatch.setattr(draw, "view_get", spy)
+    ops.new_roi(v)
+    assert draw.draw_roi(v, "contiguous", 1, seed=(2, 2))
+    bins = int(get_pref("corticalDepthBins"))
+    assert asked and all(np.array_equal(a, flat_depths(bins)) for a in asked)
+    if bins == 11:
+        assert asked[0][0, 3] == 0.30000000000000004
+
+
 def test_ismember_loc_matches_the_reference_loop():
     """_ismember_loc is vectorised for speed; it must still be MATLAB's [tf,loc] = ismember(a,b):
     loc = the LOWEST 1-based index in b, 0 when absent, NaN never a member."""

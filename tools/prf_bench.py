@@ -14,7 +14,7 @@ in four directions on 143 x 192 pixels with 108 frames (the size of the 7T bar r
 whole field, or within a disc of radius 10 deg (59 % of the pixels: what an aperture leaves for
 the lean objective's zero-pixel pruning) --, voxels made from random Gaussian pRFs (one third
 with a good signal, one third weak, one third pure noise), fitted by the driver's own worker
-pool (analysis/prf/driver.py FitPool) in a fresh child process per configuration, so that each
+pool (analysis/prf/pool.py FitPool) in a fresh child process per configuration, so that each
 starts its BLAS library with the environment it is meant to test (OPENBLAS_NUM_THREADS,
 OMP_NUM_THREADS, MKL_NUM_THREADS, VECLIB_MAXIMUM_THREADS -- macOS' Accelerate --,
 NUMEXPR_NUM_THREADS set to 1, or removed). The objective: 'lean' (fit.LEAN_OBJECTIVE, the
@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import inspect
 import json
 import os
 import platform
@@ -184,6 +183,7 @@ def child(cfg) -> dict:
     from mrpytools.analysis.prf import driver as D
     from mrpytools.analysis.prf import fit as F
     from mrpytools.analysis.prf import models as M
+    from mrpytools.analysis.prf import pool as P
 
     def quiet(_msg):
         pass
@@ -202,11 +202,11 @@ def child(cfg) -> dict:
     n = int(cfg["voxels"])
     warm = _voxels(stim, workers, seed=1)
     ts = _voxels(stim, n, seed=2)
-    static = {"scan": 1, "groupName": "bench", "stim": op, "concatInfo": first.concatInfo,
-              "prefit": first.prefit, "fitTypeParams": fit_params, "n": n,
-              "framePeriod": TR, "junkFrames": 0.0, "paramsInfo": first.paramsInfo,
-              "matlab": False, "model": None, "literalPower": False, "double": double,
-              "lean": cfg["objective"] == "lean"}
+    static = P.FitStatic(stim=op, concat_info=first.concatInfo, prefit=first.prefit,
+                         params_info=first.paramsInfo, fit_type_params=fit_params,
+                         frame_period=TR, junk_frames=0.0, scan=1, group_name="bench", n=n,
+                         matlab=False, model=None, literal_power=False, double=double,
+                         lean=cfg["objective"] == "lean")
     chunk = int(cfg.get("chunk") or D.CHUNK_VOXELS)
     coords = np.arange(n) + 1.0
 
@@ -215,13 +215,10 @@ def child(cfg) -> dict:
                  coords[c:c + size], coords[c:c + size], series[c:c + size])
                 for c in range(0, len(series), size)]
 
-    # (a FitPool that pins its workers' BLAS threads itself is told which configuration this
-    # is: 1 thread, or 0 = leave the environment -- this child's -- as it is)
-    kw = {}
-    if "blas_threads" in inspect.signature(D.FitPool).parameters:
-        kw["blas_threads"] = 1 if cfg["blas"] == "pinned" else 0
+    # (the pool pins its workers' BLAS threads itself: 1 thread, or 0 = leave the environment --
+    # this child's, the configuration's -- as it is)
     t0 = time.perf_counter()
-    pool = D.FitPool(static, workers, None, **kw)
+    pool = P.FitPool(static, workers, None, blas_threads=1 if cfg["blas"] == "pinned" else 0)
     try:
         pool.run(tasks(warm, 1), cancelled=lambda: False)       # start every process
         t1 = time.perf_counter()
@@ -236,8 +233,8 @@ def child(cfg) -> dict:
                 params.append(None)
                 r2.append(None)
             else:
-                params.append([float(p) for p in one[4]])
-                r2.append(float(one[0]))
+                params.append([float(p) for p in one.params])
+                r2.append(float(one.r2))
     return {"workers": workers, "blas": cfg["blas"], "objective": cfg["objective"],
             "aperture": cfg["aperture"], "voxels": n, "chunk": chunk,
             "prefit_s": t_prefit, "startup_s": t1 - t0, "steady_s": t2 - t1,

@@ -18,10 +18,10 @@ from ..core.jobs import Job, Task, check_cancelled, job_group_num, old_style_pro
 from ..core.mlr import mlr
 from ..core.mlrutil import jet
 from ..core.prefs import get_pref
+from ..core.selectinlist import select_in_list
 from ..core.view import to_cell, view_get, view_set
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import read_tseries
-from ..roi.commands import select_in_list
 from .reconcile import default_reconcile_params
 
 __all__ = ["time_series_stats", "prepare_time_series_stats", "compute_time_series_stats",
@@ -208,8 +208,10 @@ def time_series_stats(v, params=None, *, scan_list=None, default_params=False, s
         elif default_params:
             chosen = valid
         else:
-            names = [f"{i}:{view_get(v, 'description', i, gnum)} ({view_get(v, 'tSeriesFile', i, gnum)})" for i in range(1, n + 1)]
-            chosen = select_in_list("Select scans for timeSeriesStats", names, valid)
+            # timeSeriesStats.m:55: selectInList(view,'scans','Select scans for timeSeriesStats',
+            # scanList) -- the group's scans and 'All', those with more than 2 volumes ticked;
+            # Cancel, the close button and OK with nothing chosen are all empty (return)
+            chosen = select_in_list(v, "scans", "Select scans for timeSeriesStats", valid)
             if not chosen:
                 return None
         params.scanList = np.asarray(chosen, dtype=float).reshape(1, -1)

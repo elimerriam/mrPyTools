@@ -29,7 +29,7 @@ import numpy as np
 
 from ..core.view import view_get
 from ..io.matfile import MatStruct, is_empty
-from ..mlab import as_row, cell_row
+from ..mlab import as_row, cell_row, mround, num2str, str2double
 
 __all__ = ["AverageGuiModel", "NEW_GROUP"]
 
@@ -42,27 +42,17 @@ NEW_GROUP = "New"
 TYPESET_MINUS = "\u2212"
 
 
-def _str2double(text):
-    """``str2double``: the number the text holds, NaN if it is none. Port leniency
-    (docs/differences.md): a typeset minus sign (:data:`TYPESET_MINUS`) reads as '-' -- MATLAB's
-    str2double gives NaN for "−4", and a pasted shift then did not count (the port put the old
-    shift back: an average made without its shift)."""
-    try:
-        return float(str(text).strip().replace(TYPESET_MINUS, "-"))
-    except ValueError:
-        return float("nan")
-
-
-def _round(x):
-    """MATLAB ``round`` (halves away from zero) of a float; NaN stays NaN."""
-    if math.isnan(x) or math.isinf(x):
-        return x
-    return math.floor(abs(x) + 0.5) * (1 if x >= 0 else -1)
-
-
-def _num2str(x):
-    """``num2str`` of an integer-valued number."""
-    return str(int(x)) if float(x) == int(x) else str(x)
+def _typed_number(text) -> float:
+    """averageTSeriesGUI's ``str2double(get(h,'String'))`` of a box's text: mlab.str2double --
+    MATLAB's rules: '1,000' is 1000, '0x10' 16, '1_0' and '1d3' NaN (Python's float() reads
+    '1_0' as 10 and refuses the other two; the port used it until 2026-12-16) --, NaN if the text
+    holds no number. Port leniency (docs/differences.md): a typeset minus sign
+    (:data:`TYPESET_MINUS`) reads as '-' -- MATLAB's str2double gives NaN for "−4", and a pasted
+    shift then did not count (the port put the old shift back: an average made without its
+    shift). A complex number ('2i') is NaN here, as before: the Scan and shift boxes take a real
+    number (MATLAB fails further on, at setScan's description or circshift)."""
+    value = str2double(str(text).replace(TYPESET_MINUS, "-"))
+    return float("nan") if isinstance(value, complex) else float(value)
 
 
 class AverageGuiModel:
@@ -119,7 +109,7 @@ class AverageGuiModel:
     # -- what the controls show for the current scan (setScan) ---------------------------------
     @property
     def scan_text(self):
-        return _num2str(self.scan)
+        return num2str(self.scan)
 
     @property
     def description_text(self):
@@ -132,7 +122,7 @@ class AverageGuiModel:
 
     @property
     def shift_text(self):
-        return _num2str(self.shift[self.scan - 1])
+        return num2str(self.shift[self.scan - 1])
 
     @property
     def reverse_checked(self):
@@ -146,7 +136,7 @@ class AverageGuiModel:
         """``setScan(handles, curScan)``: the scan, rounded and kept between 1 and nScans (a
         number that is none -- text typed in the Scan box -- gives scan 1, as MATLAB's
         ``min(max(1, NaN), nScans)``)."""
-        cur = _round(float(cur_scan))
+        cur = float(mround(float(cur_scan)))
         cur = 1.0 if math.isnan(cur) else max(1.0, cur)
         self.scan = int(min(cur, self.n_scans))
         return self.scan
@@ -154,15 +144,15 @@ class AverageGuiModel:
     # -- callbacks -------------------------------------------------------------------------------
     def forward(self):
         """The '>' button."""
-        return self.set_scan(_str2double(self.scan_text) + 1)
+        return self.set_scan(_typed_number(self.scan_text) + 1)
 
     def backward(self):
         """The '<' button."""
-        return self.set_scan(_str2double(self.scan_text) - 1)
+        return self.set_scan(_typed_number(self.scan_text) - 1)
 
     def scan_text_edited(self, text):
         """scanText_Callback: the scan typed in the Scan box."""
-        return self.set_scan(_str2double(text))
+        return self.set_scan(_typed_number(text))
 
     def copy(self):
         """The 'Copy' button: the current scan's include, shift and reverse for every scan."""
@@ -182,7 +172,7 @@ class AverageGuiModel:
     def shift_text_edited(self, text):
         """shiftText_Callback: ``round(str2double(text))`` is the scan's shift. Text that is no number
         puts the old shift back. Returns the text the box shows."""
-        value = _round(_str2double(text))
+        value = float(mround(_typed_number(text)))
         if not (math.isnan(value) or math.isinf(value)):
             self.shift[self.scan - 1] = value
         return self.shift_text

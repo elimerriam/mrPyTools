@@ -12,15 +12,17 @@ the plot.
 from __future__ import annotations
 
 import math
-import warnings
 
 import numpy as np
 
 from ..analysis.signalproc import _index_list, _set_group, mean_tseries, tseries_roi
 from ..core.mlr import mlr
+# selectInList(view,'scans') lives with selectInList (core/selectinlist.py); re-exported here for
+# the Plots menu's 'Select Scan' items and for scripts that imported it from this module
+from ..core.selectinlist import select_scans
 from ..core.view import view_get
 from ..io.matfile import as_list, is_empty
-from ..mlab import num2str
+from ..mlab import nanmean, num2str, sprintf_f
 from .figure import BLACK, GRAY, RED, FigureSpec, Panel, Trace, MATLAB_COLORS
 
 __all__ = ["select_scans", "plot_mean_tseries", "plot_mean_fourier_amp", "disp_fourier_amp",
@@ -38,35 +40,6 @@ def _show(spec, show):
     if show:
         mlr.ui.show_figure(spec)
     return spec
-
-
-# ----------------------------------------------------------------------------------------------
-# selectInList(view,'scans')
-# ----------------------------------------------------------------------------------------------
-def select_scans(v, group_num=None, title=None) -> list:
-    """``selectInList(view,'scans')``: the scans chosen in a list of '<n>:<description>
-    (<tseries file>)' entries plus 'All' (when there is more than one scan), the current scan
-    ticked. Returns the scan numbers ('All' gives every scan), or [] when the dialog was
-    cancelled or nothing was chosen (without a GUI: [])."""
-    if group_num is None or is_empty(group_num):
-        group_num = view_get(v, "currentGroup")
-    n = int(view_get(v, "nScans", group_num) or 0)
-    if n == 0:
-        mlr.warn("(selectInList) No Scans found!")
-        return []
-    names = ["%i:%s (%s)" % (i, view_get(v, "description", i, group_num),
-                             view_get(v, "tSeriesFile", i, group_num)) for i in range(1, n + 1)]
-    if n > 1:
-        names.append("All")
-    cur = view_get(v, "currentScan")
-    pre = [int(cur)] if not is_empty(cur) else []
-    chosen = mlr.ui.select_from_list(title or "Choose Scans", names, pre)
-    chosen = _index_list(chosen)
-    if not chosen:
-        return []
-    if n > 1 and (n + 1) in chosen:
-        return list(range(1, n + 1))
-    return sorted(c for c in chosen if 1 <= c <= n)
 
 
 def _roi_names(v, roi_list):
@@ -111,23 +84,6 @@ def plot_mean_tseries(v, group_num=None, roi_list=None, scan_list=None, *, show=
 # ----------------------------------------------------------------------------------------------
 # plotMeanFourierAmp
 # ----------------------------------------------------------------------------------------------
-def _nanmean(a, axis=None):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        return np.nanmean(a, axis=axis)
-
-
-def _sprintf_f(digits, x) -> str:
-    """MATLAB's ``sprintf('%0.<digits>f', x)``: 'NaN', 'Inf' and '-Inf' as MATLAB spells them
-    (Python's '%f' gives 'nan' and 'inf')."""
-    x = float(x)
-    if math.isnan(x):
-        return "NaN"
-    if math.isinf(x):
-        return "Inf" if x > 0 else "-Inf"
-    return "%0.*f" % (digits, x)
-
-
 def _divide(a, b) -> float:
     """MATLAB's ``a/b`` for doubles: x/0 is +-Inf, 0/0 NaN (no exception)."""
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -147,7 +103,7 @@ def disp_fourier_amp(ffts, nframes, frame_period, group_name, scan_num, ncycles,
     if ffts.ndim == 1:
         ffts = ffts[:, None]
     half = nframes // 2
-    meanfft = _nanmean(ffts, axis=1) / (nframes / 2)
+    meanfft = nanmean(ffts, axis=1) / (nframes / 2)
     frequencies = np.arange(nframes, dtype=float) / (nframes * frame_period)
     meanfft = meanfft[:half]
     frequencies = frequencies[:half]
@@ -155,7 +111,7 @@ def disp_fourier_amp(ffts, nframes, frame_period, group_name, scan_num, ncycles,
     noise_idx = np.arange(int(math.ceil(n * 2 / 3)), n + 1)          # 1-based
     noise_idx = noise_idx[noise_idx >= 1]
     noise_amp = meanfft[noise_idx - 1]
-    mean_noise = float(_nanmean(noise_amp)) if noise_amp.size else float("nan")
+    mean_noise = float(nanmean(noise_amp)) if noise_amp.size else float("nan")
     lowest_noise_freq = float(frequencies[noise_idx.min() - 1]) if noise_idx.size else float("nan")
     noise_freqs = frequencies[noise_idx - 1]
     scan_first = int(np.ravel(scan_num)[0])
@@ -171,12 +127,12 @@ def disp_fourier_amp(ffts, nframes, frame_period, group_name, scan_num, ncycles,
     if signal_freq != 0:
         traces.append(Trace(np.array([signal_freq]), np.array([signal_amp]), "circles", RED))
         header += ("\nSignal (%s Hz) = %s Noise (%sHz and above) = %s SNR=%s"
-                   % (_sprintf_f(4, signal_freq), _sprintf_f(2, signal_amp),
-                      _sprintf_f(4, lowest_noise_freq), _sprintf_f(2, mean_noise),
-                      _sprintf_f(3, _divide(signal_amp, mean_noise))))
+                   % (sprintf_f(signal_freq, 4), sprintf_f(signal_amp, 2),
+                      sprintf_f(lowest_noise_freq, 4), sprintf_f(mean_noise, 2),
+                      sprintf_f(_divide(signal_amp, mean_noise), 3)))
     else:
-        header += "\nNoise (%sHz and above) = %s" % (_sprintf_f(4, lowest_noise_freq),
-                                                     _sprintf_f(2, mean_noise))
+        header += "\nNoise (%sHz and above) = %s" % (sprintf_f(lowest_noise_freq, 4),
+                                                     sprintf_f(mean_noise, 2))
     finite = meanfft[np.isfinite(meanfft)]
     maxy = float(finite.max()) if finite.size else float("nan")
     xlim = (float(frequencies[0]), float(frequencies[-1])) if n > 1 else None    # axis tight

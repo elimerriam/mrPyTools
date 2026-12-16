@@ -257,9 +257,11 @@ tests, ~7 s):
   nonlinear fit, HRF re-check), `fold.evaluate(series, params, hrfIndex)` (beta = scaleAndOffset's
   clipped slope on the training runs -- equal to pRFFit's getModelResponse at the fit, bit for
   bit --, each held-out run's SSres, SStot, R2, r), `combine_folds` -> cvR2, cvr, per run, per
-  stimulus type and label; `cv_voxel(plan, series)` does all folds. Many voxels: the driver's
-  FitPool fits a fold from `fold.static(n)` and `fold.tasks(series)` unchanged (tested with 2
-  worker processes: the same numbers as in-process); `fit_results` turns its results into
+  stimulus type and label; `cv_voxel(plan, series)` does all folds. Many voxels: a FitPool
+  (analysis/prf/pool.py, since 2026-12-15: `FitStatic`, `VoxelFit`, `fit_voxel`, `fit_voxels`)
+  fits a fold from `fold.static(n)` and `fold.tasks(series)` unchanged (tested with 2
+  worker processes: the same numbers as in-process), and `crossval.cross_validate` runs the
+  folds over the pools (the simulation tool's former loop); `fit_results` turns its results into
   evaluate's arguments.
 * **Statistics** -- `run_differences(a, b)` (per held-out run dR2 and the SStot-weighted dR2w,
   whose mean is the pooled dcvR2; per fold dR2Fold / dR2wFold; per type), `run_means` (ROI
@@ -323,7 +325,12 @@ fold's params and hrfIndex in d), a comparison tool (dcvR2 maps, ROI summaries, 
 section 6's criteria. Suggested change elsewhere: a public `fit.py` function for the unscaled
 model time course of given parameters (getModelResidual's justGetModel after pRFFit's own setup) --
 crossval.py now mirrors pRFFit's parseArgs / setFitParams for that and uses fit.py's private call
-context, pinned to pRFFit's getModelResponse by the tests.
+context, pinned to pRFFit's getModelResponse by the tests. (Done 2026-12-15: `fit.model_context`,
+`fit.model_time_course`; and the second design review's preparation for the driver's mode:
+analysis/prf/pool.py, `crossval.cross_validate`, analysis/prf/signature.py with a
+`crossValidation` key -- the fold plan a cross-validated scan keeps in `d.crossValidation` (k,
+folds as a cell of run rows, labels), which must be equal to merge or continue --, the per-voxel
+field table analysis/prf/fields.py, and the provenance record core/provenance.py.)
 
 **The V1 truths** (tools/prf_v1_truths.py; outputs of the Claude session, not in the repo): his
 FreeSurfer V1 labels (V1_exvivo.thresh) mapped into Concatenation 1 in memory -- lh 1933, rh 1571

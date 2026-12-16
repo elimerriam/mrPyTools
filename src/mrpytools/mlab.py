@@ -15,12 +15,13 @@ float array. Struct values (MatStruct, MatStructArray) are recognised by their `
 ``size`` attributes, so this module does not need to import them.
 
 numbers     mround (round), mcolon (a:d:b), mlength (length)
-text        num2str, str2double, sprintf_g (sprintf('%.<n>g', x)), sprintf_i (sprintf('%i', x))
+text        num2str, str2double, sprintf_g (sprintf('%.<n>g', x)), sprintf_i (sprintf('%i', x)),
+            sprintf_f (sprintf('%.<n>f', x))
 statistics  hist ([counts, centers] = hist(y, n)), nanmean, prctile, iqr
 optimization fminsearch (MATLAB's Nelder-Mead, fminsearch.m), eps_of (eps(x))
 arrays      as_row, as_floats, drop_trailing_singletons (MATLAB size)
 cells       iscell, cell_items (c{:}), as_cell_items, cell_row ({a, b, c})
-colormaps   gray, hot, hsv, jet, cool, pink, bone, copper, flag, hsv2rgb, rgb2hsv
+colormaps   gray, hot, hsv, jet, cool, pink, bone, copper, flag, hsv2rgb, rgb2hsv, brighten
             (mrTools' own colormapFunctions are in core/colormaps.py)
 colours     COLOR_ORDER (MATLAB's default colour order, R2025a and later: the user's MATLAB),
             COLOR_ORDER_R2014B (R2014b to R2024b's), series_color (the colour of a series)
@@ -30,11 +31,11 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["mround", "mrem", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "hist", "hist_edges", "nanmean",
+__all__ = ["mround", "mrem", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "sprintf_f", "hist", "hist_edges", "nanmean",
            "prctile", "iqr", "as_row", "as_floats", "drop_trailing_singletons", "iscell",
            "cell_items", "as_cell_items", "cell_row", "gray", "hot", "hsv", "jet", "cool", "pink",
-           "bone", "copper", "flag", "hsv2rgb", "rgb2hsv", "COLOR_ORDER", "COLOR_ORDER_R2014B",
-           "series_color"]
+           "bone", "copper", "flag", "hsv2rgb", "rgb2hsv", "brighten", "COLOR_ORDER",
+           "COLOR_ORDER_R2014B", "series_color"]
 
 _EPS = np.finfo(float).eps
 
@@ -212,12 +213,15 @@ def num2str(x) -> str:
       keeps int2str's exact digits);
     * then the blank columns common to all rows go (a scalar or a row: its leading blanks).
 
-    NaN, Inf, -Inf as MATLAB writes them; -0 as '0'; '' for an empty value. A matrix of several
+    NaN, Inf, -Inf as MATLAB writes them; -0 as '0'; '' for an empty value (``None`` -- MATLAB's
+    ``[]`` -- too). A matrix of several
     rows -- MATLAB's char matrix -- comes back as its rows joined with newlines. How numbers are
     written into MATLAB's names, titles and printouts (findMaxRoi's coordinates, Combine/Transform
     Overlays' expressions and names: combine/mexpr.py, glmPlot's contrast names, ...). (A
     uicontrol given a number as its String writes it with '%g' instead: core/panels.py,
     measured.) Not covered: num2str's precision and format arguments, complex values."""
+    if x is None:                                         # (asarray would make None a NaN)
+        return ""
     a = np.asarray(x, dtype=float)
     if a.size == 0:
         return ""
@@ -368,11 +372,14 @@ def iqr(x, axis=0):
 # ----------------------------------------------------------------------------------------------
 def as_row(x) -> np.ndarray:
     """A numeric value (number, list, tuple, range or array) as a MATLAB double row vector:
-    a ``(1, n)`` float array, ``(1, 0)`` if empty.
+    a ``(1, n)`` float array, ``(1, 0)`` if empty -- ``None`` (MATLAB's ``[]``) too (until
+    2026-12-16 ``np.asarray(None, dtype=float)`` made it ``[[NaN]]``).
 
     Elements are taken in C order, which is MATLAB's linear order for the scalars and vectors
     this is meant for. As with ``np.asarray``, a float64 array is reshaped, not copied.
     """
+    if x is None:
+        return np.zeros((1, 0))
     return np.asarray(x, dtype=float).reshape(1, -1)
 
 
@@ -566,6 +573,19 @@ def rgb2hsv(rgb) -> np.ndarray:
     return np.column_stack([h, s, v])
 
 
+def brighten(cmap, beta) -> np.ndarray:
+    """MATLAB's ``brighten(map, beta)`` for a colormap (MATLAB's other forms, which change the
+    current figure's colormap, are the caller's: ``colormap(gray); brighten(0.6)`` is
+    ``brighten(gray(m), 0.6)``): ``map.^gamma`` with ``gamma = 1 - min(1-sqrt(eps), beta)`` for
+    ``beta > 0`` (brighter) and ``1/(1 + max(-1+sqrt(eps), beta))`` otherwise (darker). Returns a
+    float array of the map's shape. ``brighten(gray(256), 0.6)`` is ``gray(256)**0.4`` bit for bit
+    (``1 - 0.6 == 0.4``)."""
+    beta = float(beta)
+    seps = float(np.sqrt(_EPS))
+    gamma = 1 - min(1 - seps, beta) if beta > 0 else 1 / (1 + max(-1 + seps, beta))
+    return np.asarray(cmap, dtype=float) ** gamma
+
+
 # ----------------------------------------------------------------------------------------------
 # MATLAB's default colour order
 # ----------------------------------------------------------------------------------------------
@@ -640,13 +660,28 @@ def _max2(a: float, b: float) -> float:
     return a if a >= b else b
 
 
-def _sprintf_f(x: float, spec: str) -> str:
-    """``sprintf(spec, x)`` for '%f' / '%e' / '%12.6g' with MATLAB's NaN / Inf spelling."""
+def _sprintf_spec(x: float, spec: str) -> str:
+    """``sprintf(spec, x)`` for '%f' / '%e' / '%12.6g' with MATLAB's NaN / Inf spelling (no
+    width for them: the caller pads)."""
     if x != x:
         return "NaN"
     if x in (float("inf"), float("-inf")):
         return "Inf" if x > 0 else "-Inf"
     return spec % x
+
+
+def sprintf_f(x, precision: int = 6) -> str:
+    """MATLAB's ``sprintf('%.<precision>f', x)`` of a real number: C's %f with ``precision``
+    decimals (6 for MATLAB's '%f'), and 'NaN', 'Inf' and '-Inf' as MATLAB writes them (Python's
+    '%f' gives 'nan' and 'inf'): ``sprintf_f(2/3, 4)`` '0.6667', ``sprintf_f(-np.inf, 2)``
+    '-Inf'. The one copy: plot/plots.py (plotMeanFourierAmp's title), io/mlrimage.py
+    (mlrnum2str), the GLM_v2 interrogators' printouts had their own (tests/test_mlab_rule.py)."""
+    x = float(x)
+    if x != x:
+        return "NaN"
+    if x in (float("inf"), float("-inf")):
+        return "Inf" if x > 0 else "-Inf"
+    return "%.*f" % (int(precision), x)
 
 
 def fminsearch(fun, x0, options=None, *args, disp=None):
@@ -737,7 +772,7 @@ def fminsearch(fun, x0, options=None, *args, disp=None):
 
     def iter_line(itercount, func_evals, f, how):
         disp(" %5.0f        %5.0f     %s         %s" % (itercount, func_evals,
-                                                         _sprintf_f(f, "%12.6g").rjust(12), how))
+                                                         _sprintf_spec(f, "%12.6g").rjust(12), how))
 
     def simplex_display(how, v, fv, func_evals):
         disp(" ")
@@ -857,7 +892,7 @@ def fminsearch(fun, x0, options=None, *args, disp=None):
     if func_evals >= maxfun:
         msg = ("Exiting: Maximum number of function evaluations has been exceeded\n"
                "         - increase MaxFunEvals option.\n"
-               f"         Current function value: {_sprintf_f(fval, '%f')} \n")
+               f"         Current function value: {_sprintf_spec(fval, '%f')} \n")
         if prnt > 0:
             disp(" ")
             disp(msg)
@@ -865,7 +900,7 @@ def fminsearch(fun, x0, options=None, *args, disp=None):
     elif itercount >= maxiter:
         msg = ("Exiting: Maximum number of iterations has been exceeded\n"
                "         - increase MaxIter option.\n"
-               f"         Current function value: {_sprintf_f(fval, '%f')} \n")
+               f"         Current function value: {_sprintf_spec(fval, '%f')} \n")
         if prnt > 0:
             disp(" ")
             disp(msg)
@@ -873,9 +908,9 @@ def fminsearch(fun, x0, options=None, *args, disp=None):
     else:
         msg = ("Optimization terminated:\n"
                f" the current x satisfies the termination criteria using OPTIONS.TolX of "
-               f"{_sprintf_f(tolx, '%e')} \n"
+               f"{_sprintf_spec(tolx, '%e')} \n"
                f" and F(X) satisfies the convergence criteria using OPTIONS.TolFun of "
-               f"{_sprintf_f(tolf, '%e')} \n")
+               f"{_sprintf_spec(tolf, '%e')} \n")
         if prnt > 1:
             disp(" ")
             disp(msg)

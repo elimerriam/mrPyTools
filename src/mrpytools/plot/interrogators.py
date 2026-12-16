@@ -25,9 +25,8 @@ from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_roi_tseries, load_tseries
-from ..mlab import mround
+from ..mlab import mcolon, mround
 from ..plugins import registry as _registry
-from ..render.rois import _colon
 from .figure import BLACK, GRAY, GREEN, RED, FigureSpec, Image, Panel, Text, Trace  # noqa: F401
 
 __all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "time_course_plot", "cor_anal_plot",
@@ -220,7 +219,7 @@ def cor_anal_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False):
     total = nframes * frame_period
     time = np.linspace(frame_period / 2, (nframes - .5) * frame_period, nframes)
     xstep = total / ncycles
-    xticks = sorted(set(np.ceil(_colon(0.0, xstep, total)).astype(int).tolist()))   # ceil([0:step:total])
+    xticks = sorted(set(np.ceil(mcolon(0.0, xstep, total)).ravel().astype(int).tolist()))   # ceil([0:step:total])
     p1 = Panel(0, 0, title=title, xlabel="Time (sec)", ylabel=ylabel, colspan=3,
                xlim=(float(np.ceil(0)), float(np.ceil(total))), xticks=xticks, xgrid=True,
                traces=[Trace(time, ptseries, "linepoints", BLACK, 1.0, ptseries_ste),

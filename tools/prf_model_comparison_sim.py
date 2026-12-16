@@ -71,10 +71,11 @@ stimulus' extent, CSS's exponent in 0-5); pRFv2's plain nelder-mead (MATLAB's fm
 them, and a negative divisive constant or surround gain gives divNorm's denominator a zero, a
 pole; 'nelder-mead-bnd' (--algorithm) honours them too --, the quick prefit (--full-prefit: the
 full one; the library's full joint prefit is 0.57 GB per fold on his folds, which the worker pool
-also writes to TMPDIR). Per fitted model, per fold: fold.prepare() (the training prefit), the
-driver's FitPool (--workers processes) through fold.static / fold.tasks, fold.release(), then
-fold.evaluate for every voxel (the training amplitude, each held-out run's SSres, SStot, R2, r,
-peakRatio and flag), combine_folds -> cvR2, cvr, per stimulus type, flagged runs. The stimulus
+also writes to TMPDIR). crossval's cross_validate, per fitted model, per fold: fold.prepare()
+(the training prefit), a worker pool (analysis/prf/pool.py FitPool, --workers processes) through
+fold.static / fold.tasks, fold.release(), then fold.evaluate for every voxel (the training
+amplitude, each held-out run's SSres, SStot, R2, r, peakRatio and flag), combine_folds -> cvR2,
+cvr, per stimulus type, flagged runs. The stimulus
 frames (0/1, single precision in his stimfiles) are converted to double once when every fit is in
 double (levenberg-marquardt): exact, so the fits are bit for bit those with the single frames
 (checked: tests/test_prf_model_comparison_sim_tool.py), and the worker pool writes one double copy
@@ -88,11 +89,11 @@ starts from the model's nested point at the voxel's Gaussian fit on the fold's t
 the end with the lower objective is kept. The Gaussian is the tool's reference fit ('gaussian'
 must then be among --fit-models), fitted once per fold and given to every model with the nested
 start: crossval's prepare_cv with ``gaussian=`` the Gaussian's plan (so its fold is prepared
-once), per fold first the Gaussian's FitPool, then each such model's -- whose tasks carry the
-voxels' Gaussian fold fits to the worker processes, which run :func:`_fit_nested`, the driver's
-_fit_voxels with the Gaussian's fit given instead of fitted again (crossval's ``fold.fit(series,
-nested=g)``, in a pool) --, then the other models; the fold's prefits released before the
-evaluation as before. The Gaussian's constraints must be the models' own on x, y and the width
+once), per fold first the Gaussian's pool, then each such model's -- whose tasks carry the
+voxels' Gaussian fold fits to the worker processes, which fit each voxel with the Gaussian's fit
+given instead of fitted again (pool.fit_task; crossval's ``fold.fit(series, nested=g)``, in a
+pool) --, then the other models (crossval's cross_validate); the fold's prefits released before
+the evaluation as before. The Gaussian's constraints must be the models' own on x, y and the width
 (fit.nested_params_info: with the default constraints they are), so that it is the nested start
 the driver would fit. 'off': every model from its usual start only -- the fits of the first run
 (notes/08, "Model-recovery simulation: results", 2026-12-04, before the option existed) bit for
@@ -632,205 +633,51 @@ def _free_gb(path) -> float:
     return shutil.disk_usage(path).free / 1e9
 
 
-def _pool_bytes(static) -> int:
-    """At most what a FitPool writes for ``static`` (driver._static_for_workers): each run's
-    frames, their double copy for a double operator on single frames, the frames without the
-    pixels that are 0 in every frame for the lean objective (at most the frames in double), and
-    the prefit's model responses -- without making any of them."""
-    import numpy as np
-    op = static["stim"]
-    n = 0
-    for st in op.stim:
-        im = np.asarray(st["im"])
-        n += im.nbytes
-        if op.double and im.dtype == np.float32:
-            n += im.size * 8
-        if static.get("lean") is not False:
-            n += im.size * (8 if op.double else im.itemsize)
-    pre = static.get("prefit")
-    if pre is not None and "modelResponse" in pre:
-        n += int(np.asarray(pre.modelResponse).nbytes)
-    return n
+def _space_check(tmp, min_free_gb):
+    """crossval.cross_validate's ``check_pool``: a worker pool must leave ``min_free_gb`` GB free
+    in ``tmp`` (TMPDIR), where it writes its static data (pool.pool_bytes: at most that much) --
+    SystemExit otherwise."""
+    from mrpytools.analysis.prf.pool import pool_bytes
+
+    def check(static, _n_processes):
+        need = pool_bytes(static) / 1e9
+        free = _free_gb(tmp)
+        if free - need < min_free_gb:
+            raise SystemExit("(%s) the worker pool would write %.2f GB to %s, which has "
+                             "%.2f GB free: less than %.1f GB would be left (TMPDIR "
+                             "elsewhere, or fewer pieces running at once)"
+                             % (TOOL, need, tmp, free, min_free_gb))
+    return check
 
 
-def _fit_nested(static, task):
-    """The fits of one task of a model fitted with the nested start (module docstring, "The
-    nested start"): driver._fit_voxels' fits with the fold's static data ``static`` (its
-    :meth:`CVFold.static` without 'nested'), each voxel's model fitted by pRFFit with ``nested``
-    its Gaussian fold fit -- ``task`` = (indices, x, y, z, training series rows, per voxel the
-    Gaussian's fit: a dict of params, hrfIndex and r2, or None) -- instead of _fit_voxels'
-    Gaussian fitted again from static['nested'] (the same numbers: the Gaussian's fit is the
-    same pRFFit call, made once). The same (results, messages) as _fit_voxels: per voxel None or
-    (r2, polarAngle, eccentricity, std, params, r, hrfIndex -- NaN with the canonical HRF --,
-    nestedStartWon) -- without a Gaussian fit (None) the model from its usual start only, as
-    _fit_voxels where the Gaussian's fit gives nothing (hrfIndex seventh with the library)."""
-    import numpy as np
-    from mrpytools.analysis.prf import driver as D
-    from mrpytools.analysis.prf.fit import pRFFit
-    idx, xs, ys, zs, ts, gauss = task
-    msgs, out = [], []
-    for k in range(len(idx)):
-        fit = pRFFit(None, static["scan"], float(xs[k]), float(ys[k]), float(zs[k]),
-                     stim=static["stim"], concatInfo=static["concatInfo"],
-                     prefit=static["prefit"], fitTypeParams=static["fitTypeParams"],
-                     dispIndex=float(idx[k] + 1), dispN=float(static["n"]),
-                     tSeries=np.asarray(ts[k], dtype=float).reshape(-1, 1),
-                     framePeriod=static["framePeriod"], junkFrames=static["junkFrames"],
-                     paramsInfo=static["paramsInfo"], matlab=static["matlab"],
-                     model=static.get("model"), literal_power=static.get("literalPower"),
-                     double=static.get("double"), lean=static.get("lean"), nested=gauss[k],
-                     disp=lambda m: msgs.append(("disp", m)),
-                     warn=lambda m: msgs.append(("warn", m)))
-        if fit is None:
-            out.append(None)
-            continue
-        one = (float(fit.r2), float(np.ravel(fit.polarAngle)[0]),
-               float(np.ravel(fit.eccentricity)[0]), float(np.ravel(fit.std)[0]),
-               np.asarray(fit.params, dtype=float).ravel(),
-               np.asarray(fit.r, dtype=float).ravel())
-        if D.NESTED_WON_FIELD in fit:
-            one += (float(np.ravel(fit.hrfIndex)[0]) if "hrfIndex" in fit else float("nan"),
-                    float(np.ravel(fit[D.NESTED_WON_FIELD])[0]))
-        elif "hrfIndex" in fit:
-            one += (float(np.ravel(fit.hrfIndex)[0]),)
-        out.append(one)
-    return out, msgs
-
-
-def _nested_worker_fit(task):
-    """:func:`_fit_nested` in a worker process, whose static data the driver's initializer
-    loaded into driver._WORKER (the stimulus and the prefit memory-mapped from the pool's
-    folder)."""
-    from mrpytools.analysis.prf import driver as D
-    return _fit_nested(D._WORKER, task)
-
-
-def _worker_module():
-    """This tool as a module of its own name: the worker processes ('spawn') import a task's
-    function by its module's name -- tools/ put on sys.path (at its end: nothing else is
-    shadowed), which each process gets from this one as it starts (multiprocessing's
-    preparation data)."""
-    import importlib
-    if HERE not in sys.path:
-        sys.path.append(HERE)
-    return importlib.import_module(TOOL)
-
-
-def _run_tasks(static, tasks, n_proc):
-    """The fits of ``tasks`` in the driver's FitPool (``n_proc`` worker processes; one: this
-    process) -- driver._fit_voxels' tasks, or tasks that carry the voxels' Gaussian fits (six
-    entries: the nested start), which the same pool's processes fit by
-    :func:`_nested_worker_fit` (this process by :func:`_fit_nested` for one worker). Their
-    (results, messages) in the tasks' order."""
-    from mrpytools.analysis.prf import driver as D
-    nested = bool(tasks) and len(tasks[0]) == 6
-    fn = _worker_module()._nested_worker_fit if nested and n_proc > 1 else None
-    with D.FitPool(static, n_proc, len(tasks), blas_threads=1) as pool:
-        if not nested:
-            return pool.run(tasks, cancelled=lambda: False)
-        if pool.executor is None:
-            return [_fit_nested(static, task) for task in tasks]
-        with pool._spawning():          # (processes start as tasks are queued: __main__ hidden)
-            futures = [pool.executor.submit(fn, task) for task in tasks]
-        return [f.result() for f in futures]
+def _fold_line(out):
+    """crossval.cross_validate's ``on_fold``: each (model, fold)'s times, one line."""
+    def line(timing):
+        out("  %-15s fold %i: prefit %.1f s, %i fits %.1f s (%.0f ms per voxel per worker)%s, "
+            "evaluation %.1f s" % (timing["model"], timing["fold"], timing["prepare"],
+                                   timing["voxels"], timing["fits"],
+                                   timing["msPerVoxelPerWorker"],
+                                   " with the nested start" if timing["nested"] else "",
+                                   timing["evaluate"]), flush=True)
+    return line
 
 
 def cross_validate(plans, fit_models, series, workers, warn, out=print, min_free_gb=MIN_FREE_GB,
                    drives=None, names=None):
     """Every voxel (rows of ``series``) cross-validated with every fitted model (module
     docstring): {model: [combine_folds result per voxel]}, {model: per-fold strengths or None},
-    timings, {model fitted with the nested start: per voxel {fold: nestedStartWon}}. Without a
-    model with the nested start (``plan.nested``) each model's folds one after the other:
-    prepare, fit, release, evaluate. With one (module docstring, "The nested start") fold by
-    fold: the Gaussian's fold (shared by those models' plans) prepared and its voxels fitted
-    once, each model with the nested start fitted from it (the Gaussian's fold fits given with
-    the tasks), the other models as before; the Gaussian's and those models' folds released,
-    then evaluated."""
+    timings, {model fitted with the nested start: per voxel {fold: nestedStartWon}} --
+    crossval.cross_validate (one voxel a task, the group 'simulation'; each pool's space in
+    TMPDIR checked first, each fold's times printed), then the divNorm models' per-fold
+    normalisation strengths (:meth:`Drives.strengths`)."""
     import numpy as np
     from mrpytools.analysis.prf import crossval as CV
-    n = series.shape[0]
-    tmp = tempfile.gettempdir()
-    nested = [m for m in fit_models if plans[m].nested]
-    per = {m: [[] for _ in range(n)] for m in fit_models}
-    won = {m: [{} for _ in range(n)] for m in nested}
-    timings = []
-
-    def fit(m, fold, gauss=None):
-        t0 = time.time()
-        fold.prepare()
-        t1 = time.time()
-        static = fold.static(n, group_name="simulation")
-        tasks = fold.tasks(series, chunk=1)
-        if gauss is not None:
-            static.pop("nested", None)      # (the Gaussian's fits come with the tasks)
-            tasks = [t + ([gauss[int(j)] for j in t[0]],) for t in tasks]
-        n_proc = min(int(workers), len(tasks))
-        if n_proc > 1:
-            need = _pool_bytes(static) / 1e9
-            free = _free_gb(tmp)
-            if free - need < min_free_gb:
-                raise SystemExit("(%s) the worker pool would write %.2f GB to %s, which has "
-                                 "%.2f GB free: less than %.1f GB would be left (TMPDIR "
-                                 "elsewhere, or fewer pieces running at once)"
-                                 % (TOOL, need, tmp, free, min_free_gb))
-        done = _run_tasks(static, tasks, n_proc)
-        t2 = time.time()
-        for res_msgs in done:
-            for kind, msg in res_msgs[1]:
-                if kind == "warn":
-                    warn(msg)
-        return done, {"model": m, "fold": fold.index, "voxels": n, "workers": n_proc,
-                      "prepare": t1 - t0, "fits": t2 - t1, "nested": gauss is not None}
-
-    def evaluate(m, fold, done, timing):
-        t2 = time.time()
-        for i, one in enumerate(CV.fit_results(done)):
-            per[m][i].append(fold.evaluate(series[i], *one) if one else fold.failed())
-        if m in won:
-            w = [float(one[7]) if one is not None and len(one) > 7 else float("nan")
-                 for res, _msgs in done for one in res]
-            for i in range(n):
-                won[m][i][fold.index] = w[i]
-        t3 = time.time()
-        timing.update(evaluate=t3 - t2,
-                      msPerVoxelPerWorker=1e3 * timing["fits"] * timing["workers"] / max(n, 1))
-        timings.append(timing)
-        out("  %-15s fold %i: prefit %.1f s, %i fits %.1f s (%.0f ms per voxel per worker)%s, "
-            "evaluation %.1f s" % (m, fold.index, timing["prepare"], n, timing["fits"],
-                                   timing["msPerVoxelPerWorker"],
-                                   " with the nested start" if timing["nested"] else "",
-                                   t3 - t2), flush=True)
-
-    if not nested:
-        for m in fit_models:
-            for fold in plans[m].folds:
-                done, timing = fit(m, fold)
-                fold.release()              # (evaluate needs no prefit: crossval's docstring)
-                evaluate(m, fold, done, timing)
-    else:
-        for i, gfold in enumerate(plans[GAUSSIAN].folds):
-            done, timing = fit(GAUSSIAN, gfold)
-            gauss = [None if one is None else {"params": one[0], "hrfIndex": one[1], "r2": one[2]}
-                     for one in CV.fit_results(done)]
-            held = [(GAUSSIAN, gfold, done, timing)]
-            for m in fit_models:
-                if m == GAUSSIAN:
-                    continue
-                fold = plans[m].folds[i]
-                if m in nested:
-                    done, timing = fit(m, fold, gauss)
-                    held.append((m, fold, done, timing))
-                else:
-                    done, timing = fit(m, fold)
-                    fold.release()
-                    evaluate(m, fold, done, timing)
-            for _m, fold, _done, _timing in held:
-                fold.release()              # (a model's release frees the Gaussian's fold too)
-            for m, fold, done, timing in held:
-                evaluate(m, fold, done, timing)
-    results, strengths = {}, {}
+    results, timings, won = CV.cross_validate(
+        plans, fit_models, series, workers=workers, warn=warn,
+        check_pool=_space_check(tempfile.gettempdir(), min_free_gb), on_fold=_fold_line(out),
+        group_name="simulation", chunk=1)
+    strengths = {}
     for m in fit_models:
-        results[m] = [CV.combine_folds(r) for r in per[m]]
         strengths[m] = None
         if drives is not None and model_kind(names[m]) == "divnorm":
             rows, where = [], []

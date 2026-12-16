@@ -42,12 +42,19 @@ Kept: a scan entry is MATLAB's ``sprintf('%i:%s (%s)', i, description, tSeriesFi
 takes the first %s and the text stops at the second -- '1:run01.nii ('.
 
 The callers: analysis/glmv2/dialogs.py (``_select_scans``: the scan list of glmAnalysisGUI),
-analysis/applymotioncomp.py, roi/transform.py, roi/commands.py (Save Many, Remove Many),
+analysis/applymotioncomp.py, analysis/concat.py (concatTSeries' 'Select Scans') and
+analysis/tsstats.py (timeSeriesStats' scan list; both plain lists without 'All' until 2026-12-16),
+roi/transform.py, roi/commands.py (Save Many, Remove Many),
 edit/objects.py (View > Remove Many, GLM_v2's Copy overlay(s)... and Paste Overlay),
 edit/overlay.py (Set many overlays), the GLM_v2 interrogators (plot/glmv2_interrogators.py
-``select_in_list`` is this function). Not to be confused with roi/commands.py
-``select_in_list(title, items, preselected)``: a plain list of items through ``mlr.ask``,
-without 'All' or warnings.
+``select_in_list`` is this function); through :func:`select_scans` (a list, ``[]`` for every
+empty answer) the Plots menu's 'Select Scan' items (plot/plots.py), File > Import > Overlay
+(edit/imports.py), Copy scan(s)... and Delete Scans (edit/scans.py). :func:`scan_entry` alone:
+importGroupScans' list of the other session's scans (edit/imports.py), selectScans' in pRFGUI
+(analysis/prf/gui.py) and concatTSeries' warp base-scan popup. Not to be confused with
+roi/commands.py ``select_in_list(title, items, preselected)``: a plain list of items through
+``mlr.ask``, without 'All' or warnings (the event-related analyses' scan lists still use it:
+docs/differences, "The event-related dialogs").
 """
 
 from __future__ import annotations
@@ -59,7 +66,8 @@ from .mlr import mlr
 from .paramsinfo import DIALOG_CLOSED, DIALOG_OK, last_dialog_end, reset_dialog_end
 from .view import view_get
 
-__all__ = ["select_in_list", "list_entries", "scan_entry", "KINDS", "UNSET", "PRESELECTED"]
+__all__ = ["select_in_list", "select_scans", "list_entries", "scan_entry", "KINDS", "UNSET",
+           "PRESELECTED"]
 
 
 class _Marker:
@@ -185,3 +193,18 @@ def select_in_list(v, kind, title=None, preselected=UNSET, group_num=None, *, de
     if n > 1 and (n + 1) in chosen:                       # 'All'
         return list(range(1, n + 1))
     return [c for c in chosen if 1 <= c <= n]
+
+
+def select_scans(v, group_num=None, title=None) -> list:
+    """``selectInList(view, 'scans')`` -- or with a ``title`` (Copy scan(s)...: 'Select Scans to
+    copy'), or for the scans of ``group_num`` (None: the current group) -- as its callers that
+    only test ``isempty`` use it: the Plots menu's 'Select Scan' items (mrLoadRetGUI.m),
+    importOverlay, GLM_v2's Copy scan(s)... and deleteScans. :func:`select_in_list` with the
+    current scan ticked, as a list: the scan numbers chosen, every one for 'All', or ``[]`` for
+    Cancel, the close button, OK with nothing chosen, a group without scans (after selectInList's
+    warning) and a dialog without a GUI.
+
+    (Until 2026-12-15 plot/plots.py had its own copy, which edit/imports.py and edit/scans.py
+    imported from the plot layer; it wrote a scan whose description is MATLAB's ``[]`` as
+    '1:None (run01.nii)' where selectInList's sprintf gives '1:run01.nii ('.)"""
+    return select_in_list(v, "scans", title, group_num=group_num) or []

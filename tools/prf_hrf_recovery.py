@@ -75,7 +75,7 @@ Stimulus: prf_elliptical_recovery's -- bars8 (default: bars like the user's bar 
 only), or --session PATH --scan N [--group G]: a scan's stimulus as pRF builds it, read only (that
 tool's session_stimulus: mlr.read_only set, nothing saved, no voxel data read).
 
-Fits: pRFFit through the driver's worker pool (analysis/prf/driver.py FitPool: --workers
+Fits: pRFFit through the pRF worker pool (analysis/prf/pool.py FitPool: --workers
 processes, default every core, BLAS pinned to one thread each; one worker fits in this process),
 pRFGUI's defaults (defaultConstraints, applyFiltering, betaEachScan off, timelag 1, tau 0.6,
 exponent 6), the full prefit (--quick-prefit: the quick one), the lean objective; each method's
@@ -259,7 +259,7 @@ def kernels_at(curves, dt):
     from mrpytools.analysis.prf import hrflibrary as HL
     from mrpytools.mlab import mcolon
     dt = float(dt)
-    h = HL._conv2_ones(np.atleast_2d(np.asarray(curves, dtype=float)), HL._boxcar(dt))
+    h = HL.conv2_ones(np.atleast_2d(np.asarray(curves, dtype=float)), HL.boxcar_length(dt))
     n = h.shape[1]
     knots = np.arange(n, dtype=float) * 0.1
     xq = mcolon(0, dt, (n - 1) * 0.1).ravel()
@@ -273,7 +273,8 @@ def pulse_peaks(curves, dt):
     with the boxcar, pchip between its knots, its maximum on a 0.01-s grid over 0-20 s."""
     import numpy as np
     from mrpytools.analysis.prf import hrflibrary as HL
-    h = HL._conv2_ones(np.atleast_2d(np.asarray(curves, dtype=float)), HL._boxcar(float(dt)))
+    h = HL.conv2_ones(np.atleast_2d(np.asarray(curves, dtype=float)),
+                      HL.boxcar_length(float(dt)))
     knots = np.arange(h.shape[1], dtype=float) * 0.1
     fine = np.arange(0, int(round(20 / FINE)) + 1) * FINE
     return fine[np.argmax(HL.pchip(knots, h, fine), axis=1)]
@@ -568,11 +569,13 @@ def first_calls(stim, ci, frame_period, junk, methods, algorithms, quick, warn):
 
 def _static(first, op, ftp, n, frame_period, junk):
     from mrpytools.analysis.prf import fit as F
-    return {"scan": 1, "groupName": "simulation", "stim": op, "concatInfo": first.concatInfo,
-            "prefit": first.prefit, "fitTypeParams": ftp, "n": n, "framePeriod": frame_period,
-            "junkFrames": junk, "paramsInfo": first.paramsInfo, "matlab": False, "model": None,
-            "literalPower": False, "double": bool(F.fit_in_double(ftp)),
-            "lean": bool(getattr(F, "LEAN_OBJECTIVE", True))}
+    from mrpytools.analysis.prf.pool import FitStatic
+    return FitStatic(stim=op, concat_info=first.concatInfo, prefit=first.prefit,
+                     params_info=first.paramsInfo, fit_type_params=ftp,
+                     frame_period=frame_period, junk_frames=junk, scan=1,
+                     group_name="simulation", n=n, matlab=False, model=None,
+                     literal_power=False, double=bool(F.fit_in_double(ftp)),
+                     lean=bool(F.LEAN_OBJECTIVE))
 
 
 def _tasks(voxels, idx):
@@ -587,26 +590,23 @@ def _tasks(voxels, idx):
 
 
 def fit_all(voxels, firsts, methods, algorithms, workers, frame_period, junk, warn):
-    """pRFFit on every voxel with every method and algorithm through the driver's FitPool -- per
+    """pRFFit on every voxel with every method and algorithm through the pRF FitPool -- per
     algorithm one pool per method, side by side; per condition (truth, size, noise) one timed run
-    of each. Returns ({(method, algorithm): per voxel None or the worker's result tuple}, {(method,
-    algorithm): per voxel seconds or None (one worker only)}, timings)."""
-    import inspect
-
-    from mrpytools.analysis.prf import driver as D
+    of each. Returns ({(method, algorithm): per voxel None or the worker's result (a
+    pool.VoxelFit)}, {(method, algorithm): per voxel seconds or None (one worker only)},
+    timings)."""
+    from mrpytools.analysis.prf.pool import FitPool
     groups = {}
     for i, v in enumerate(voxels):
         groups.setdefault((v["truth"], v["size"], v["noise"], v["ar"]), []).append(i)
-    kw = {}
-    if "blas_threads" in inspect.signature(D.FitPool).parameters:
-        kw["blas_threads"] = 1
+    kw = {"blas_threads": 1}
     results, seconds, timings = {}, {}, []
     for alg in algorithms:
         with contextlib.ExitStack() as stack:
             pools = {}
             for m in methods:
                 first, op, ftp = firsts[(m, alg)]
-                pool = stack.enter_context(D.FitPool(_static(first, op, ftp, len(voxels),
+                pool = stack.enter_context(FitPool(_static(first, op, ftp, len(voxels),
                                                              frame_period, junk),
                                                      workers, None, **kw))
                 # (an untimed round of one voxel per worker: the processes started, their
@@ -652,8 +652,8 @@ def metrics(v, method, one, K, field_extent):
     out = {"nofit": True, "off": False, "hrfExtreme": False, "hrfImplausible": False}
     if one is None:
         return out
-    params = [float(p) for p in np.ravel(one[4])]
-    r2 = float(one[0])
+    params = [float(p) for p in np.ravel(one.params)]
+    r2 = float(one.r2)
     if not (np.all(np.isfinite(params)) and math.isfinite(r2)):
         return out
     out["nofit"] = False
@@ -664,7 +664,7 @@ def metrics(v, method, one, K, field_extent):
     if method == "canonical":
         kernel, ttp = K.canon, K.canon_ttp
     elif method == "library":
-        j = int(round(float(one[6])))
+        j = int(round(float(one.hrf_index)))
         kernel, ttp = K.lib[j - 1], float(K.lib_ttp[j - 1])
         if v["hrf"]["family"] == "library":
             out["indexExact"] = j == v["hrf"]["index"]
@@ -1175,9 +1175,10 @@ def run(args) -> int:
                 "stimulus": label, "truth": v["truth"], "method": m, "algorithm": alg,
                 "size": v["size"], "noise": v["noise"], "ar": v["ar"], "k": v["k"],
                 "ecc": v["ecc"], "truthParams": v["params"], "hrf": v["hrf"],
-                "fit": None if one is None else [float(p) for p in np.ravel(one[4])],
-                "r2": None if one is None else float(one[0]),
-                "hrfIndex": None if one is None or len(one) < 7 else float(one[6]),
+                "fit": None if one is None else [float(p) for p in np.ravel(one.params)],
+                "r2": None if one is None else float(one.r2),
+                "hrfIndex": None if one is None or one.hrf_index is None
+                else float(one.hrf_index),
                 "r2True": v["r2True"], "seconds": seconds[(m, alg)][i],
                 "m": metrics(v, m, one, K, field.extent)})
     for t in timings:

@@ -82,6 +82,7 @@ from ..core.mlr import mlr
 from ..core.mlrutil import fix_bad_chars, get_last_dir, setext, stripext
 from ..core.prefs import get_pref
 from ..io.matfile import MatStruct, is_empty
+from ..mlab import brighten            # (MATLAB's brighten; re-exported: viewers.brighten)
 from .figure import Image, image_rgb, image_rgb8
 from .scene3d import Camera, ImagePlane, Mesh, Points, Scene, plane_transform
 
@@ -219,15 +220,6 @@ def flat_curvature_index(curv, n=N_COLORS, limval=1.2) -> np.ndarray:
         k = mlab.mround((n - 1) * (c - lo) / (hi - lo) + 1)
     k = np.where(np.isfinite(k), k, 1.0)
     return np.clip(k, 1, n).astype(np.int64)
-
-
-def brighten(cmap, beta) -> np.ndarray:
-    """MATLAB's ``brighten(map, beta)``: ``map.^gamma`` with gamma ``1 - min(1-sqrt(eps),beta)``
-    for beta > 0, ``1/(1 + max(-1+sqrt(eps),beta))`` otherwise."""
-    beta = float(beta)
-    seps = math.sqrt(np.finfo(float).eps)
-    gamma = 1 - min(1 - seps, beta) if beta > 0 else 1 / (1 + max(-1 + seps, beta))
-    return np.asarray(cmap, dtype=float) ** gamma
 
 
 def flatten_distribution(co, nbins=10) -> np.ndarray:

@@ -146,3 +146,33 @@ def test_surface_polygon_tool():
     t = RoiTool("polygon", 1)
     t.press_vertex(3)                                   # ignored by the image tools
     assert not t.vertices
+
+
+def test_flat_mask_space_rounds_the_xform_as_matlab(monkeypatch):
+    """getNewSpaceOverlay.m:30-31 rounds the base-to-scan xform to the 7th decimal with MATLAB's
+    round, halves away from zero: translations of 2.5e-7, 0.5e-7 and -4.5e-7 become 3e-7, 1e-7
+    and -5e-7, where numpy's round-half-even made them 2e-7, 0 and -4e-7 (roi/draw.py until
+    2026-12-16; plot/roibaseoverlay.py rounds the same line with mlab.mround). The flat map's
+    coordinates reach interp3 through the rounded xform."""
+    from mrpytools.io.matfile import MatStruct
+    from mrpytools.mlab import mround
+    coords = np.zeros((2, 3, 1, 3, 1))                  # rows x cols x 1 x (x, y, z) x depths
+    coords[..., 0, 0], coords[..., 1, 0], coords[..., 2, 0] = 1.0, 2.0, 1.0
+    xform = np.eye(4)
+    xform[:3, 3] = [2.5e-7, 0.5e-7, -4.5e-7]
+    values = {"rotate": 0, "baseCoordMap": MatStruct(coords=coords), "base2scan": xform}
+    monkeypatch.setattr(draw, "view_get", lambda v, what, *a: values[what])
+    monkeypatch.setattr("mrpytools.core.prefs.get_pref", lambda name: 1)   # (one depth bin)
+    seen = []
+
+    def interp3(m, y, x, z, method, extrap):
+        seen.append((np.array(x), np.array(y), np.array(z)))
+        return np.zeros(np.size(x))
+    monkeypatch.setattr("mrpytools.render.imgproc.interp3", interp3)
+    draw._flat_mask_space(None, np.zeros((3, 3, 3)), 1, 1)
+    want = mround(xform / 1e-7) * 1e-7
+    assert not np.array_equal(want, np.round(xform / 1e-7) * 1e-7)
+    x, y, z = seen[0]
+    np.testing.assert_array_equal(x, 1.0 + want[0, 3])
+    np.testing.assert_array_equal(y, 2.0 + want[1, 3])
+    np.testing.assert_array_equal(z, 1.0 + want[2, 3])

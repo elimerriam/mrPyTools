@@ -75,8 +75,9 @@ SLIDER_MAX_POSITIONS = 100000
 _WARNED_UNITS: set = set()
 
 
-def _round(x: float) -> int:
-    """Round half up (pixel edges: the same rule everywhere, unlike Python's round-half-even)."""
+def _round_half_up(x: float) -> int:
+    """Round half up, ``floor(x + 0.5)`` (pixel edges: the same rule everywhere, unlike Python's
+    round-half-even). Not MATLAB's round (mlab.mround: halves away from zero), hence the name."""
     return int(math.floor(x + 0.5))
 
 
@@ -89,12 +90,12 @@ def column_width(window_width, fraction: float = COLUMN_FRACTION,
     ``window_width`` pixels wide: MATLAB's 0.25 of the figure, at least ``minimum`` (the column
     may get less, down to ``minimum``, when the window is narrower than its contents want:
     module docstring)."""
-    return max(int(minimum), _round(fraction * max(0.0, float(window_width))))
+    return max(int(minimum), _round_half_up(fraction * max(0.0, float(window_width))))
 
 
 def right_margin(window_width, margin: float = MARGIN) -> int:
     """MATLAB's marginSize right of a panel (0.01 of the figure's width), in pixels."""
-    return _round(margin * max(0.0, float(window_width)))
+    return _round_half_up(margin * max(0.0, float(window_width)))
 
 
 def control_rect(position, width, height, units: str = "normalized") -> tuple:
@@ -107,15 +108,15 @@ def control_rect(position, width, height, units: str = "normalized") -> tuple:
     log (once per unit)."""
     x, y, w, h = (float(t) for t in position)
     if units == "pixels":
-        left, right = _round(x), _round(x + w)
-        top, bottom = _round(height - (y + h)), _round(height - y)
+        left, right = _round_half_up(x), _round_half_up(x + w)
+        top, bottom = _round_half_up(height - (y + h)), _round_half_up(height - y)
     else:
         if units != "normalized" and units not in _WARNED_UNITS:
             _WARNED_UNITS.add(units)
             log.warning("(panels) a control's Units %r are not supported: its Position is taken "
                         "as normalized", units)
-        left, right = _round(x * width), _round((x + w) * width)
-        top, bottom = _round((1.0 - (y + h)) * height), _round((1.0 - y) * height)
+        left, right = _round_half_up(x * width), _round_half_up((x + w) * width)
+        top, bottom = _round_half_up((1.0 - (y + h)) * height), _round_half_up((1.0 - y) * height)
     return left, top, max(0, right - left), max(0, bottom - top)
 
 
@@ -142,8 +143,8 @@ def panel_rect(top: float, size: float, width, height, margin_px: int = 0,
     width less the right margin ``margin_px``."""
     bottom = float(top) - float(size) - margin
     h = (1.0 - 2.0 * margin) * float(size)
-    y0 = _round((1.0 - (bottom + h)) * height)
-    y1 = _round((1.0 - bottom) * height)
+    y0 = _round_half_up((1.0 - (bottom + h)) * height)
+    y1 = _round_half_up((1.0 - bottom) * height)
     return 0, y0, max(0, int(width) - int(margin_px)), max(0, y1 - y0)
 
 
@@ -341,7 +342,8 @@ class SliderScale:
         if self.span <= 0 or math.isnan(value):
             return 0
         v = min(max(value, self.lo), self.hi)
-        return min(self.positions, max(0, _round((v - self.lo) / self.span * self.positions)))
+        return min(self.positions,
+                   max(0, _round_half_up((v - self.lo) / self.span * self.positions)))
 
     def value(self, position) -> float:
         """The Value at ``position`` (Min and Max exactly at the ends)."""
@@ -368,7 +370,7 @@ class SliderScale:
     def _step_positions(self, fraction: float) -> int:
         if not math.isfinite(fraction) or fraction <= 0:
             return 1
-        return max(1, _round(fraction * self.positions))
+        return max(1, _round_half_up(fraction * self.positions))
 
     def single_step(self) -> int:
         """An arrow click in positions."""

@@ -56,10 +56,10 @@ def get_array_dimensions(n, max_ratio=0.75):
 
 
 def _brightened_gray():
-    """``colormap(gray); brighten(0.6)``: gray(256) .^ (1 - 0.6)."""
+    """``colormap(gray); brighten(0.6)``: mlab.brighten(gray(256), 0.6) (= gray(256) .^ 0.4)."""
     global _BRIGHT
     if _BRIGHT is None:
-        _BRIGHT = np.asarray(mlab.gray(256), dtype=float) ** 0.4
+        _BRIGHT = mlab.brighten(mlab.gray(256), 0.6)
     return _BRIGHT
 
 

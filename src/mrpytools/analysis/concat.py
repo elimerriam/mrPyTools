@@ -50,6 +50,7 @@ import numpy as np
 from ..core.mlr import SessionChangedError, check_session_file, mlr, save_session
 from ..core.mrinit import put_on_top_of_list
 from ..core.prefs import get_pref
+from ..core.selectinlist import scan_entry, select_in_list
 from ..core.view import delete_view, new_view, view_get, view_set
 from ..io import matfile
 from ..io import nifti
@@ -57,7 +58,6 @@ from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..io.mlrimage import read_nifti_header
 from ..io.tseries import append_tseries, load_tseries, save_new_tseries
 from ..mlab import cell_row, hot
-from ..roi.commands import select_in_list
 from .projection import check_rois, project_out_mean_vector, project_out_mean_vector_params
 from .reconcile import default_reconcile_params
 from .registration import warp_affine3, warp_series_method
@@ -78,8 +78,11 @@ _PROJECT_HELP = ("Project out a mean vector defined from one roi out of the data
 
 
 def _scan_names(v, group_num, n):
-    return [f"{i}:{view_get(v, 'description', i, group_num)} ({view_get(v, 'tSeriesFile', i, group_num)})"
-            for i in range(1, n + 1)]
+    """concatTSeries.m:113-115's popup of the warp's base scan: sprintf('%i:%s (%s)', i,
+    description, tSeriesFile) as MATLAB writes it (core/selectinlist.py scan_entry: a description
+    [] gives '1:run01.nii (', not '1:None (run01.nii)')."""
+    return [scan_entry(i, view_get(v, "description", i, group_num),
+                       view_get(v, "tSeriesFile", i, group_num)) for i in range(1, n + 1)]
 
 
 def _need_to_warp(v):
@@ -145,7 +148,10 @@ def _ask_params(v, scan_list, default_params):
     elif default_params:
         params.scanList = np.arange(1, n + 1, dtype=float).reshape(1, -1)
     else:
-        chosen = select_in_list("Select Scans", _scan_names(v, gnum, n), list(range(1, n + 1)))
+        # concatTSeries.m:99: selectInList(view,'scans','Select Scans',1:viewGet(view,'nScans'))
+        # -- the group's scans and 'All', every scan ticked; Cancel, the close button and OK with
+        # nothing chosen are all empty (isempty: return)
+        chosen = select_in_list(v, "scans", "Select Scans", list(range(1, n + 1)))
         if not chosen:
             return None
         params.scanList = np.asarray(chosen, dtype=float).reshape(1, -1)

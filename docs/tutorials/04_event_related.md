@@ -241,7 +241,8 @@ Choose the **MotionComp** group in the group popup, then **Analysis > Concatenat
 | warpInterpMethod | (with warp) how the scans are resampled |
 | projectOutMeanVector | removes a global signal, the mean time series of an ROI, from the data. Leave it off |
 
-Click **OK**. A list of the group's scans, "Select Scans", opens with all of them selected: keep
+Click **OK**. A list of the group's scans, "Select Scans", opens with all of them selected (its last
+entry, All, selects every scan at once): keep
 them (to leave a run out, select the others: click one, Shift-click another for a range,
 Cmd-click to add or remove one) and click OK. The terminal says "(concatTSeries) Loading scan 1
 from MotionComp", and so on for each run. With the first run comes a line "(mlrImageHeaderLoad)

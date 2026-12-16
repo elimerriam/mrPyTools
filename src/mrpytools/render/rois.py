@@ -15,7 +15,8 @@ import numpy as np
 
 from ..core import memo
 from ..io.matfile import MatStruct, is_empty
-from ..mlab import mround
+from ..mlab import mcolon, mround
+from .basespace import flat_depths
 
 __all__ = ["xform_roi_coords", "get_roi_base_coords", "get_roi_image_coords", "roi_display",
            "roi_lines", "mr_sub2ind"]
@@ -89,16 +90,6 @@ def _ind2sub(dims, idx):
     return out
 
 
-def _colon(a, d, b):
-    """MATLAB a:d:b with its symmetric evaluation (first half from a, second half from b)."""
-    n = int(np.floor((b - a) / d + 1e-10)) + 1
-    if n <= 0:
-        return np.zeros(0)
-    k = np.arange(n)
-    vals = np.where(k < n / 2, a + k * d, b - (n - 1 - k) * d)
-    return vals
-
-
 # ----------------------------------------------------------------------------------------------
 # xformROIcoords
 # ----------------------------------------------------------------------------------------------
@@ -139,7 +130,8 @@ def xform_roi_coords(coords, xform, input_vox, output_vox, samp_rate=None):
     max_pos = np.ceil(np.nanmax(tmp[:3], axis=1)) + ratio
     dims = (max_pos - min_pos + 1).astype(np.int64)
     counts = np.zeros(int(np.prod(dims)), dtype=np.int64)
-    offs = [_colon(-.5 + 1 / (2 * s), 1 / s, .5 - 1 / (2 * s)) for s in samp_rate]
+    # -.5+1/(2*sampRate):1/sampRate:.5-1/(2*sampRate), MATLAB's colon
+    offs = [mcolon(-.5 + 1 / (2 * s), 1 / s, .5 - 1 / (2 * s)).ravel() for s in samp_rate]
     n = coords.shape[1]
     # MATLAB reuses tmpNewCoords: its 4th row is carried from one transform to the next
     row4 = tmp[3].copy()
@@ -243,7 +235,7 @@ def get_roi_image_coords(v, roi_base_coords, slice_index, base_num, coords_h, im
         if ch.ndim == 3 and ch.shape[2] > 1:
             cd = np.ravel(np.asarray(_vg(v, "corticalDepth", base_num), dtype=float))
             bins = int(get_pref("corticalDepthBins"))
-            depths = np.arange(bins) / (bins - 1)
+            depths = flat_depths(bins).ravel()         # 0:1/(bins-1):1, MATLAB's colon
             eps = np.finfo(float).eps
             sel = (depths >= cd[0] - eps) & (depths <= cd[-1] + eps)
             nd = int(sel.sum())

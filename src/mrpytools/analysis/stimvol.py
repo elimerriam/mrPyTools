@@ -52,6 +52,15 @@ import numpy as np
 from ..core.mlr import mlr
 from ..io.matfile import MatStruct, is_empty
 from ..mlab import as_cell_items, iscell, mrem, mround
+# MATLAB's num2str (mlab's; re-exported: stimvol.num2str). Its strings become condition names
+# ('<var>=<value>'), and getStimvol matches conditions across runs *by name*, so they agree with
+# MATLAB character for character: integers exactly, other values with max(floor(log10(|x|)) + 5,
+# 5) significant digits, at most 16 (num2str(pi) = '3.1416', num2str(123.456) = '123.456'). The
+# module's own copy, until 2026-12-15, differed from 1e12 on: it wrote values that are no whole
+# number with 17 significant digits there (num2str(1269997718226.7312) '1269997718226.7312',
+# MATLAB '1269997718226.731'), and whole numbers from 1e16 on with all their digits
+# (num2str(1e20) '100000000000000000000', MATLAB '1e+20').
+from ..mlab import num2str
 
 __all__ = ["get_stimvol", "get_stimvol_from_varname", "get_task_parameters",
            "get_var_from_parameters", "get_task_varnames", "num2str",
@@ -115,27 +124,7 @@ def _as_rows(x):
 
 def _num2str_vector(x) -> str:
     """MATLAB ``num2str`` of a vector (int2str's columns for integers: '1  2  3')."""
-    from ..mlab import num2str as mlab_num2str
-    return mlab_num2str(np.ravel(np.asarray(x, dtype=float)))
-
-
-def num2str(x) -> str:
-    """MATLAB ``num2str`` for a real scalar.
-
-    Integers print exactly; other values get ``max(floor(log10(|x|)) + 5, 5)`` significant digits,
-    which is what MATLAB's ``%11.*g`` default works out to (num2str(pi) = '3.1416',
-    num2str(123.456) = '123.456'). These strings become condition names, and getStimvol matches
-    conditions across runs *by name*, so they have to agree with MATLAB character for character.
-    """
-    x = float(x)
-    if np.isnan(x):
-        return "NaN"
-    if np.isinf(x):
-        return "Inf" if x > 0 else "-Inf"
-    if x == int(x) and abs(x) < 1e15:
-        return str(int(x))
-    digits = max(int(np.floor(np.log10(abs(x)))) + 5, 5) if x != 0 else 5
-    return f"{x:.{digits}g}"
+    return num2str(np.ravel(np.asarray(x, dtype=float)))
 
 
 # ------------------------------------------------------------------------ getTaskParameters.m

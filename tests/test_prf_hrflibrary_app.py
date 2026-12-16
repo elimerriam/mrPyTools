@@ -32,7 +32,7 @@ from mrpytools.core.view import view_get, view_set
 from mrpytools.io.matfile import MatStruct, as_list, loadmat
 from test_prf_driver import (_add_roi, _assert_same_struct, _continue_params, _spy_spawn,
                              _timeless, grid_session, make_mini_session, quick_params)
-from test_prf_elliptical_app import _assert_same
+from test_prf_elliptical_app import _assert_same, without_record
 
 LIB = "GLMsingle library"
 LM = "levenberg-marquardt"
@@ -244,7 +244,7 @@ def test_library_analysis_and_workers(tmp_path, prf_session_dir, monkeypatch):
     assert a.params.pRFFit.hrfType == LIB
     assert list(d.keys()) == ["ver", "linearCoords", "params", "stim", "stimX", "stimY",
                               "stimT", "concatInfo", "paramsInfo", "r", "canonicalModel",
-                              "hrfIndex", "hrfLibrary", "r2"]
+                              "hrfIndex", "hrfLibrary", "mrpytoolsProvenance", "r2"]
     assert d.params.shape == (3, 12)
     _assert_hrf_index(a, d)
     _assert_hrf_library(d)
@@ -979,7 +979,7 @@ def test_differential_canonical_against_the_source_before(tmp_path, prf_session_
     assert len(new) == len(old) == len(configs)
     for k, ((d1, a1, s1, w1, f1), (d0, a0, s0, w0, f0)) in enumerate(zip(new, old)):
         _assert_same(d1, d0, f"run {k}: d")
-        _assert_same(a1, a0, f"run {k}: analysis")
+        _assert_same(without_record(a1), a0, f"run {k}: analysis")
         assert "hrfIndex" not in d1 and "hrfLibrary" not in d1
         assert "hrfIndex" not in [o.name for o in as_list(a1.overlays)]
         assert norm(s1, new_root) == norm(s0, old_root), k
@@ -995,5 +995,5 @@ def test_differential_canonical_against_the_source_before(tmp_path, prf_session_
     saved = [("Raw", "pRF.mat"), ("Raw", "pRFdiffs.mat")] + (
         [("Raw", "pRFell.mat")] if old_has_ellipse else [])
     for group, name in saved:
-        _assert_same(loadmat(os.path.join(new_root, group, "pRFAnal", name)),
+        _assert_same(without_record(loadmat(os.path.join(new_root, group, "pRFAnal", name))),
                      loadmat(os.path.join(old_root, group, "pRFAnal", name)), name)

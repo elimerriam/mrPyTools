@@ -6,9 +6,46 @@ import pytest
 from mrpytools.gui import logic as L
 
 
-def test_num2str6_and_num2str():
-    assert L.num2str6(0.2) == "0.200000" and L.num2str6(1.0) == "1" and L.num2str6(6.2831853) == "6.283185"
+def test_this_num2str_and_num2str():
+    """The overlay Min / Max boxes write their values with mlrGuiSet's thisNum2str
+    (mlrGuiSet.m:754-760: num2str(value,'%.6f') for a value that is no whole number -- NaN and
+    Inf too, rem(NaN, 1) and rem(Inf, 1) being NaN --, num2str(value) for one): core/
+    paramsinfo.py this_num2str, the one copy. The window's own copy (num2str6, until 2026-12-16)
+    wrote NaN 'nan', Inf 'inf', -Inf '-inf' and 1e16 '10000000000000000'."""
+    from mrpytools.core import paramsinfo as P
+    assert L.this_num2str is P.this_num2str
+    for value, text in [(0.2, "0.200000"), (1.0, "1"), (6.2831853, "6.283185"),
+                        (-2.5, "-2.500000"), (1e-7, "0.000000"), (-0.0, "0"),
+                        (np.nan, "NaN"), (np.inf, "Inf"), (-np.inf, "-Inf"),
+                        (1e16, "1e+16"), (-1e16, "-1e+16"), (1e15, "1000000000000000"),
+                        (123456789.5, "123456789.500000")]:
+        assert L.this_num2str(value) == text, value
     assert L.num2str(73.2558) == "73.2558" and L.num2str(90.0) == "90" and L.num2str(0.5) == "0.5"
+    # the edit boxes' default text is MATLAB's num2str (mlrGuiSet: scan, slice, cortical depths,
+    # rotate, tilt): five significant digits below 1 -- '0.12346', not the old copy's '0.1235',
+    # which an edit read back as another value (a depth of 1/6 came back as 0.1667)
+    from mrpytools import mlab
+    assert L.num2str is mlab.num2str
+    assert L.num2str(0.123456) == "0.12346" and L.num2str(1 / 6) == "0.16667"
+    assert L.num2str(-0.123456) == "-0.12346" and L.num2str(359.99999) == "360"
+
+
+def test_overlay_minmax_text(monkeypatch):
+    """mlrGuiSet 'overlayMin' / 'overlayMax': the clip floored (min) / ceiled (max) to 1e-6 when
+    it is no whole number, clipped to the slider's range (clipToSlider: a NaN passes, as no
+    comparison holds), then written with thisNum2str -- a NaN clip shows 'NaN' (it showed 'nan'),
+    a whole number beyond 1e15 num2str's '1e+16'."""
+    def state(rng, clip):
+        values = {"overlayRange": np.array([rng], dtype=float),
+                  "overlayClip": np.array([clip], dtype=float)}
+        monkeypatch.setattr(L, "_vg", lambda v, what, o: values[what])
+        return L.overlay_minmax_state(None, 1)
+    rng, lo, hi, lo_s, hi_s = state([0, 1], [0.1234567, 0.7654321])
+    assert (lo, hi, lo_s, hi_s) == (0.123456, 0.765433, "0.123456", "0.765433")
+    assert state([0, 1], [np.nan, np.nan])[3:] == ("NaN", "NaN")
+    assert state([0, 1], [np.nan, 0.5])[3:] == ("NaN", "0.500000")
+    assert state([0, 1e17], [0, 1e16])[3:] == ("0", "1e+16")
+    assert state([-5, 5], [-9.5, 9.25])[3:] == ("-5", "5")                  # (clipped)
 
 
 def test_format_coords_empty_and_values():

@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 from _session_factory import make_session
-from mrpytools.analysis.concat import concat_params_info, concat_tseries
+from mrpytools.analysis.concat import _scan_names, concat_params_info, concat_tseries
 from mrpytools.analysis.signalproc import apply_hipass, hipass_filter
+from mrpytools.core import paramsinfo as P
 from mrpytools.core.mlr import mlr
 from mrpytools.core.view import view_get
 from mrpytools.io import matfile
@@ -104,16 +105,59 @@ def test_concat_filters_and_percent_signal(sess3):
     np.testing.assert_allclose(cat3[..., :n], first, rtol=1e-5, atol=1e-4)
 
 
+class _Lists:
+    """``mlr.ui.select_from_list`` answering in turn: numbers (OK), None (Cancel), ('none', how)
+    -- nothing chosen, the dialog's end noted as ``how``; records (title, items, preselected)."""
+
+    def __init__(self, monkeypatch, *answers):
+        self.answers, self.seen = list(answers), []
+        monkeypatch.setattr(mlr.ui, "select_from_list", self)
+
+    def __call__(self, title, items, preselected=None, *, default=None):
+        self.seen.append((title, list(items), list(preselected or [])))
+        a = self.answers.pop(0)
+        if isinstance(a, tuple):
+            P.note_dialog_end(a[1])
+            return None
+        P.note_dialog_end(P.DIALOG_CANCEL if a is None else P.DIALOG_OK)
+        return a
+
+
 def test_cancel_and_scan_selection(sess3, monkeypatch):
+    """concatTSeries.m:99: selectInList(view,'scans','Select Scans',1:viewGet(view,'nScans')) --
+    the group's scans as selectInList lists them (sprintf('%i:%s (%s)')), 'All' last, every scan
+    ticked (until 2026-12-16 a plain list: no 'All'); 'All' gives every scan; Cancel, OK with
+    nothing chosen and the window's close button are all empty: cancelled."""
     v, _ = sess3
     monkeypatch.setattr(mlr, "params_dialog", lambda *a, **k: None)
     assert concat_tseries(v) is None
     monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d, newGroupName="Pick"))
-    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1, 3])
+    lists = _Lists(monkeypatch, [1, 3], [4], None, ("none", "ok"), ("none", "window"))
     p = concat_tseries(v, just_get_params=True)
-    np.testing.assert_array_equal(p.scanList, [[1, 3]]) and p.newGroupName == "Pick"
-    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: None)
-    assert concat_tseries(v, just_get_params=True) is None
+    np.testing.assert_array_equal(p.scanList, [[1, 3]])
+    assert p.newGroupName == "Pick"
+    assert lists.seen[-1] == ("Select Scans", ["1:scan1 (run01.nii)", "2:scan2 (run02.nii)",
+                                               "3:scan3 (run03.nii)", "All"], [1, 2, 3])
+    np.testing.assert_array_equal(concat_tseries(v, just_get_params=True).scanList, [[1, 2, 3]])
+    for _ in range(3):
+        assert concat_tseries(v, just_get_params=True) is None
+
+
+def test_scan_entries_are_selectinlists(sess3, monkeypatch):
+    """Both of concatTSeries' scan lists -- selectInList's and the warp's base-scan popup
+    (concatTSeries.m:113-115) -- write a scan as MATLAB's sprintf('%i:%s (%s)') does: a
+    description that is MATLAB's [] gives sprintf no value, so the file name takes the first %s
+    and the text stops at the second -- '2:run02.nii (' (until 2026-12-16 '2:None (run02.nii)');
+    an empty text description prints nothing -- '3: (run03.nii)'."""
+    v, _ = sess3
+    mlr.groups[0].scanParams[1].description = None                 # MATLAB's []
+    mlr.groups[0].scanParams[2].description = ""
+    names = ["1:scan1 (run01.nii)", "2:run02.nii (", "3: (run03.nii)"]
+    assert _scan_names(v, 1, 3) == names
+    monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d))
+    lists = _Lists(monkeypatch, [2])
+    np.testing.assert_array_equal(concat_tseries(v, just_get_params=True).scanList, [[2]])
+    assert lists.seen[-1][1] == names + ["All"]
 
 
 def test_the_dialogs_have_no_title_of_their_own(tmp_path, monkeypatch):
@@ -131,7 +175,7 @@ def test_the_dialogs_have_no_title_of_their_own(tmp_path, monkeypatch):
             titles.append(title)
             return dict(defaults)
         monkeypatch.setattr(mlr, "params_dialog", dialog)
-        monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1, 2])
+        monkeypatch.setattr(mlr.ui, "select_from_list", lambda t, i, pre=None, **k: [1, 2])
         params = concat_tseries(v, just_get_params=True)
         assert titles == ["Set parameters", "Set parameters"] and params.warpBaseScan == 1.0
     finally:
@@ -149,7 +193,7 @@ def test_concat_of_scans_with_different_sforms_asks_for_warp(tmp_path, monkeypat
         assert need and [e[0] for e in info][-3:] == ["warp", "warpInterpMethod", "projectOutMeanVector"]
         assert defaults["warp"] == 1
         monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d, filterType="None", percentSignal=0))
-        monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1, 2])
+        monkeypatch.setattr(mlr.ui, "select_from_list", lambda t, i, pre=None, **k: [1, 2])
         params = concat_tseries(v, just_get_params=True)
         monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d, filterType="None", percentSignal=0,
                                                                                  warpBaseScan="1:scan1 (run01.nii)", warpInterpMethod="linear"))

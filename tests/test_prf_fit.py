@@ -1471,3 +1471,22 @@ def test_session_stim_matches_get_stim(prf_session_dir):
     centres = stimulus.to_pixel_centres(want, stimulus.device_size(myscreen, 192, 108))
     np.testing.assert_array_equal(got[0]["x"], centres.x)
     np.testing.assert_array_equal(got[0]["y"], centres.y)
+
+
+def test_parula_falls_back_only_when_prfplot_cannot_be_imported(monkeypatch):
+    """dispModelFit's RF panel colours (fit._parula): plot/prfplot.py's parula; 'gray' only where
+    that module cannot be imported -- any other error making the colormap is raised, not hidden
+    behind other colours (until 2026-12-15 every exception gave 'gray')."""
+    import sys
+    from mrpytools.plot import prfplot
+    monkeypatch.setattr(F, "_PARULA", [])
+    np.testing.assert_array_equal(F._parula(), prfplot.parula(256))
+    monkeypatch.setattr(F, "_PARULA", [])
+
+    def broken(_m):
+        raise ValueError("a broken colormap")
+    monkeypatch.setattr(prfplot, "parula", broken)
+    with pytest.raises(ValueError, match="a broken colormap"):
+        F._parula()
+    monkeypatch.setitem(sys.modules, "mrpytools.plot.prfplot", None)     # (import fails)
+    assert F._parula() == "gray" and F._PARULA == []

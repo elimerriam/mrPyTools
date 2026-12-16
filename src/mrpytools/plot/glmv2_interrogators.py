@@ -94,15 +94,7 @@ def num2str_row(x) -> str:
     return mlab.num2str(np.ravel(np.asarray(x, dtype=float)))
 
 
-def sprintf_f(x, precision) -> str:
-    """MATLAB's ``sprintf('%.<precision>f', x)`` of a real number: NaN, Inf and -Inf as MATLAB
-    writes them (C's 'nan', 'inf' otherwise)."""
-    x = float(x)
-    if math.isnan(x):
-        return "NaN"
-    if math.isinf(x):
-        return "Inf" if x > 0 else "-Inf"
-    return "%.*f" % (int(precision), x)
+from ..mlab import sprintf_f  # noqa: E402  (MATLAB's sprintf('%.<n>f', x): mlab's one copy)
 
 
 @dataclass

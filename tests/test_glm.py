@@ -493,3 +493,23 @@ def test_gethdr_scales_glm_betas_by_the_hrf():
     np.testing.assert_array_equal(hdr3, np.arange(6.0).reshape(2, 3))
     np.testing.assert_allclose(time3, [0.75, 2.25, 3.75])
     assert ste3 is None
+
+
+def test_hrf_samples_the_gamma_densities_on_matlabs_colon(monkeypatch):
+    """hrfDiffGamma.m:40, ``t = 0:dt:tmax``: MATLAB's colon (mlab.mcolon), not numpy's arange,
+    which the port used until 2026-12-16 -- 195 of the 2001 samples of 0:0.01:20 differ (by up to
+    3.6e-15), 457 of 0:0.01:48's 4801 (tmax = max(3*y, 20) = 48 for y = 16)."""
+    from mrpytools.analysis import glm as G
+    from mrpytools.mlab import mcolon
+    seen = []
+    real = G.gampdf
+    monkeypatch.setattr(G, "gampdf", lambda t, a, b=1.0: seen.append(np.array(t)) or real(t, a, b))
+    G.hrf_diff_gamma(1.5, MatStruct(x=6.0, y=16.0, z=6.0, stimDur=0.01, incDeriv=0))
+    want = mcolon(0, 0.01, 48).ravel()
+    np.testing.assert_array_equal(seen[0], want)
+    np.testing.assert_array_equal(seen[1], want)
+    assert int(np.sum(np.arange(0.0, 48.005, 0.01) != want)) == 457
+    seen.clear()
+    G.hrf_diff_gamma(1.5, MatStruct(x=6.0, y=6.0, z=6.0, stimDur=0.01, incDeriv=0, tmax=20.0))
+    np.testing.assert_array_equal(seen[0], mcolon(0, 0.01, 20).ravel())
+    assert int(np.sum(np.arange(0.0, 20.005, 0.01) != seen[0])) == 195

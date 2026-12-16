@@ -41,6 +41,7 @@ from ..core.mlr import mlr
 from ..core.mlrutil import datestr_now, hot
 from ..core.view import to_cell, view_get, view_set
 from ..io.matfile import MatStruct, is_empty
+from ..mlab import mcolon
 from .eventrelated import (SCAN_LIST_TITLE, _scan_param, _set_cell, concat_detrended,
                            detrend_columns, get_num_slices_at_a_time, get_r2, load_scan,
                            load_scan_block, record_statistics, scan_filter_type)
@@ -96,7 +97,7 @@ def hrf_diff_gamma(tr, params):
     shift = float(np.ravel(p.shift)[0]) if "shift" in p and not is_empty(p.get("shift")) else 0.0
     dt = 0.01
 
-    t = np.arange(0.0, tmax + dt / 2, dt)
+    t = mcolon(0.0, dt, tmax).ravel()                       # t = 0:dt:tmax, MATLAB's colon
     hrf = gampdf(t, x, 1.0) - gampdf(t, y, 1.0) / z
     hrf = np.convolve(hrf, np.ones(max(1, int(np.ceil(stim_dur / dt)))))
     if shift < 0:
@@ -105,7 +106,7 @@ def hrf_diff_gamma(tr, params):
         hrf = hrf[int(np.ceil(shift / dt)) - 1:]
 
     t = np.arange(hrf.size) * dt
-    sample = _colon(tr / 2.0, tr, t[-1])
+    sample = mcolon(tr / 2.0, tr, t[-1]).ravel()          # tr/2:tr:max(t), MATLAB's colon
     h = np.interp(sample, t, hrf)
     h = h - h.mean()
     h = h / np.linalg.norm(h)
@@ -118,12 +119,6 @@ def hrf_diff_gamma(tr, params):
         hd = hd / np.linalg.norm(hd)
         return np.stack([h, hd], axis=1)
     return h.reshape(-1, 1)
-
-
-def _colon(first, step, last):
-    """MATLAB ``first:step:last`` (never overshoots ``last``)."""
-    n = int(np.floor((last - first) / step + 1e-12)) + 1
-    return first + step * np.arange(max(n, 0))
 
 
 # ------------------------------------------------------------------------------ makeglm.m

@@ -37,6 +37,7 @@ from ..core import memo
 from ..core.mlr import check_session_file, mlr, save_session
 from ..core.mlrutil import datestr_now, fix_bad_chars, get_last_dir, setext, stripext
 from ..core.prefs import get_pref
+from ..core.selectinlist import scan_entry
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, as_list, is_empty
 
@@ -237,7 +238,7 @@ def import_overlay(v, params=None, *, just_get_params=False, default_params=Fals
     from ..core.validate import isanalysis
     from ..io.mlrimage import image_load
     from ..mlab import hot
-    from ..plot.plots import select_scans
+    from ..core.selectinlist import select_scans
     analysis = view_get(v, "analysis")
     if not isinstance(analysis, MatStruct) or not isanalysis(analysis)[0]:
         mlr.warn("(importOverlay) Overlays must be imported into an analysis. Use Edit -> "
@@ -602,8 +603,10 @@ def import_group_scans(v=None, *, path=None, params=None, scan_list=None,
                        for g in range(1, n_groups + 1)]
         scan_names, current_scan = {}, {}
         for g in range(1, n_groups + 1):
-            scan_names[g] = ["%i:%s (%s)" % (s, _text(view_get(from_view, "description", s, g)),
-                                             _text(view_get(from_view, "tSeriesFile", s, g)))
+            # selectInList's entries, sprintf('%i:%s (%s)', ...) as MATLAB writes them (a
+            # description [] gives '1:run01.nii (': core/selectinlist.py scan_entry)
+            scan_names[g] = [scan_entry(s, view_get(from_view, "description", s, g),
+                                        view_get(from_view, "tSeriesFile", s, g))
                              for s in range(1, int(view_get(from_view, "numScans", g) or 0) + 1)]
             view_set(from_view, "curGroup", g)        # (selectInList ticks the current scan)
             current_scan[g] = int(view_get(from_view, "curScan") or 1)

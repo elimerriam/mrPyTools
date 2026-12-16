@@ -228,7 +228,7 @@ def worker_start(blas_threads, target, *args):
     as the process inherited it); then ``target`` -- 'module:function', imported only now (a
     function given in initargs would be unpickled, and its module and numpy imported, before
     this runs) -- called with ``args``. A spawned process whose parent's main script is hidden
-    (analysis/prf/driver.py _main_hidden) imports this module first of mrPyTools', and nothing
+    (analysis/prf/pool.py _main_hidden) imports this module first of mrPyTools', and nothing
     imports numpy before (:data:`NUMPY_LOADED_AT_START`, :func:`worker_state`). The parent's
     environment is never touched."""
     global NUMPY_LOADED_AT_START

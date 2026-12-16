@@ -525,11 +525,14 @@ def _continue(v, params_info, default_params):
 
 
 def _select_scans(v, title="Choose scans"):
-    """selectScans(v): the scans chosen (buttondlg: none ticked at first); [] when cancelled."""
+    """selectScans(v): the scans chosen (buttondlg: none ticked at first); [] when cancelled.
+    Each entry is selectScans.m's sprintf('%i:%s (%s)', ...) as MATLAB writes it
+    (core/selectinlist.py scan_entry: a description [] gives '1:run01.nii (')."""
+    from ...core.selectinlist import scan_entry
     n = int(view_get(v, "nScans") or 0)
     if n == 0:
         raise RuntimeError("No scans found!")
-    names = ["%i:%s (%s)" % (i, view_get(v, "description", i), view_get(v, "tSeriesFile", i))
+    names = [scan_entry(i, view_get(v, "description", i), view_get(v, "tSeriesFile", i))
              for i in range(1, n + 1)]
     chosen = mlr.ui.select_from_list(title, names, [])
     if not chosen:

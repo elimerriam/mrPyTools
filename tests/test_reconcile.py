@@ -164,6 +164,24 @@ def test_default_reconcile_check_params(synth):
     assert newp.n == 20.0 and "s" not in newp
 
 
+def test_check_params_writes_defaults_with_matlabs_num2str(synth, monkeypatch):
+    """mrParamsParse turns a contingent numeric default into num2str's text, and checkParams'
+    message writes a numeric default with num2str: mlab.num2str, MATLAB's -- 0.123456 is
+    '0.12346' (the module's own '%.4g' copy stored '0.1235', which reads back as another
+    number), [10 2] is '10   2' (int2str's fields; the copy wrote '10  2')."""
+    said = []
+    monkeypatch.setattr(mlr, "disp", said.append)
+    set_pref("checkParamsConsistency", "Yes")
+    info = _cell(_cell("useFoo", 1.0, "type=checkbox"), _cell("foo", 0.123456, "contingent=useFoo"),
+                 _cell("bar", np.array([[10.0, 2.0]])), _cell("baz", np.array([[0.5, 0.25]])))
+    newp, _ = rc.default_reconcile_params("G1", MatStruct(paramInfo=info, useFoo=1.0))
+    assert newp.foo == "0.12346"                                   # (a text, as in MATLAB)
+    assert "(defaultReconcileParams) Using default value for foo (0.12346)" in said
+    assert "(defaultReconcileParams) Using default value for bar (10   2)" in said
+    assert "(defaultReconcileParams) Using default value for baz (0.5        0.25)" in said
+    np.testing.assert_array_equal(newp.bar, [[10.0, 2.0]])
+
+
 def test_default_reconcile_empty_params(synth):
     assert rc.default_reconcile_params("G1", None) == (None, None)
 

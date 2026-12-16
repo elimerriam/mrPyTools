@@ -411,10 +411,12 @@ def test_dialogs(ref, tmp_path, monkeypatch, headless_ui):
         queue = list(replies)
         monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(
             d, projectOutMeanVector=1, newGroupName=group, warp=0))
-        monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1, 2])
-        monkeypatch.setattr(headless_ui, "select_from_list",
-                            lambda title, items, pre=None, **k: (seen.append(
-                                (title, list(items), list(pre or []))), queue.pop(0))[1])
+        def select(title, items, pre=None, **k):
+            if title == "Select Scans":         # the scans' selectInList (MATLAB's stand-in)
+                return [1, 2]
+            seen.append((title, list(items), list(pre or [])))      # (buttondlg's lists)
+            return queue.pop(0)
+        monkeypatch.setattr(headless_ui, "select_from_list", select)
         view_set(v, "curGroup", view_get(v, "groupNum", "Raw"))
         return concat_tseries(v)
     assert run([[2], [1]], "CatDlg") is not None

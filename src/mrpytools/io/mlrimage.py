@@ -59,6 +59,9 @@ from . import matfile
 from . import nifti as nifti_io
 from .matfile import MatStruct, is_empty
 from ..mlab import as_floats, as_row, drop_trailing_singletons
+# MATLAB's sprintf('%0.0<digits>f', x) of mlrnum2str -- C's %f, and 'NaN', 'Inf', '-Inf' --:
+# mlab's (its own copy until 2026-12-16; plot/mlrvol.py calls it as mi._sprintf_f)
+from ..mlab import sprintf_f as _sprintf_f
 from ..core.mlr import mlr
 from ..core.mlrutil import getext, setext, stripext
 
@@ -789,15 +792,6 @@ def read_nifti_header(fname):
 # ==============================================================================================
 # mrTools' mlrnum2str and makeRotMatrix3D (mrUtilities/MatlabUtilities), as mlrVol uses them
 # ==============================================================================================
-def _sprintf_f(x, digits: int) -> str:
-    """MATLAB ``sprintf('%0.0<digits>f', x)``: C's %f, and 'NaN', 'Inf', '-Inf'."""
-    x = float(x)
-    if np.isnan(x):
-        return "NaN"
-    if np.isinf(x):
-        return "Inf" if x > 0 else "-Inf"
-    return "%.*f" % (int(digits), x)
-
 
 def _sig_figs(a: np.ndarray, max_sig_figs=None) -> np.ndarray:
     """mlrnum2str's getSigFigs: the decimals each element needs -- the first k (1, 2, ...) at

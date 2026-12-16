@@ -14,10 +14,10 @@ from ..io import matfile
 from ..io.matfile import MatStruct, is_empty
 from ..io.mlrimage import read_nifti_header
 from ..io.tseries import load_tseries, save_new_tseries
-from ..mlab import as_row, cell_row
+from ..mlab import as_row, cell_row, num2str
 from .registration import warp_affine3, warp_series_method
 
-__all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS",
+__all__ = ["average_tseries", "average_reconcile_params", "INTERP_METHODS",
            "added_scan_file", "warp_methods", "average_dialog", "bad_shifts", "shifts_message"]
 
 #: the entries of averageTSeriesGUI's (and motionCompGUImrParams') interpolation popup
@@ -41,15 +41,6 @@ def warp_methods():
     return out
 
 
-def num2str_row(values) -> str:
-    """MATLAB ``num2str`` of an integer row: columns separated by two spaces ("1  2  10")."""
-    vals = [int(x) for x in np.ravel(values)]
-    if not vals:
-        return ""
-    w = max(len(str(abs(x))) + (1 if x < 0 else 0) for x in vals) + 2
-    return "".join(f"{x:{w}d}" for x in vals).strip()
-
-
 def _tseries_files(group_num):
     n = int(view_get(None, "nscans", group_num))
     return [view_get(None, "tseriesFile", s, group_num) for s in range(1, n + 1)], n
@@ -70,7 +61,7 @@ def average_reconcile_params(group_name, params=None, scan_list=None):
         p.groupName = group_name
         p.aveGroupName = "Averages"
         p.interpMethod = "nearest"
-        p.description = f"Average from {group_name} of scans: {num2str_row(scans)}"
+        p.description = f"Average from {group_name} of scans: {num2str(as_row(scans))}"
         p.fileName = None
         return p
     tsf = params.tseriesfiles
@@ -90,8 +81,8 @@ def average_reconcile_params(group_name, params=None, scan_list=None):
     p.aveGroupName = params.aveGroupName
     p.interpMethod = params.interpMethod
     desc = params.get("description")
-    if is_empty(desc) or desc == f"Average from {group_name} of scans: {num2str_row(range(1, n + 1))}":
-        p.description = f"Average from {group_name} of scans: {num2str_row(scans)}"
+    if is_empty(desc) or desc == f"Average from {group_name} of scans: {num2str(as_row(range(1, n + 1)))}":
+        p.description = f"Average from {group_name} of scans: {num2str(as_row(scans))}"
     else:
         p.description = desc
     p.fileName = None
@@ -139,10 +130,11 @@ def average_dialog(group_name, params):
     n = int(view_get(None, "nscans", group_num))
     names = list(view_get(None, "groupNames") or [])
     descs = "; ".join(f"{s}: {view_get(None, 'description', s, group_num)}" for s in range(1, n + 1))
-    info = [["scanList", num2str_row(params.scanList), "type=string", f"Scans to average. {descs}"],
-            ["shiftList", num2str_row(params.shiftList), "type=string",
+    # (MATLAB's num2str of the rows -- averageTSeriesGUI's texts: '0 -2  0 -2' for shifts 0 -2 0 -2)
+    info = [["scanList", num2str(as_row(params.scanList)), "type=string", f"Scans to average. {descs}"],
+            ["shiftList", num2str(as_row(params.shiftList)), "type=string",
              "Circular shift (in volumes) of each scan, one number per scan of the list"],
-            ["reverseList", num2str_row(params.reverseList), "type=string",
+            ["reverseList", num2str(as_row(params.reverseList)), "type=string",
              "1 to reverse a scan in time, 0 not to, one number per scan of the list"],
             ["baseScan", float(np.ravel(params.baseScan)[0]), "round=1", f"minmax=[1 {n}]",
              "Scan that the others are warped to"],

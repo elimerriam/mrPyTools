@@ -18,25 +18,26 @@ it runs in the three stages of notes/05 (core/jobs.py):
   first call; here before anything is computed, so that compute never asks) --, the frame period
   and junk frames, the time-series file.
 * :func:`compute_prf` (worker thread; never ``mlr``, a view or Qt -- no dialog, no figure:
-  dispFit is forced off): per scan pRFFit's first call (``returnPrefit``: the stimulus' extents,
-  the prefit's model responses; Cancel is polled while the prefit computes), then the voxels in
-  blocks of 240 -- each block's coordinates in loadROITSeries' order (sorted by x, y, z) and its
-  time series read from the file (only those voxels: memory) -- fitted by analysis/prf/fit.py
-  pRFFit, MATLAB's parfor, in a process pool (:class:`FitPool`: 'spawn' processes of a
-  concurrent.futures ProcessPoolExecutor, used for every block of the scan, which share the
-  stimulus -- models.prepare_stim's operator, made once per scan, in double for
-  'levenberg-marquardt' -- and the prefit through memory-mapped files and never touch mlr, a
-  view or Qt; their BLAS libraries run one thread each -- :data:`BLAS_THREAD_VARIABLES`, set
+  dispFit is forced off): per scan pRFFit's first call (``returnPrefit``, pool.first_call: the
+  stimulus' extents, the prefit's model responses; Cancel is polled while the prefit computes),
+  then the voxels in blocks of 240 -- each block's coordinates in loadROITSeries' order (sorted
+  by x, y, z) and its time series read from the file (only those voxels: memory) -- fitted by
+  analysis/prf/fit.py pRFFit, MATLAB's parfor, in a process pool (analysis/prf/pool.py:
+  :class:`~mrpytools.analysis.prf.pool.FitPool`, 'spawn' processes of a concurrent.futures
+  ProcessPoolExecutor, used for every block of the scan, which share the scan's static data --
+  pool.FitStatic: the stimulus, models.prepare_stim's operator made once per scan, in double
+  for 'levenberg-marquardt', and the prefit through memory-mapped files -- and never touch mlr,
+  a view or Qt; their BLAS libraries run one thread each -- :data:`BLAS_THREAD_VARIABLES`, set
   by each process itself before numpy loads there (core/cpus.py worker_start) --, as the
   processes themselves are the parallelism; the next block's tasks are queued before a
-  block's results are collected, so that the processes never wait for the blocks' turns;
-  Cancel terminates the processes and installs nothing; a worker that dies (killed, out of
-  memory) ends the run with an error, nothing installed; any number of workers gives the same
-  numbers -- each voxel is fitted alone, in the same way; but one worker fits in the computing
-  thread of this process, with this process' BLAS threads (several by default on Linux), so
-  that 1 against N workers could differ at rounding level wherever a BLAS result depends on
-  its threads: :class:`FitPool`), and after each block the canonical HRF model (MATLAB's
-  ``global canonIdx``).
+  block's results are collected, so that the processes never wait for the blocks' turns
+  (pool.fit_voxels); Cancel terminates the processes and installs nothing; a worker that dies
+  (killed, out of memory) ends the run with an error, nothing installed; any number of workers
+  gives the same numbers -- each voxel is fitted alone, in the same way (pool.fit_voxel); but
+  one worker fits in the computing thread of this process, with this process' BLAS threads
+  (several by default on Linux), so that 1 against N workers could differ at rounding level
+  wherever a BLAS result depends on its threads: pool.FitPool), and after each block the
+  canonical HRF model (MATLAB's ``global canonIdx``).
 * :func:`install_prf` (GUI thread): the analysis struct, its overlays (pRF.m's four, and the
   scans' model's own: :func:`overlay_names`), saveAnalysis -- with the overwritePolicy 'Merge'
   for a continued analysis (``params.mergeAnalysis``), the merge function pRFMergeParams
@@ -79,15 +80,23 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   (models.DOG_CSS_LITERAL_POWER, read in prepare: the job's ``literal_power``).
 * The worker processes get every choice as a value -- the model file, pRF_DoG_CSS's power,
   the fit's precision (fit.fit_in_double: fit.MATLAB_LM_SINGLE) and the objective
-  (fit.LEAN_OBJECTIVE: the job's ``lean``) --, since a module switch set in the GUI process
-  does not reach a spawned process.
+  (fit.LEAN_OBJECTIVE: the job's ``lean``) -- and every module switch a fit reads
+  (pool.FIT_SWITCHES: optim.MATLAB_QUAD1D, ...) through the scan's pool.FitStatic, whose snapshot
+  each process sets for itself (since 2026-12-15 -- before, MATLAB_QUAD1D set alone kept MATLAB's
+  quad1d error in one worker and not in worker processes), since a module switch set in the GUI
+  process does not reach a spawned process; the snapshot holds the values the fits use -- the
+  switches behind the choices passed explicitly (pool.RESOLVED_SWITCHES) as the run chose them
+  --, and each scan's provenance record is made from that scan's FitStatic
+  (signature.provenance_record). One worker fits in the computing thread, reading
+  this process' switches: it refuses to fit (an error naming the switch) where one has changed
+  since the snapshot was taken.
 * The stimulus' coordinates (2026-12-08, the user's decision: stimulus.py "Coordinates"): the
   reader puts x / y at the centres of the drawn pixels unless ``matlab=True`` or
   stimulus.MATLAB_STIM_COORDINATES (MATLAB's grid from edge to edge); the analysis' d.stim keeps
   what the fits used (merge.stim_grid_used: its stim structs say 'pixel centres', MATLAB's say
   nothing). One analysis holds, per scan, fits on one grid: a continued analysis fits its new
   voxels on the grid its voxels were fitted on -- MATLAB's grid for an analysis MATLAB made, or
-  the port before 2026-12-08 --, said once per scan (:func:`_continue_coordinates`), and is
+  the port before 2026-12-08 --, said once per scan (signature.Continuation.grid), and is
   refused before anything is computed when the view's analysis and its file hold fits on two
   grids; saveAnalysis' Merge refuses to join fits on two grids (merge.StimGridMismatch).
 * The junk frames of the models (2026-12-08): every model drops the run's totalJunkedFrames from
@@ -103,7 +112,7 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   fitted with -- pRF_divNorm for a 'gaussian-DoG-CSS' analysis MATLAB made --, saying so once:
   the model of the file saveAnalysis' Merge will join them with, when the run saves and the
   file exists, else of the view's analysis. prepare refuses before anything is computed
-  (:func:`_scan_models`, :func:`_refuse_other_parameters`) when the view's analysis and the
+  (:func:`_scan_models`, signature.Continuation) when the view's analysis and the
   file hold different fits, when the analysis already holds two models or parameter sets,
   when it holds another rfType's model, and when these settings give other parameters
   (gaussian-hdr with diffOfGamma switched) -- every case where the merge would refuse after
@@ -150,7 +159,7 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   run whose hrfType is not the analysis' (one analysis holds the fits of one HRF setting:
   :func:`_scan_models`; saveAnalysis' Merge refuses the same, merge.py). Such a run's d gets
   ``hrfIndex`` (1 x voxels, each voxel's HRF, 1 to 20, NaN where no fit: the fits' hrfIndex,
-  which :func:`_fit_voxels` returns as a seventh value) and ``hrfLibrary``
+  which each voxel's pool.VoxelFit brings: its hrf_index) and ``hrfLibrary``
   (:func:`hrf_library_record`: what reproduces the kernels -- GLMsingle's
   getcanonicalhrflibrary, the library file's SHA-256, the duration and TR used, the stimulus'
   time step -- and the 20 kernels), its analysis the overlay :data:`HRF_INDEX_OVERLAY` after the
@@ -180,25 +189,39 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   (:data:`NESTED_WON_FIELD`: 1 x voxels, 1 / 0 / NaN), the run says what it costs once at the
   end of prepare (:data:`NESTED_START_NOTE`), an invalid value is refused before anything is
   computed, and a continued run follows the analysis' fits where its params have no nestedStart
-  (and is refused where they have one that disagrees: :func:`_continue_nested`; saveAnalysis'
-  Merge refuses the same, merge.NestedStartMismatch) -- a prefit-only run never uses it, and its
-  fits join either kind. A scan's prefits are let go once the scan is fitted (the pool's static
-  data with them: :meth:`FitPool.close`). With 'auto' and MATLAB's models (and
+  (and is refused where they have one that disagrees: signature.Continuation.nested;
+  saveAnalysis' Merge refuses the same, merge.NestedStartMismatch) -- a prefit-only run never
+  uses it, and its fits join either kind. A scan's prefits are let go once the scan is fitted
+  (the pool's static data with them: pool.FitPool.close). With 'auto' and MATLAB's models (and
   'gaussian-elliptical') nothing changes: d, the overlays, the messages.
+* Whether fits can be joined in one analysis -- the model and its parameters, the HRF option,
+  the stimulus grid, the nested start, a cross-validated scan's fold plan, the provenance -- is
+  decided in one place, analysis/prf/signature.py (2026-12-15): each key with its policy and its
+  messages, for saveAnalysis' Merge (merge.check_models) and for a continued run
+  (signature.Continuation, whose stages prepare runs where it has what they compare). The
+  refusals' messages are those of the checks it replaced.
+* The provenance records (2026-12-16; core/provenance.py): each scan's d keeps, as its last
+  field, ``mrpytoolsProvenance`` -- a cell of records, one per run that fitted voxels of the
+  scan, oldest first: the port's version and git commit, ``matlab``, and the settings those fits
+  used, each only where it acted (signature.RECORDED_SETTINGS: the objective, levenberg-marquardt's
+  precision and quad1d, pRF_DoG_CSS's power, the rounding-level tunables), from the scan's
+  pool.FitStatic (:func:`provenance_record`); a continued run lists the records of the analysis it
+  continues before its own (signature.Continuation.records), and saveAnalysis' Merge keeps each
+  scan's list (merge.py). The analysis' params keep none (:func:`_analysis_params` drops a params
+  record of 2026-12-15). Records never refuse: a continued run whose record -- made before
+  anything is computed, as its scans' FitStatic will be -- differs from the analysis' in the
+  settings used or ``matlab`` says so once (signature.Continuation.provenance), and a merge says
+  the same where its new records are not a continued run's.
+* An overlay after pRF.m's four whose colormap is neither one of core/colormaps.py's
+  (COLORMAP_FUNCTIONS: MATLAB's and mrLoadRet's colormaps) nor in :data:`_COLORMAPS` is refused
+  in prepare, before anything is computed (:func:`_overlay_spec`), as one without display
+  settings is.
 """
 
 from __future__ import annotations
 
-import concurrent.futures as _cf
-import concurrent.futures.process  # noqa: F401  (_cf.process.BrokenProcessPool before any pool)
-import contextlib
 import math
-import multiprocessing
 import os
-import pickle
-import shutil
-import sys
-import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -206,14 +229,20 @@ from typing import Any
 import numpy as np
 
 from ... import mlab
+from ...core import colormaps as CM
 from ...core import cpus
-from ...core.jobs import Cancelled, Job, Task, check_cancelled, job_group_num, run_task
+from ...core import provenance as PV
+from ...core.jobs import Job, Task, check_cancelled, job_group_num, run_task
 from ...core.mlr import mlr
 from ...core.mlrutil import datestr_now
 from ...core.prefs import get_pref
 from ...core.view import to_cell, view_get, view_set
 from ...io.matfile import MatStruct, is_empty
+from . import fields as FLD
 from . import hrflibrary as HL
+from . import pool as _pool
+from .pool import (BROKEN_POOL_MESSAGE, FitPool, FitStatic, NestedGaussian, first_call,
+                   fit_pool, fit_voxels)
 
 __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf_params",
            "get_voxel_restriction", "prf_overlays", "first_fit_concat_info", "fit_pool", "FitPool",
@@ -228,7 +257,7 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "NESTED_POINT_TEXT", "NESTED_START_NOTE", "nested_start_of", "divnorm_model_text",
            "NESTED_LIBRARY_COST", "NESTED_POOL_TEXT", "NESTED_BOUND_TEXT", "NESTED_AUTO_OFF_NOTE",
            "NESTED_NELDER_MEAD_WARNING", "MERGE_FUNCTION", "MERGE_FUNCTION_REF",
-           "ensure_merge_function"]
+           "ensure_merge_function", "provenance_record"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -241,7 +270,7 @@ CHUNK_VOXELS = 4
 NUM_WORKERS_PARAM = "numWorkers"
 #: the environment variables that set the threads of numpy's BLAS library -- OpenBLAS, OpenMP
 #: (OpenBLAS' OpenMP build, MKL's), MKL, macOS Accelerate (vecLib) -- and of numexpr: set in
-#: each worker process by the process itself (core/cpus.py worker_start, :class:`FitPool`'s
+#: each worker process by the process itself (core/cpus.py worker_start, pool.FitPool's
 #: ``blas_threads``)
 BLAS_THREAD_VARIABLES = cpus.BLAS_THREAD_VARIABLES
 #: the overlays, in pRF.m's order (a model's own follow them: :func:`overlay_names`)
@@ -384,8 +413,9 @@ DIVNORM_UNDERSHOOT_WARNING = (
 UNDERSHOOT_STEP = 0.1
 #: the field of each scan's d of a run fitted with the port's own nested start (fit.py, "The
 #: nested start"; pRFGUI's row nestedStart): per voxel, in d.params' order, 1 where the fit kept
-#: the end of its start at the nested Gaussian's point, 0 the usual start's end, NaN no fit
-NESTED_WON_FIELD = "nestedStartWon"
+#: the end of its start at the nested Gaussian's point, 0 the usual start's end, NaN no fit (the
+#: fits' field of the same name: pool.NESTED_WON_FIELD)
+NESTED_WON_FIELD = _pool.NESTED_WON_FIELD
 #: how each model's nested point is named in the run's messages (models.Model.nested_params)
 NESTED_POINT_TEXT = {
     "pRF_gaussianhdr": "the canonical HRF's timelag and tau",
@@ -455,9 +485,7 @@ NESTED_NELDER_MEAD_WARNING = (
 READ_ONLY_MESSAGE = ("pRF analysis (v2): not run -- the session is open read-only (--read-only), "
                      "and it writes into the session. Open the session without --read-only to "
                      "run it.")
-#: the error a worker process that died ends the run with
-BROKEN_POOL_MESSAGE = ("(pRF) A worker process of the pRF fits ended unexpectedly (killed, or out "
-                       "of memory?): the fits were stopped and nothing was installed")
+# (BROKEN_POOL_MESSAGE -- the error a worker process that died ends the run with -- is pool.py's)
 #: the merge function every pRF analysis and its overlays name (pRF.m's mergeFunction) and where
 #: it is (plugins/pRFv2.py registers the same): :func:`ensure_merge_function`
 MERGE_FUNCTION = "pRFMergeParams"
@@ -591,7 +619,7 @@ def _workers_text(n_workers) -> str:
     """What a run says about its processes, once, before MATLAB's '(pRF) Scan ... running on
     %i processor(s)': '(pRF) This computer has 16 cores (12 performance, 4 efficiency); fitting
     with up to 16 processes' (core/cpus.py's text) -- up to: a scan starts at most one process
-    per task of its first block (:class:`FitPool`'s ``n_tasks_hint``), none for one task --;
+    per task of its first block (pool.FitPool's ``n_tasks_hint``), none for one task --;
     '... fitting with 1 process' for one worker (the computing thread)."""
     n = int(n_workers)
     return "(pRF) This computer has %s; fitting with %s" % (
@@ -615,16 +643,20 @@ def _analysis_params(params):
     mrPyTools' :data:`NUM_WORKERS_PARAM` -- the field and pRFGUI's row of it in paramInfo --,
     which says how a run was computed, not what it computed: MATLAB's pRF, pRFPlot and Continue
     then read the params as their own (and defaultReconcileParams finds no row without its
-    field). ``params`` itself when it holds neither."""
+    field) --, and without a params provenance record (the record of 2026-12-15, kept in the
+    params, which pRFGUI's Continue copies; since 2026-12-16 the records are each scan's d's:
+    install_prf). ``params`` itself when it holds none of them."""
     if not isinstance(params, MatStruct):
         return params
     info = params.get("paramInfo")
     rows = mlab.as_cell_items(info)
     keep = [row for row in rows if _row_name(row) != NUM_WORKERS_PARAM]
-    if NUM_WORKERS_PARAM not in params and len(keep) == len(rows):
+    if NUM_WORKERS_PARAM not in params and PV.PROVENANCE_FIELD not in params and \
+            len(keep) == len(rows):
         return params
     out = params.copy(deep=False)
     out.rmfield(NUM_WORKERS_PARAM)
+    out.rmfield(PV.PROVENANCE_FIELD)
     if len(keep) != len(rows):
         out.paramInfo = list(keep) if isinstance(info, (list, tuple)) else mlab.cell_row(keep)
     return out
@@ -685,7 +717,8 @@ def nested_start_of(params) -> str:
 
 def _nested_start_given(params) -> bool:
     """Whether ``params``' pRFFit has a nestedStart of its own (not missing or empty): a
-    continued run without one follows the analysis' fits (:func:`_continue_nested`)."""
+    continued run without one follows the analysis' fits (signature.py's policy of the key
+    nestedStart: :func:`_planned_settings`)."""
     v = _get(_fit_params(params), "nestedStart")
     return v is not None and not is_empty(v)
 
@@ -792,8 +825,48 @@ def _summer(m=256) -> np.ndarray:
     return np.column_stack([r, 0.5 + r / 2, np.full(m, 0.4)])
 
 
-#: the overlays' colormaps that are not mlab's (by name: :func:`prf_overlays`)
+#: the overlays' colormaps that core/colormaps.py does not have (by name: :func:`prf_overlays`)
 _COLORMAPS = {"summer": _summer}
+
+
+def _colormap(name, m=256):
+    """The colormap called ``name`` (an overlay's spec, :data:`EXTRA_OVERLAY_SPECS` /
+    :data:`HRF_INDEX_SPEC`) with ``m`` rows: :data:`_COLORMAPS`' or core/colormaps.py's of that
+    name (COLORMAP_FUNCTIONS: MATLAB's -- mlab's -- and mrLoadRet's colormaps; no other function
+    of mlab is called), as that function makes it. ValueError -- prepare says it before anything
+    is computed (its overlay check), not install after the fits -- for a name neither has, or a
+    function that gives no m x 3 map."""
+    make = _COLORMAPS.get(name) if isinstance(name, str) else None
+    if make is None and isinstance(name, str):
+        make = CM.COLORMAP_FUNCTIONS.get(name)
+    if not callable(make):
+        raise ValueError("(pRF) The overlays' colormap %r is neither a colormap of "
+                         "core/colormaps.py nor in driver._COLORMAPS: correct "
+                         "driver.EXTRA_OVERLAY_SPECS, or add the colormap" % (name,))
+    cmap = make(m)
+    if np.shape(cmap) != (m, 3):
+        raise ValueError("(pRF) The overlays' colormap %r gave an array of shape %s, not %i x 3"
+                         % (name, np.shape(cmap), m))
+    return cmap
+
+
+def _overlay_spec(name):
+    """(range, clip, colormap) of an overlay after pRF.m's four (:func:`_extra_spec`), its
+    colormap made (:func:`_colormap`): what prepare checks for every such overlay before
+    anything is computed, and what :func:`prf_overlays` installs."""
+    rng, clip, cmap = _extra_spec(name)
+    return rng, clip, _colormap(cmap)
+
+
+def provenance_record(static) -> MatStruct:
+    """The provenance record of a run's fits of one scan (core/provenance.py: the port's version
+    and commit, ``matlab``, then the settings those fits used, each only where it acted --
+    signature.RECORDED_SETTINGS) from the scan's pool.FitStatic ``static`` (signature
+    provenance_record): the one the scan's fits used, which install_prf puts last in the scan's d
+    (``d.mrpytoolsProvenance``), or the one a continued run's prepare builds as its scans will
+    (:func:`_planned_record`)."""
+    from . import signature as SG
+    return SG.provenance_record(static)
 
 
 # ==============================================================================================
@@ -1008,7 +1081,10 @@ class PRFJob(Job):
     """pRF's job (core/jobs.py Job). ``literal_power``: pRF_DoG_CSS's power as its file writes
     it (models.DOG_CSS_LITERAL_POWER when the run was prepared; every pRFFit call of the run,
     the worker processes' too, gets it). ``lean``: the fits' objective is the lean one
-    (fit.LEAN_OBJECTIVE when the run was prepared; passed to every pRFFit call the same way)."""
+    (fit.LEAN_OBJECTIVE when the run was prepared; passed to every pRFFit call the same way).
+    ``records_before``: a continued run's ``{scan: [record, ...]}`` -- the provenance records of
+    the analysis it continues (signature.Continuation.records), which each scan's d lists before
+    the run's own (install_prf); {} for a new analysis."""
     params: Any
     n_scans: int
     scans: list
@@ -1019,6 +1095,7 @@ class PRFJob(Job):
     lean: bool = True
     date: str = ""
     stop: str = ""                    # a message: MATLAB's pRF returns before installing
+    records_before: dict = field(default_factory=dict)
 
 
 @dataclass(eq=False)
@@ -1108,29 +1185,31 @@ def continue_models(a) -> dict:
     return out
 
 
-def _scan_models(v, params, group_num, scans, *, matlab=False, save=True, sources_out=None):
-    """The model file each scan of the run fits, and the fits a continued analysis holds:
-    ``({scan: model}, old_fits)``. The rfType's model (models.prf_model_name -- for
+def _scan_models(v, params, group_num, scans, *, matlab=False, save=True):
+    """The model file each scan of the run fits, and a continued run's checks:
+    ``({scan: model}, continuation)``. The rfType's model (models.prf_model_name -- for
     'gaussian-DoG-CSS' pRF_DoG_CSS.m, MATLAB's pRF_divNorm with ``matlab``) for every scan, but
     for a continued run (``params.mergeAnalysis``) the model the analysis' voxels were fitted
-    with (one analysis holds the fits of one model), said once; ``old_fits`` (merge.fits_of; []
-    for a new analysis) are what each scan's parameters must then match
-    (:func:`_refuse_other_parameters`). A continued run concerns the file saveAnalysis' Merge
-    joins it with (``<group>/pRFAnal/<saveName>.mat``) when the run saves and the file exists --
-    its model decides --, and the view's analysis of that name. Returns None -- the reason
-    said, before anything is asked or computed -- when those hold the fits of more than one
-    model or parameter set (the view's analysis and the file disagree, or one of them is
-    mixed), or of a model these settings cannot run (another rfType's). Also says
-    models.DOG_CSS_WARNING once when the run fits pRF_DoG_CSS.m (and, when the run saves,
-    models.DOG_CSS_SAVE_NOTE: MATLAB cannot use that analysis). ``sources_out``: a list that
-    gets the continued analyses as (who, analysis) pairs (the nested start's check:
-    :func:`_continue_nested`)."""
-    from . import merge as MG
+    with (one analysis holds the fits of one model), said once. A continued run concerns the
+    file saveAnalysis' Merge joins it with (``<group>/pRFAnal/<saveName>.mat``) when the run saves
+    and the file exists -- its model decides --, and the view's analysis of that name: their
+    signatures and the run's settings make the run's ``continuation`` (signature.Continuation;
+    None for a new analysis, or when neither exists), whose first stages run here -- the
+    analyses' fits, HRF and model, then the provenance (said where the record these settings'
+    fits will have, :func:`_planned_record` with the model followed, differs from the analysis'
+    in the settings used or ``matlab``; never refused) -- and whose others prepare_prf runs scan
+    by scan. Returns None -- the reason said, before anything is asked or computed -- when those
+    hold the fits of more than one model or parameter set (the view's analysis and the file
+    disagree, or one of them is mixed), of another HRF setting or of a model these settings
+    cannot run (another rfType's) (signature.py, "Continue"). Also says models.DOG_CSS_WARNING
+    once when the run fits pRF_DoG_CSS.m (and, when the run saves, models.DOG_CSS_SAVE_NOTE:
+    MATLAB cannot use that analysis)."""
     from . import models as M
+    from . import signature as SG
     rf_type = str(_get(_fit_params(params), "rfType", "") or "gaussian")
     settings = M.prf_model_name(rf_type, matlab)
     out = {s: settings for s in scans}
-    old_fits = []
+    cont = None
     if bool(_num(_get(params, "mergeAnalysis"), 0)):
         name = str(_get(params, "saveName", "") or "")
         in_view = _view_analysis_named(v, name, group_num) if name else None
@@ -1141,78 +1220,61 @@ def _scan_models(v, params, group_num, scans, *, matlab=False, save=True, source
             sources.append(("its file %s%s" % (path, merged), in_file))
         if in_view is not None:
             sources.append(("the analysis in the view", in_view))
-        if sources_out is not None:
-            sources_out.extend(sources)
-        for who, a in sources:
-            old_fits += MG.fits_of(who, a.get("params"), a.get("d"))
-        bad = MG.first_mismatch(old_fits)
-        if bad is not None:
-            one, other = bad
-            hint = ""
-            if one[0] != other[0]:
-                hint = (" (Save the view's analysis under another name -- File > Analysis > Save "
-                        "-- or load the file's, and continue that one.)")
-            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds %s, %s holds %s -- one "
-                     "analysis holds the fits of one model and parameter set. Nothing was "
-                     "computed.%s" % (name, one[0], MG.describe_fits(one), other[0],
-                                      MG.describe_fits(other), hint))
-            return None
-        if _refuse_other_hrf(params, name, sources):
-            return None
-        known = [f for f in old_fits if f[3][0] is not None]
-        if known:
-            model, old_rf = known[0][3][0], known[0][2]
-            if model not in M.model_candidates(rf_type):
-                mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: its "
-                         "voxels were fitted with %s.m (rfType '%s') and rfType '%s' fits %s -- "
-                         "one analysis holds the fits of one model. Nothing was computed."
-                         % (name, model, old_rf, rf_type,
-                            " or ".join(c + ".m" for c in M.model_candidates(rf_type))))
+        if sources:
+            cont = SG.Continuation(
+                name, [SG.fit_signature(a.get("params"), a.get("d"), who=who)
+                       for who, a in sources],
+                _planned_settings(params, rf_type, settings, matlab))
+            got = _said(cont.analysis())
+            if got.refused:
                 return None
-            out = {s: model for s in scans}
-            if model != settings:
-                why = ""
-                if rf_type == "gaussian-DoG-CSS" and model == "pRF_divNorm":
-                    why = (" (MATLAB's pRFv2 fits the divNorm model for 'gaussian-DoG-CSS': its "
-                           "prfModel's catch-all)")
-                mlr.warn("(pRF) Continuing analysis '%s': its voxels were fitted with %s.m%s, so "
-                         "the new voxels are fitted with it too -- one analysis holds the fits of "
-                         "one model (a new analysis with these settings would fit %s.m)"
-                         % (name, model, why, settings))
+            if got.value is not None:
+                out = {s: got.value for s in scans}
+            # (the provenance, once the model is known: said, never refused)
+            model = out[scans[0]] if scans else settings
+            _said(cont.provenance(scans, _planned_record(params, model, matlab)))
     if rf_type == "gaussian-DoG-CSS" and "pRF_DoG_CSS" in out.values():
         mlr.warn(M.DOG_CSS_WARNING % "(pRF)" + (M.DOG_CSS_SAVE_NOTE if save else ""))
-    return out, old_fits
+    return out, cont
 
 
-def _refuse_other_hrf(params, name, sources) -> bool:
-    """True -- the reason said -- when a continued run (``params.mergeAnalysis``) concerns
-    analyses holding fits of another HRF setting than these settings' hrfType, or of two:
-    ``sources`` are :func:`_scan_models`' (who, analysis) pairs -- the file saveAnalysis' Merge
-    joins the run with, the view's analysis --, each one holding fits counted with its params'
-    hrfType (merge.analysis_hrf_type: 'canonical' also without the field, as MATLAB makes
-    analyses). One analysis holds the fits of one HRF setting: saveAnalysis' Merge would refuse
-    after the computation (merge.py HRFMismatch). (pRFGUI's 'Continue existing analysis?'
-    continues with the analysis' own params: only params given otherwise -- a script -- or a
-    file that disagrees with the view meet this.)"""
-    from . import merge as MG
-    held = [(who, MG.analysis_hrf_type(a.get("params"))) for who, a in sources
-            if MG.fits_of(who, a.get("params"), a.get("d"))]
-    for (who1, h1), (who2, h2) in zip(held, held[1:]):
-        if h1 != h2:
-            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds fits made with hrfType "
-                     "'%s', %s holds fits made with hrfType '%s' -- one analysis holds the fits "
-                     "of one HRF setting. Nothing was computed. (Save the view's analysis under "
-                     "another name -- File > Analysis > Save -- or load the file's, and continue "
-                     "that one.)" % (name, who1, h1, who2, h2))
-            return True
-    settings = hrf_type_of(params)
-    if held and held[0][1] != settings:
-        mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: its voxels were "
-                 "fitted with hrfType '%s' and these settings have hrfType '%s' -- one analysis "
-                 "holds the fits of one HRF setting. Nothing was computed."
-                 % (name, held[0][1], settings))
-        return True
-    return False
+def _planned_settings(params, rf_type, model, matlab):
+    """A continued run's settings as signature.py compares them with the analysis it continues
+    (signature.planned_signature): its rfType, hrfType, the model file it fits, its nestedStart
+    (the setting, whether its params give one, how the messages name it) and prefitOnly (the
+    record its fits will have comes once the model is known: :func:`_planned_record`)."""
+    from . import signature as SG
+    return SG.planned_signature(
+        rf_type=rf_type, hrf_type=hrf_type_of(params), model=model,
+        nested_setting=nested_start_of(params), nested_given=_nested_start_given(params),
+        nested_text=_nested_setting_text(params),
+        prefit_only=bool(_num(_get(_fit_params(params), "prefitOnly"), 0)))
+
+
+def _planned_record(params, model, matlab) -> MatStruct:
+    """The provenance record a run's fits of a scan with ``model`` will have, before anything is
+    computed: :func:`provenance_record` of the pool.FitStatic its scans will get -- made as
+    _fit_scan makes it (the run's fitTypeParams, ``matlab``, the model, pRF_DoG_CSS's power and
+    the objective as prepare reads them into the job, the precision compute gives the fits),
+    without its data -- with the module switches now (the scans' FitStatic snapshot them again
+    when their fits start)."""
+    from . import fit as FIT
+    from . import models as M
+    fit_params = _compute_fit_params(params)
+    return provenance_record(FitStatic(
+        stim=None, concat_info=None, prefit=None, params_info=None, fit_type_params=fit_params,
+        frame_period=None, matlab=bool(matlab), model=model,
+        literal_power=bool(M.DOG_CSS_LITERAL_POWER),
+        double=bool(FIT.fit_in_double(fit_params, matlab=bool(matlab))),
+        lean=bool(FIT.LEAN_OBJECTIVE)))
+
+
+def _said(outcome):
+    """A continued run's check (signature.Outcome): its messages said (mlr.warn, in order --
+    a refusal's reason last); the outcome returned."""
+    for text in outcome.messages:
+        mlr.warn(text)
+    return outcome
 
 
 def _refuse_hrf_type(fit_type_params, models=None, *, matlab=False) -> bool:
@@ -1235,31 +1297,6 @@ def _refuse_hrf_type(fit_type_params, models=None, *, matlab=False) -> bool:
     return False
 
 
-def _refuse_other_parameters(params, old_fits, scan, model, params_info) -> bool:
-    """True -- the reason said -- when a continued run's parameters for ``scan`` (the paramNames
-    of prepare_fit_constraints' paramsInfo) are not those of the fits the analysis holds
-    (``old_fits``: :func:`_scan_models`): saveAnalysis' Merge would refuse to join them after
-    the computation (e.g. gaussian-hdr with diffOfGamma switched: 8 parameters against 5)."""
-    if not old_fits:
-        return False
-    from . import merge as MG
-    from . import models as M
-    rf_type = str(_get(_fit_params(params), "rfType", "") or "gaussian")
-    names = tuple(M.param_names(params_info.get("paramNames") if params_info is not None
-                                else None))
-    new = ("these settings", scan, rf_type, (model, names, len(names) if names else None))
-    bad = MG.first_mismatch(old_fits + [new])
-    if bad is None:
-        return False
-    old = bad[0] if bad[1] is new else bad[1]
-    mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: %s holds %s, these "
-             "settings would add %s -- saveAnalysis' Merge would not join them (one analysis "
-             "holds the fits of one model and parameter set). Nothing was computed."
-             % (str(_get(params, "saveName", "")), old[0], MG.describe_fits(old),
-                MG.describe_fits(new)))
-    return True
-
-
 # ------------------------------------------------------------------ the port's own nested start
 def _refuse_nested_start(fit_type_params) -> bool:
     """True -- the reason said (mlr.warn) -- when the run's nestedStart is not 'auto', 'on' or
@@ -1274,91 +1311,6 @@ def _refuse_nested_start(fit_type_params) -> bool:
         mlr.warn(text + ". Nothing was computed.")
         return True
     return False
-
-
-def _continue_nested(params, scan, sources, nested):
-    """A continued run's nested start for ``scan``, against the analysis it continues
-    (``sources``: :func:`_scan_models`' (who, analysis) pairs): one analysis holds, for each scan,
-    the fits of one fitting procedure -- with the nested start (its d has nestedStartWon:
-    merge.nested_start_used) or without --, which saveAnalysis' Merge checks too
-    (merge.NestedStartMismatch). ``nested``: what these settings give. Where the analysis' scan
-    holds fits made otherwise: params without a nestedStart of their own (MATLAB's analyses,
-    the port's before the option, a script's) follow the analysis -- said once --, params with
-    one are refused, as are analyses whose view and file disagree (said). Returns the scan's
-    nested start, or None (refused: nothing is computed)."""
-    from . import merge as MG
-    held = []
-    for who, a in sources:
-        d = a.get("d")
-        cells = [] if d is None or is_empty(d) else list(mlab.as_cell_items(d))
-        used = MG.nested_start_used(cells[scan - 1]) if len(cells) >= scan else None
-        if used is not None:
-            held.append((who, used))
-    how = {True: "with", False: "without"}
-    name = str(_get(params, "saveName", "") or "")
-    for (who1, u1), (who2, u2) in zip(held, held[1:]):
-        if u1 != u2:
-            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds fits of scan %i made %s "
-                     "the nested start, %s holds fits made %s it -- one analysis holds the fits "
-                     "of one fitting procedure. Nothing was computed. (Save the view's analysis "
-                     "under another name -- File > Analysis > Save -- or load the file's, and "
-                     "continue that one.)" % (name, who1, scan, how[u1], who2, how[u2]))
-            return None
-    if not held or held[0][1] == bool(nested):
-        return bool(nested)
-    old = held[0][1]
-    if _nested_start_given(params):
-        mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: the voxels of its "
-                 "scan %i were fitted %s the nested start and these settings fit %s it "
-                 "(%s) -- one analysis holds the fits of one fitting procedure. "
-                 "Nothing was computed." % (name, scan, how[old], how[bool(nested)],
-                                            _nested_setting_text(params)))
-        return None
-    mlr.warn("(pRF) Continuing analysis '%s': the voxels of its scan %i were fitted %s the nested "
-             "start, so the new voxels are fitted %s it too (these settings have no nestedStart "
-             "of their own)" % (name, scan, how[old], how[old]))
-    return old
-
-
-def _continue_coordinates(params, scan, sources, centres):
-    """A continued run's stimulus grid for ``scan``, against the analysis it continues
-    (``sources``: :func:`_scan_models`' (who, analysis) pairs): one analysis holds, for each scan,
-    fits made on one stimulus grid -- the pixel centres (the port's default since 2026-12-08) or
-    MATLAB's grid from edge to edge (MATLAB's analyses, the port's before, ``matlab=True``'s), as
-    its d.stim says (merge.stim_grid_used) --, which saveAnalysis' Merge checks too
-    (merge.StimGridMismatch). ``centres``: what these settings give (stimulus.use_pixel_centres).
-    Where the analysis' scan holds fits on the other grid, the new voxels are fitted on the
-    analysis' grid -- said once per scan --; analyses whose view and file disagree are refused
-    (said). Returns True (the pixel centres) or False (MATLAB's grid), or None (refused: nothing
-    is computed)."""
-    from . import merge as MG
-    from .stimulus import PIXEL_CENTRES
-    held = []
-    for who, a in sources:
-        d = a.get("d")
-        cells = [] if d is None or is_empty(d) else list(mlab.as_cell_items(d))
-        grid = MG.stim_grid_used(cells[scan - 1]) if len(cells) >= scan else None
-        if grid is not None:
-            held.append((who, grid))
-    name = str(_get(params, "saveName", "") or "")
-    for (who1, g1), (who2, g2) in zip(held, held[1:]):
-        if g1 != g2:
-            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds fits of scan %i made on "
-                     "%s, %s holds fits made on %s -- one analysis holds the fits of one stimulus "
-                     "grid. Nothing was computed. (Save the view's analysis under another name -- "
-                     "File > Analysis > Save -- or load the file's, and continue that one.)"
-                     % (name, who1, scan, MG.GRID_TEXT[g1], who2, MG.GRID_TEXT[g2]))
-            return None
-    if not held:
-        return bool(centres)
-    old = held[0][1] == PIXEL_CENTRES
-    if old != bool(centres):
-        mlr.warn("(pRF) Continuing analysis '%s': the voxels of its scan %i were fitted on %s, so "
-                 "the new voxels are fitted on it too -- one analysis holds the fits of one "
-                 "stimulus grid (a new analysis with these settings would use %s)"
-                 % (name, scan, MG.GRID_TEXT[held[0][1]],
-                    MG.GRID_TEXT[PIXEL_CENTRES if centres else "matlab"]))
-    return old
 
 
 def _first_tasks(n) -> int:
@@ -1518,16 +1470,22 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     analysis' own: :func:`_scan_models`) --, the frame period, junk frames and time-series file;
     pRF_DoG_CSS's power (models.DOG_CSS_LITERAL_POWER, read here for the whole run); the worker
     processes (``n_workers``, else the params' ``numWorkers``, else :func:`default_workers`),
-    the job's params without ``numWorkers`` (:func:`_analysis_params`: the analysis never keeps
-    it). Changes nothing in the view. The port's own 'gaussian-elliptical' says its notes once,
+    the job's params without ``numWorkers`` and without a params provenance record
+    (:func:`_analysis_params`), a continued run's records of the analysis it continues (the job's
+    ``records_before``: install_prf lists them before the run's own in each scan's d).
+    Changes nothing in the view. The port's own 'gaussian-elliptical' says its notes once,
     at the end (:func:`_model_notes`), as a run of the port's own hrfType 'GLMsingle library'
     that saves says its note. Returns a :class:`PRFJob`, or None: a scan has no voxels
     (MATLAB's 'No voxels to analyze with current restriction' and return: nothing installed), the
     constraint dialog was cancelled, the analysis to continue holds the fits of another model or
     parameter set than these settings fit (or of two: the view's analysis and its file
-    disagree) or of another HRF setting (hrfType), the hrfType cannot be run (neither
+    disagree), of another HRF setting (hrfType) or of a fold plan other than these settings'
+    kind (signature.Continuation's stages: signature.py, "Continue"; a record that differs is
+    said, never refused), the hrfType cannot be run (neither
     'canonical' nor 'GLMsingle library', or the library with rfType 'gaussian-hdr':
-    :func:`_refuse_hrf_type`), or -- with ``save`` -- the window is read-only."""
+    :func:`_refuse_hrf_type`), or -- with ``save`` -- the window is read-only. ValueError for an
+    overlay after pRF.m's four without display settings or with a colormap no one has
+    (:func:`_overlay_spec`)."""
     from . import fit as FIT
     from . import models as M
     from .fit import prepare_fit_constraints
@@ -1556,17 +1514,17 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
         return None
     if _refuse_nested_start(fit_type_params):
         return None
-    sources = []
-    found = _scan_models(v, params, group_num, scan_list, matlab=matlab, save=save,
-                         sources_out=sources)
+    found = _scan_models(v, params, group_num, scan_list, matlab=matlab, save=save)
     if found is None:
         return None
-    models, old_fits = found
+    # (cont: a continued run's checks against the analyses it continues -- signature.py,
+    # "Continue" --, None for a new analysis)
+    models, cont = found
     if _refuse_hrf_type(fit_type_params, models, matlab=matlab):
         return None
     hrf = hrf_type_of(params)
-    continued = bool(_num(_get(params, "mergeAnalysis"), 0))
     prefit_only = bool(_num(_get(fit_type_params, "prefitOnly"), 0))
+    rf_type = str(_get(fit, "rfType", "") or "gaussian")
     scans = []
     for scan in scan_list:
         x, y, z = get_voxel_restriction(v, params, scan, disp=disp)
@@ -1580,9 +1538,16 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
         # (the stimulus' coordinates: the pixel centres unless matlab or
         # stimulus.MATLAB_STIM_COORDINATES -- a continued run the analysis' own grid)
         centres = use_pixel_centres(matlab)
-        if continued and sources:
-            centres = _continue_coordinates(params, scan, sources, centres)
-            if centres is None:
+        if cont is not None:
+            got = _said(cont.grid(scan, centres))
+            if got.refused:
+                return None
+            centres = got.value
+            # (the fold plan: an ordinary run's is none -- a cross-validated analysis cannot be
+            # continued by it. The cross-validated mode will build its plan from the
+            # concatenation's runs -- ci, read above -- before this check, and pass it here: the
+            # run then follows the analysis' plan)
+            if _said(cont.cross_validation(scan, None)).refused:
                 return None
         stim = get_stim(v, scan, fp, matlab=matlab, group_num=group_num, pixel_centres=centres)
         if stim is None:
@@ -1591,18 +1556,25 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
                                               matlab=matlab, disp=disp, model=models[scan])
         if params_info is None:                  # (no stimulus: MATLAB's pRFFit returns [])
             return None
-        if _refuse_other_parameters(params, old_fits, scan, models[scan], params_info):
-            return None
+        if cont is not None:
+            # (the parameters these settings fit -- gaussian-hdr with diffOfGamma switched gives
+            # eight against five --, against the analysis' parameter set)
+            names = tuple(M.param_names(params_info.get("paramNames")))
+            fits = ("these settings", scan, rf_type,
+                    (models[scan], names, len(names) if names else None))
+            if _said(cont.parameters(scan, fits)).refused:
+                return None
         junk_frames = view_get(v, "junkFrames", scan, group_num)
         # (the port's own nested start: where the scan's model contains the Gaussian in the
         # voxels' calls -- a continued run as the analysis' fits have it; never a prefit-only run,
         # which has no nonlinear fit: its fits join either kind, merge.check_models)
         nested = FIT.nested_start_applies(fit_type_params, models[scan], stim, ci, junk_frames,
                                           matlab=matlab)
-        if continued and sources and not prefit_only:
-            nested = _continue_nested(params, scan, sources, nested)
-            if nested is None:
+        if cont is not None and not prefit_only:
+            got = _said(cont.nested(scan, nested))
+            if got.refused:
                 return None
+            nested = got.value
         nested = bool(nested) and not prefit_only
         if matlab:
             # MATLAB's viewGet(v,'framePeriod'): the current scan's (of the group pRF set)
@@ -1617,437 +1589,21 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
             model=models[scan], nested=bool(nested),
             nested_params_info=FIT.nested_params_info(params_info) if nested else None))
     # (the overlays the analysis will have, checked before anything is computed: a model's own
-    # overlay without display settings stops here, not at the install after the fits)
+    # overlay without display settings, or with a colormap no one has, stops here, not at the
+    # install after the fits)
     for model in set(models.values()):
         for name in overlay_names(model, hrf)[len(OVERLAY_NAMES):]:
-            _extra_spec(name)
-    _nested_notes(params, fit_type_params, scans,
-                  str(_get(fit, "rfType", "") or "gaussian"), n_workers)
+            _overlay_spec(name)
+    _nested_notes(params, fit_type_params, scans, rf_type, n_workers)
     _model_notes(params, models, save)
     return PRFJob(group_name=group, params=params, n_scans=int(view_get(v, "nScans", group_num)),
                   scans=scans, save=save, n_workers=n_workers,
                   matlab=matlab, literal_power=bool(M.DOG_CSS_LITERAL_POWER),
-                  lean=bool(FIT.LEAN_OBJECTIVE), date=datestr_now())
+                  lean=bool(FIT.LEAN_OBJECTIVE), date=datestr_now(),
+                  records_before={} if cont is None else cont.records(scan_list))
 
 
 # ---------------------------------------------------------------------------------- the fits
-_NAN_MESSAGE = "(pRFFit) Nan found in tSeries for voxel "
-
-
-def _name_group(msg, group):
-    """pRFFit's NaN message names the scan's group -- ``viewGet(v,'groupName')``, which a
-    worker's call, without a view, leaves out: put in here."""
-    if group and msg.startswith(_NAN_MESSAGE) and " in scan :" in msg:
-        return msg.replace(" in scan :", " in scan %s:" % group, 1)
-    return msg
-
-
-def _fit_voxels(static, task):
-    """The per-voxel fits of one task (in a worker process or the computing thread): pRF.m's
-    parfor body for the voxels ``task`` = (indices (0-based, of the scan's voxels), x, y, z,
-    time series rows). Returns (results, messages): per voxel None or (r2, polarAngle,
-    eccentricity, std, params, r) -- and, for a fit with hrfType 'GLMsingle library' (it returns
-    fit.hrfIndex), its hrfIndex as a seventh value (a float); for a fit with the port's own
-    nested start (``static['nested']``: the circular Gaussian's fitTypeParams, prefit,
-    paramsInfo, concatInfo and model, :func:`compute_prf`) the voxel's Gaussian fit first --
-    quiet: of its warnings only those the model's call for the voxel does not give too --, then
-    the model's with it (pRFFit's ``nested``), whose result
-    has its hrfIndex (NaN with the canonical HRF) seventh and its nestedStartWon eighth -- only
-    these go back from a worker (a prefit-only fit's modelResponse, the whole prefit, stays
-    there)."""
-    from .fit import pRFFit
-    idx, xs, ys, zs, ts = task
-    group = static.get("groupName", "")
-    nested = static.get("nested")
-    msgs = []
-    out = []
-    for k in range(len(idx)):
-        series = np.asarray(ts[k], dtype=float).reshape(-1, 1)
-        gauss = None
-        gauss_warns = []
-        if nested is not None:
-            gauss = pRFFit(None, static["scan"], float(xs[k]), float(ys[k]), float(zs[k]),
-                           stim=static["stim"], concatInfo=nested["concatInfo"],
-                           prefit=nested["prefit"], fitTypeParams=nested["fitTypeParams"],
-                           dispIndex=float(idx[k] + 1), dispN=float(static["n"]),
-                           tSeries=series, framePeriod=static["framePeriod"],
-                           junkFrames=static["junkFrames"], paramsInfo=nested["paramsInfo"],
-                           matlab=static["matlab"], model=nested["model"],
-                           literal_power=static.get("literalPower"),
-                           double=static.get("double"), lean=static.get("lean"),
-                           disp=lambda m: None, warn=gauss_warns.append)
-        n_before = len(msgs)
-        fit = pRFFit(None, static["scan"], float(xs[k]), float(ys[k]), float(zs[k]),
-                     stim=static["stim"], concatInfo=static["concatInfo"],
-                     prefit=static["prefit"], fitTypeParams=static["fitTypeParams"],
-                     dispIndex=float(idx[k] + 1), dispN=float(static["n"]),
-                     tSeries=series,
-                     framePeriod=static["framePeriod"], junkFrames=static["junkFrames"],
-                     paramsInfo=static["paramsInfo"], matlab=static["matlab"],
-                     model=static.get("model"), literal_power=static.get("literalPower"),
-                     double=static.get("double"), lean=static.get("lean"), nested=gauss,
-                     disp=lambda m: msgs.append(("disp", _name_group(m, group))),
-                     warn=lambda m: msgs.append(("warn", m)))
-        if gauss_warns:
-            # (the Gaussian's warnings before the model's, but only those the model's call for
-            # the voxel does not give too -- percentTSeries', the scan-length one --: the voxel's
-            # warnings as without the nested start)
-            said = {m for kind, m in msgs[n_before:] if kind == "warn"}
-            msgs[n_before:n_before] = [("warn", m) for m in dict.fromkeys(gauss_warns)
-                                       if m not in said]
-        if fit is None:
-            out.append(None)
-            continue
-        one = (float(fit.r2), float(np.ravel(fit.polarAngle)[0]),
-               float(np.ravel(fit.eccentricity)[0]), float(np.ravel(fit.std)[0]),
-               np.asarray(fit.params, dtype=float).ravel(),
-               np.asarray(fit.r, dtype=float).ravel())
-        if NESTED_WON_FIELD in fit:             # (the nested start: hrfIndex or NaN, which end)
-            one += (float(np.ravel(fit.hrfIndex)[0]) if "hrfIndex" in fit else float("nan"),
-                    float(np.ravel(fit[NESTED_WON_FIELD])[0]))
-        elif "hrfIndex" in fit:                 # (hrfType 'GLMsingle library': the fit's HRF)
-            one += (float(np.ravel(fit.hrfIndex)[0]),)
-        out.append(one)
-    return out, msgs
-
-
-_WORKER: dict = {}
-
-
-def _worker_init(static_file):
-    """A worker process' start (after core/cpus.py worker_start, its initializer, set its BLAS
-    threads and imported this module): the scan's static data -- the stimulus operator's arrays
-    and the prefit's model responses memory-mapped from the job's files."""
-    with open(static_file, "rb") as f:
-        static = pickle.load(f)
-    _restore_arrays(static)
-    _WORKER.clear()
-    _WORKER.update(static)
-
-
-def _worker_fit(task):
-    return _fit_voxels(_WORKER, task)
-
-
-class _NpyRef:
-    """An array saved to a file for the workers (memory-mapped there, read only)."""
-
-    def __init__(self, path):
-        self.path = path
-
-
-class _NpyStim:
-    """The stimulus operator (models.StimOperator) saved for the workers: its arrays' files."""
-
-    def __init__(self, paths):
-        self.paths = dict(paths)
-
-
-def _restore_arrays(static):
-    from .models import StimOperator
-    st = static["stim"]
-    if isinstance(st, _NpyStim):
-        static["stim"] = StimOperator.from_arrays(
-            {name: np.load(path, mmap_mode="r") for name, path in st.paths.items()})
-    for pre in (static["prefit"], (static.get("nested") or {}).get("prefit")):
-        if pre is not None and isinstance(pre.get("modelResponse"), _NpyRef):
-            pre.modelResponse = np.load(pre.modelResponse.path, mmap_mode="r")
-
-
-def _static_for_workers(static, folder):
-    """A copy of ``static`` whose big arrays are .npy files in ``folder``: the stimulus
-    operator's arrays (StimOperator.arrays: the frames, and for a double operator the frames in
-    double, written once for all workers; the frames without the pixels that are zero in every
-    frame only when the workers' fits use the lean objective -- not for a prefit-only run, nor
-    with ``static['lean']`` false), the prefit's model responses and, for the port's own nested
-    start, the circular Gaussian's prefit's (``static['nested']``: as large as a 'gaussian' run's
-    prefit -- 0.76 GB with the GLMsingle library's full prefit at 1,244 frames)."""
-    out = dict(static)
-    paths = {}
-    fit = static.get("fitTypeParams")
-    prefit_only = bool(_num(_get(fit, "prefitOnly"), 0)) if fit is not None else False
-    pruned = static.get("lean") is not False and not prefit_only
-    for name, arr in static["stim"].arrays(pruned=pruned).items():
-        path = os.path.join(folder, "stim_%s.npy" % name)
-        np.save(path, np.asarray(arr))           # (np.save keeps Fortran order)
-        paths[name] = path
-    out["stim"] = _NpyStim(paths)
-    pre = static["prefit"]
-    if pre is not None and "modelResponse" in pre:
-        pre2 = pre.copy(deep=False)
-        path = os.path.join(folder, "prefitModelResponse.npy")
-        np.save(path, np.asarray(pre.modelResponse))
-        pre2.modelResponse = _NpyRef(path)
-        out["prefit"] = pre2
-    nested = static.get("nested")
-    if nested is not None and nested.get("prefit") is not None \
-            and "modelResponse" in nested["prefit"]:
-        pre2 = nested["prefit"].copy(deep=False)
-        path = os.path.join(folder, "nestedPrefitModelResponse.npy")
-        np.save(path, np.asarray(nested["prefit"].modelResponse))
-        pre2.modelResponse = _NpyRef(path)
-        out["nested"] = dict(nested, prefit=pre2)
-    return out
-
-
-@contextlib.contextmanager
-def _main_hidden():
-    """While worker processes start ('spawn'), keep them from importing the parent's main
-    script: an unguarded script would run again in every child (and the GUI's would load Qt
-    there), and a script that imports numpy would load it before the child's initializer sets
-    its BLAS threads (core/cpus.py worker_start). multiprocessing's spawn preparation reads
-    __main__'s __spec__ and __file__ when it starts a process: they are hidden meanwhile.
-    ProcessPoolExecutor starts its processes as tasks are submitted, so the submissions run
-    inside this (:meth:`FitPool._spawning`)."""
-    main = sys.modules.get("__main__")
-    saved = {}
-    if main is not None:
-        for attr in ("__spec__", "__file__"):
-            if hasattr(main, attr):
-                saved[attr] = getattr(main, attr)
-    try:
-        if main is not None:
-            main.__spec__ = None
-            if "__file__" in saved:
-                del main.__file__
-        yield
-    finally:
-        if main is not None:
-            for k, val in saved.items():
-                setattr(main, k, val)
-
-
-def _spawn_executor(n, static_file, blas_threads=1):
-    """A concurrent.futures ProcessPoolExecutor of ``n`` 'spawn' processes (started as tasks
-    are submitted). Each starts in core/cpus.py worker_start -- which sets its BLAS threads
-    (``blas_threads``; 0 or None: as inherited) in the process itself, before numpy is imported
-    there -- and then runs :func:`_worker_init`, named as a string so that this module (and
-    numpy) is imported only then. A process that dies breaks it: every pending task then raises
-    BrokenProcessPool."""
-    return _cf.ProcessPoolExecutor(
-        max_workers=n, mp_context=multiprocessing.get_context("spawn"),
-        initializer=cpus.worker_start,
-        initargs=(blas_threads, "%s:%s" % (__name__, _worker_init.__name__), static_file))
-
-
-def _end_processes(executor):
-    """Terminate an executor's processes now (Cancel, an error) and wait for them to end."""
-    terminate = getattr(executor, "terminate_workers", None)    # (Python 3.14)
-    procs = list((getattr(executor, "_processes", None) or {}).values())
-    executor.shutdown(wait=False, cancel_futures=True)
-    if terminate is not None:
-        try:
-            terminate()
-        except Exception:  # noqa: BLE001  (already shut down: the processes below are ended)
-            pass
-    for p in procs:
-        try:
-            if p.is_alive():
-                p.terminate()
-        except Exception:  # noqa: BLE001
-            pass
-    for p in procs:
-        try:
-            p.join(5)
-            if p.is_alive():
-                p.kill()
-                p.join(5)
-        except Exception:  # noqa: BLE001
-            pass
-
-
-class _Batch:
-    """The tasks of one :meth:`FitPool.submit` (a block of voxels) -- their futures, or with one
-    worker the tasks themselves, fitted when the batch is collected -- and their results as they
-    come in."""
-
-    def __init__(self, tasks, on_done, local):
-        self.tasks = list(tasks)
-        self.on_done = on_done
-        self.local = local                  # (one worker: fitted in the collecting thread)
-        self.results = [None] * len(self.tasks)
-        self.index = {}                     # future -> task number
-        self.pending = set()                # futures not taken in yet
-        # futures that failed while an earlier batch was collected (the first of them, in task
-        # order, raised as soon as this one's collect begins), and the broken pool submit found
-        self.failed = []
-        self.error = None
-
-
-class FitPool:
-    """The per-voxel fits of one scan: ``n_workers`` 'spawn' processes (a concurrent.futures
-    ProcessPoolExecutor) given the scan's static data -- the stimulus operator's arrays and the
-    prefit's model responses as memory-mapped files in a temporary folder -- and used for every
-    block, or -- one worker -- this thread. ``blas_threads`` (>= 1): the threads of each
-    process' BLAS library, which each process sets itself (core/cpus.py worker_start, its
-    initializer: :data:`BLAS_THREAD_VARIABLES` in its own environment before numpy is imported
-    there; this process' environment is never touched); one by default: the processes are the
-    parallelism -- with OpenBLAS (Linux; measured in the Claude sandbox, 4 CPUs) BLAS threads
-    on top of them made 4 workers ~10x slower, while on the user's Mac (Apple M1 Ultra,
-    Accelerate) pinned and default threads were within ~5 % for 1 to 20 workers --; 0 or None
-    leaves each process' environment as inherited. One worker fits in this thread with this
-    process' own BLAS threads (several by default on Linux: OpenBLAS starts one per CPU), so 1
-    against N workers could differ at rounding level wherever a BLAS result depends on its
-    thread count: OpenBLAS' float64 dot of 27,456 elements (a 143 x 192 frame's pixels)
-    differs between 1 and 4 threads, gemv and gemm at the fits' sizes did not, and the fits of
-    1, 2 and 3 workers in test_pool_gives_the_same_numbers came out equal also with OpenBLAS
-    unpinned in the test process (2026-12-03) -- the sandbox's test runs pin
-    OPENBLAS_NUM_THREADS=1 in every process, so they cannot show such a difference. :meth:`submit`
-    queues a block's tasks and returns at once, :meth:`collect` waits for them -- so the next
-    block's tasks can be queued before a block's results are taken in --; :meth:`run` does
-    both. A context manager: leaving it ends the processes and removes the folder (so does a
-    failure while it starts)."""
-
-    def __init__(self, static, n_workers, n_tasks_hint=None, *, blas_threads=1):
-        self.static = static
-        self.n_workers = int(n_workers)
-        self.blas_threads = blas_threads
-        self.executor = None
-        self.folder = None
-        self._n_processes = 0
-        self._open = []                     # batches submitted, not collected
-        if self.n_workers > 1 and (n_tasks_hint is None or n_tasks_hint > 1):
-            n = self.n_workers if n_tasks_hint is None else min(self.n_workers, n_tasks_hint)
-            try:
-                self.folder = tempfile.mkdtemp(prefix="mrpy_prf_")
-                static_file = os.path.join(self.folder, "static.pkl")
-                with open(static_file, "wb") as f:
-                    pickle.dump(_static_for_workers(static, self.folder), f,
-                                protocol=pickle.HIGHEST_PROTOCOL)
-                self.executor = _spawn_executor(n, static_file, blas_threads=blas_threads)
-                self._n_processes = n
-            except BaseException:
-                self.close(terminate=True)
-                raise
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close(terminate=exc[0] is not None)
-        return False
-
-    def close(self, terminate=False):
-        """End the processes -- at once with ``terminate``, else after their tasks --, remove
-        the temporary folder and let the static data go (``static``: None -- its prefits, with
-        the nested start two of them, 0.76 GB each with the GLMsingle library's full prefit at
-        1,244 frames, would stay alive with the pool object until the next scan's pool replaces
-        it). A pool is not used after it is closed."""
-        executor, self.executor = self.executor, None
-        self._open = []
-        self.static = None
-        try:
-            if executor is not None:
-                if terminate:
-                    _end_processes(executor)
-                else:
-                    executor.shutdown(wait=True)
-        finally:
-            if self.folder is not None:
-                shutil.rmtree(self.folder, ignore_errors=True)
-                self.folder = None
-
-    @contextlib.contextmanager
-    def _spawning(self):
-        """Around submissions: while the executor may still start processes -- it starts them
-        in submit, up to its number --, __main__ hidden (:func:`_main_hidden`); once all have
-        started, nothing. (The processes' BLAS threads are set by the processes themselves:
-        this process' environment is not touched.)"""
-        procs = getattr(self.executor, "_processes", None)
-        if isinstance(procs, dict) and len(procs) >= self._n_processes:
-            yield
-            return
-        with _main_hidden():
-            yield
-
-    def submit(self, tasks, *, on_done=None):
-        """Queue ``tasks`` (:func:`_fit_voxels`' tasks) on the processes and return at once:
-        the batch :meth:`collect` takes. ``on_done(k, result)`` as task k ends -- always in the
-        collecting thread, from :meth:`collect` of this batch or of an earlier one (whose last
-        tasks may end after this batch's first ones). With one worker the tasks are fitted when
-        the batch is collected. A pool found broken here (a worker died) is reported by
-        collect, where the batch's results were awaited."""
-        batch = _Batch(tasks, on_done, local=self.executor is None)
-        if batch.local:
-            return batch
-        try:
-            with self._spawning():
-                for k, task in enumerate(batch.tasks):
-                    f = self.executor.submit(_worker_fit, task)
-                    batch.index[f] = k
-                    batch.pending.add(f)
-        except _cf.process.BrokenProcessPool as e:
-            batch.error = e
-        self._open.append(batch)
-        return batch
-
-    def collect(self, batch, *, cancelled):
-        """The results of ``batch``'s tasks in their order, once all have ended. ``cancelled()``
-        is polled while waiting (a Cancel terminates the processes and raises
-        :class:`~mrpytools.core.jobs.Cancelled`); the ``on_done`` of every batch queued is
-        called as its tasks end. A worker's error in one of this batch's tasks is raised here:
-        at once when tasks of it failed while an earlier batch was collected (the first of
-        them in task order -- the order the tasks are dispatched in --, without waiting for
-        the batch's other tasks), else as it comes in; one in a later batch's task when that
-        batch is collected: whatever this batch's results lead to comes first, as when the
-        batches ran one after the other. A worker that died raises RuntimeError
-        (:data:`BROKEN_POOL_MESSAGE`). Either way the processes are terminated."""
-        if batch.local:
-            for k, task in enumerate(batch.tasks):
-                check_cancelled(cancelled)
-                batch.results[k] = _fit_voxels(self.static, task)
-                if batch.on_done is not None:
-                    batch.on_done(k, batch.results[k])
-            return batch.results
-        if self.executor is None:
-            raise RuntimeError("(pRF) FitPool.collect: the processes have been ended")
-        try:
-            if batch.error is not None:
-                raise batch.error
-            if batch.failed:                # (failed while an earlier batch was collected)
-                min(batch.failed, key=batch.index.get).result()
-            while batch.pending:
-                if cancelled():
-                    raise Cancelled()
-                watched = set().union(*(b.pending for b in self._open))
-                done, _ = _cf.wait(watched, timeout=0.1, return_when=_cf.FIRST_COMPLETED)
-                for b in list(self._open):
-                    for f in sorted(done & b.pending, key=b.index.get):
-                        b.pending.discard(f)
-                        if b is not batch and f.exception() is not None:
-                            b.failed.append(f)              # (raised by its own collect)
-                            continue
-                        k = b.index[f]
-                        b.results[k] = f.result()           # (this batch's error: raised)
-                        if b.on_done is not None:
-                            b.on_done(k, b.results[k])
-        except _cf.process.BrokenProcessPool as e:
-            self.close(terminate=True)
-            raise RuntimeError(BROKEN_POOL_MESSAGE) from e
-        except BaseException:
-            self.close(terminate=True)
-            raise
-        self._open.remove(batch)
-        return batch.results
-
-    def run(self, tasks, *, cancelled, on_done=None):
-        """The results of ``tasks`` (:func:`_fit_voxels`' tasks) in their order:
-        :meth:`submit`, then :meth:`collect` (Cancel, a worker's error, a dead worker: the
-        processes terminated)."""
-        try:
-            batch = self.submit(tasks, on_done=on_done)
-        except BaseException:
-            self.close(terminate=True)
-            raise
-        return self.collect(batch, cancelled=cancelled)
-
-
-def fit_pool(static, tasks, n_workers, *, cancelled, on_done=None):
-    """:class:`FitPool` for one list of tasks (the processes end when it returns)."""
-    with FitPool(static, n_workers, len(tasks)) as pool:
-        return pool.run(tasks, cancelled=cancelled, on_done=on_done)
-
-
 class _ScanMessages:
     """What compute says for one scan (the job's Messages): pRFFit's scan-length warning, which
     every voxel's call gives -- the workers' too --, once per text."""
@@ -2072,8 +1628,9 @@ class _ScanMessages:
 def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages, hrf_index=None,
                fitted=None):
     """The canonical model after a block (pRF.m:264-289, MATLAB's ``global canonIdx`` in
-    ``state['canonIdx']``): pRFFit's getModelResponse on voxel canonIdx; when that fails, the
-    next voxels until one gives a fit. Returns the canonical (MatStruct) or None. ``hrf_index``
+    ``state['canonIdx']``): pRFFit's getModelResponse on voxel canonIdx -- with the scan's static
+    data ``static`` (pool.FitStatic) --; when that fails, the next voxels until one gives a fit.
+    Returns the canonical (MatStruct) or None. ``hrf_index``
     (hrfType 'GLMsingle library': the scan's voxels' hrfIndex, NaN where none) gives the call
     the HRF of the voxel tried, which getModelResponse with the library needs: the canonical is
     then that voxel's kernel as pRFFit keeps it (the response it convolves with, sampled at the
@@ -2110,13 +1667,13 @@ def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages, hrf
         # (the library: the HRF of the voxel tried -- finite: model() calls only then)
         hrf = {} if hrf_index is None else {"hrfIndex": float(hrf_index[idx])}
         return pRFFit(None, sj.scan, float(x[idx]), float(y[idx]), float(z[idx]),
-                      params=p.reshape(1, -1), stim=static["stim"],
-                      concatInfo=static["concatInfo"], prefit=static["prefit"],
-                      fitTypeParams=static["fitTypeParams"], dispIndex=float(n),
+                      params=p.reshape(1, -1), stim=static.stim,
+                      concatInfo=static.concat_info, prefit=static.prefit,
+                      fitTypeParams=static.fit_type_params, dispIndex=float(n),
                       dispN=float(n), framePeriod=sj.frame_period, junkFrames=sj.junk_frames,
-                      paramsInfo=static["paramsInfo"], getModelResponse=1,
-                      tSeries=ts_of(idx), matlab=job.matlab, model=static.get("model"),
-                      literal_power=static.get("literalPower"), double=static.get("double"),
+                      paramsInfo=static.params_info, getModelResponse=1,
+                      tSeries=ts_of(idx), matlab=job.matlab, model=static.model,
+                      literal_power=static.literal_power, double=static.double,
                       disp=messages.disp, warn=messages.warn, **hrf)
 
     if state.get("canonIdx") is None:
@@ -2178,293 +1735,294 @@ def _clear_fit_caches():
         clear()
 
 
+@dataclass(eq=False)
+class _Run:
+    """What :func:`compute_prf` keeps across a run's scans: the job, the voxels' fitTypeParams
+    (:func:`_compute_fit_params`), the fits' precision (fit.fit_in_double), the stage's
+    ``progress`` and ``cancelled``, the voxels of all scans (``total``) and of the scans done
+    (``done_before``: progress counts them), MATLAB's ``global canonIdx`` (``state``: cleared
+    once per run) and whether the run said how many processes it fits with."""
+    job: Any
+    fit_params: Any
+    double: bool
+    progress: Any
+    cancelled: Any
+    total: int
+    done_before: int = 0
+    state: dict = field(default_factory=lambda: {"canonIdx": None})
+    said_workers: bool = False
+
+
+@dataclass(eq=False)
+class _ScanFits:
+    """One scan's fits as they come in (:func:`_fit_blocks`): its job entry ``sj``, its static
+    data (pool.FitStatic), its messages (:class:`_ScanMessages`), the voxels' coordinates
+    ``x``, ``y``, ``z`` (reordered in place block by block: loadROITSeries' order), what each fit
+    fills -- ``raw_params`` (nParams x voxels), ``r`` (voxels x runs), ``vals`` (the overlays'
+    values, with the nested start nestedStartWon), ``lin_all`` (each block's linear coordinates)
+    --, the scan's models.Model (its overlays' values) and when its fits began (``t0``)."""
+    sj: Any
+    static: Any
+    say: Any
+    x: np.ndarray
+    y: np.ndarray
+    z: np.ndarray
+    n_params: int
+    n_runs: int
+    raw_params: np.ndarray
+    r: np.ndarray
+    vals: dict
+    model: Any
+    t0: float
+    lin_all: list = field(default_factory=list)
+
+    @property
+    def n(self) -> int:
+        return int(self.x.size)
+
+
 def compute_prf(job, progress, cancelled):
-    """pRF's compute stage: per scan the stimulus operator (models.prepare_stim, once: in double
-    for 'levenberg-marquardt', fit.fit_in_double), pRFFit's first call (returnPrefit; Cancel is
-    polled while the prefit computes), the voxels in blocks of :data:`BLOCK_SIZE` -- in
-    loadROITSeries' order, their time series read from the file -- fitted by pRFFit in a
-    :class:`FitPool`, the canonical model after each block. Every pRFFit call gets the
-    paramsInfo prepare made (no dialog) and dispFit off. Never touches ``mlr``, a view or Qt.
-    With hrfType 'GLMsingle library' (in fitTypeParams, which every call gets) the first call's
-    prefit is the joint one (HRFs x grid points x frames, float32: the workers memory-map it as
-    the canonical prefit), each voxel's hrfIndex comes back with its fit, and each scan's d gets
-    ``hrfIndex`` and ``hrfLibrary`` (:func:`hrf_library_record`). Returns a :class:`PRFResult`."""
-    from . import models as M
-    from .fit import fit_in_double, nested_fit_type_params, pRFFit
-    GAUSSIAN_MODEL = M.GAUSSIAN_MODEL
-    msgs = job.messages
+    """pRF's compute stage: per scan (:func:`_fit_scan`) the stimulus operator
+    (models.prepare_stim, once: in double for 'levenberg-marquardt', fit.fit_in_double), pRFFit's
+    first call (pool.first_call: returnPrefit; Cancel is polled while the prefit computes), the
+    voxels in blocks of :data:`BLOCK_SIZE` -- in loadROITSeries' order, their time series read
+    from the file -- fitted by pRFFit in a pool.FitPool (pool.fit_voxels), the canonical model
+    after each block. Every pRFFit call gets the paramsInfo prepare made (no dialog) and dispFit
+    off. Never touches ``mlr``, a view or Qt. With hrfType 'GLMsingle library' (in fitTypeParams,
+    which every call gets) the first call's prefit is the joint one (HRFs x grid points x frames,
+    float32: the workers memory-map it as the canonical prefit), each voxel's hrfIndex comes back
+    with its fit, and each scan's d gets ``hrfIndex`` and ``hrfLibrary``
+    (:func:`hrf_library_record`). Returns a :class:`PRFResult`."""
+    from .fit import fit_in_double
     fit_params = _compute_fit_params(job.params)
     result = PRFResult(job)
-    state: dict = {"canonIdx": None}             # clear global canonIdx
-    total = sum(sj.x.size for sj in job.scans)
-    done_before = 0
-    double = bool(fit_in_double(fit_params, matlab=job.matlab))
-    said_workers = False
+    run = _Run(job=job, fit_params=fit_params,
+               double=bool(fit_in_double(fit_params, matlab=job.matlab)), progress=progress,
+               cancelled=cancelled, total=sum(sj.x.size for sj in job.scans))
     try:
         for sj in job.scans:
             check_cancelled(cancelled)
-            t_scan = time.time()
-            say = _ScanMessages(msgs)
-            op = M.prepare_stim(sj.stim, double=double)
-
-            def prefit_progress(fraction=None, text=None):
-                check_cancelled(cancelled)             # (Cancel during the prefit)
-                progress(None, "(pRFFit) Computing prefit model responses")
-
-            # pRF.m's first call passes no concatInfo: pRFFit makes its own, as prepare did
-            # (concatInfoIsOwn: isConcat kept -- false for a scan that is no concatenation)
-            first = pRFFit(None, sj.scan, [], [], [], stim=op, concatInfo=sj.concat_info,
-                           concatInfoIsOwn=True, fitTypeParams=fit_params, returnPrefit=True,
-                           framePeriod=sj.frame_period, junkFrames=sj.junk_frames,
-                           paramsInfo=sj.params_info, matlab=job.matlab, model=sj.model,
-                           literal_power=job.literal_power, double=double,
-                           disp=say.disp, warn=say.warn, progress=prefit_progress)
-            if first is None:
+            got = _fit_scan(sj, run)
+            if got is None:
                 result.aborted = True
                 return result
-            # (the port's own nested start: the circular Gaussian's own first call -- its prefit,
-            # with the library the joint one -- once per scan, for the voxels' Gaussian fits)
-            nested = None
-            if sj.nested and not bool(_num(_get(fit_params, "prefitOnly"), 0)):
-                gftp = nested_fit_type_params(fit_params, sj.model)
-                msgs.disp("(pRF) Nested start: computing the circular Gaussian's prefit for scan "
-                          "%i" % sj.scan)
-                gfirst = pRFFit(None, sj.scan, [], [], [], stim=op, concatInfo=sj.concat_info,
-                                concatInfoIsOwn=True, fitTypeParams=gftp, returnPrefit=True,
-                                framePeriod=sj.frame_period, junkFrames=sj.junk_frames,
-                                paramsInfo=sj.nested_params_info, matlab=job.matlab,
-                                model=GAUSSIAN_MODEL, literal_power=job.literal_power,
-                                double=double, disp=say.disp, warn=say.warn,
-                                progress=prefit_progress)
-                if gfirst is None:
-                    result.aborted = True
-                    return result
-                nested = {"fitTypeParams": gftp, "prefit": gfirst.prefit,
-                          "paramsInfo": gfirst.paramsInfo, "concatInfo": gfirst.concatInfo,
-                          "model": GAUSSIAN_MODEL}
-                del gfirst
-            x, y, z = sj.x.copy(), sj.y.copy(), sj.z.copy()
-            n = x.size
-            d = MatStruct()
-            d.ver = float(PRF_VERSION)
-            d.linearCoords = np.zeros((1, 0))
-            d.params = None
-            d.stim = _stim_cell(first.stim)
-            d.stimX = first.stimX
-            d.stimY = first.stimY
-            d.stimT = first.stimT
-            concat_info = first.concatInfo
-            d.concatInfo = concat_info
-            prefit = first.prefit
-            params_info = first.paramsInfo
-            d.paramsInfo = params_info
-            n_params = int(_num(first.nParams))
-            n_runs = int(_num(concat_info.n))
-            raw_params = np.full((n_params, n), np.nan)
-            r = np.full((n, n_runs), np.nan)
-            # (pRF.m's four overlays, the scan's model's own -- pRF_elliptical's shape -- and,
-            # with the GLMsingle library, hrfIndex)
-            library = _library(job.params)
-            vals = {name: np.full(n, np.nan)
-                    for name in overlay_names(_scan_model(job, sj), hrf_type_of(job.params))}
-            if nested is not None:
-                vals[NESTED_WON_FIELD] = np.full(n, np.nan)     # (d's, not an overlay)
-            fit = fit_params
-            algorithm = "prefit-only" if bool(_num(_get(fit, "prefitOnly"), 0)) else \
-                str(_get(fit, "algorithm", ""))
-            if not said_workers:                      # (mrPyTools' own line, once per run)
-                msgs.disp(_workers_text(job.n_workers))
-                said_workers = True
-            msgs.disp(_header())
-            msgs.disp("(pRF) Scan %s:%i (restrict %s) running on %i processor(s)"
-                      % (job.group_name, sj.scan, job.params.restrict, job.n_workers))
-            msgs.disp("(pRF) Computing %s fits using %s for %i voxels"
-                      % (_get(fit, "rfType", ""), algorithm, n))
-            msgs.disp(_header())
-            # (the workers get the model, its power, the fit's precision and the objective as
-            # values: the module switches models.DOG_CSS_LITERAL_POWER, fit.MATLAB_LM_SINGLE
-            # and fit.LEAN_OBJECTIVE, read here and in prepare, do not reach a spawned process)
-            static = {"scan": sj.scan, "groupName": job.group_name, "stim": op,
-                      "concatInfo": concat_info, "prefit": prefit, "fitTypeParams": fit_params,
-                      "n": n, "framePeriod": sj.frame_period, "junkFrames": sj.junk_frames,
-                      "paramsInfo": params_info, "matlab": job.matlab, "model": sj.model,
-                      "literalPower": bool(job.literal_power), "double": double,
-                      "lean": bool(job.lean)}
-            if nested is not None:
-                static["nested"] = nested
-            lin_all = []
-            t0 = time.time()
-            n_tasks = -(-min(n, BLOCK_SIZE) // CHUNK_VOXELS)
-            check_cancelled(cancelled)                # (before the processes start)
-            pool = FitPool(static, job.n_workers, n_tasks)
-            try:
-                canonical = _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs,
-                                        raw_params, r, vals, lin_all, state, say, progress,
-                                        cancelled, done_before, total, t0)
-            except BaseException:
-                pool.close(terminate=True)
-                raise
-            pool.close()
-            d.linearCoords = np.hstack(lin_all).reshape(1, -1) if lin_all else np.zeros((1, 0))
-            d.params = raw_params
-            d.r = r
-            d.canonicalModel = canonical
-            if library:
-                # (mrPyTools' own fields: each voxel's library HRF, in d.params' order -- the
-                # hrfIndex overlay's values --, and what reproduces the 20 kernels)
-                d.hrfIndex = np.array(vals[HRF_INDEX_OVERLAY], dtype=float).reshape(1, -1)
-                d.hrfLibrary = hrf_library_record(d.stimT)
-            if nested is not None:
-                # (mrPyTools' own field: which start's end each voxel's fit kept, d.params' order)
-                d[NESTED_WON_FIELD] = np.array(vals.pop(NESTED_WON_FIELD),
-                                               dtype=float).reshape(1, -1)
-            # (the scan's prefits -- the model's and the nested start's Gaussian's, 0.76 GB each
-            # with the library's full prefit on 1,244 frames -- and its stimulus operator let go
-            # before the next scan's are computed: the pool's static data went with its close)
-            del nested, static, first, prefit, op
-            result.scans[sj.scan] = {"x": x, "y": y, "z": z, "vals": vals, "d": d,
-                                     "dims": sj.scan_dims}
-            msgs.disp("(pRF) Fitting for %s:%i took in total: %s"
-                      % (job.group_name, sj.scan, elapsed_text(time.time() - t_scan)))
-            done_before += n
+            result.scans[sj.scan] = got
     finally:
         _clear_fit_caches()
     return result
 
 
-@dataclass(eq=False)
-class _Block:
-    """One block of a scan's voxels, read ahead (:func:`_fit_blocks`): its place among the
-    scan's voxels, its coordinates in loadROITSeries' order -- copies: x, y, z themselves are
-    reordered at the block's turn --, its time series, its tasks and the batch they were queued
-    as; or the error reading or queueing it raised, raised at the block's turn (where the block
-    used to be read)."""
-    start: int
-    end: int
-    x: Any = None
-    y: Any = None
-    z: Any = None
-    ts: Any = None
-    tasks: Any = None
-    batch: Any = None
-    error: Any = None
+def _fit_scan(sj, run):
+    """One scan of :func:`compute_prf` (pRF.m's loop body): the stimulus operator, pRFFit's first
+    call -- with the port's own nested start the circular Gaussian's too, its prefit computed once
+    for the voxels' Gaussian fits --, d's fields from it, MATLAB's messages, the scan's static
+    data (pool.FitStatic: the workers get every choice as a value -- the model, pRF_DoG_CSS's
+    power, the fit's precision, the objective -- and every module switch a fit reads, its
+    snapshot), the voxels fitted in a pool.FitPool (:func:`_fit_blocks`), d's fits. Returns the
+    scan's result (``x``, ``y``, ``z`` in d's order, the overlays' ``vals``, ``d``, ``dims``, and
+    ``provenance``: the scan's record, :func:`provenance_record` of its FitStatic), or
+    None: a first call gave nothing (MATLAB's pRF returns before installing)."""
+    from . import models as M
+    from .fit import nested_fit_type_params
+    job, fit_params, double, cancelled = run.job, run.fit_params, run.double, run.cancelled
+    msgs = job.messages
+    t_scan = time.time()
+    say = _ScanMessages(msgs)
+    op = M.prepare_stim(sj.stim, double=double)
 
+    def prefit_progress(fraction=None, text=None):
+        check_cancelled(cancelled)             # (Cancel during the prefit)
+        run.progress(None, "(pRFFit) Computing prefit model responses")
 
-def _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params, r, vals,
-                lin_all, state, msgs, progress, cancelled, done_before, total, t0):
-    """pRF.m's block loop for one scan (fills raw_params, r, vals, lin_all; x, y, z reordered
-    in place as loadROITSeries returns each block). Returns the last block's canonical model.
-
-    The processes never wait for a block's turn: block k+1 is read ahead -- its coordinates
-    sorted into copies, its time series read, its tasks queued (:meth:`FitPool.submit`) --
-    before block k's results are collected, one block ahead (two blocks' time series in memory
-    at most). What shows happens in the old order all the same: block k's results put in, the
-    workers' messages in task order, 'Fitting %i voxels took', the canonical model after block
-    k -- whose search reads x, y, z and raw_params of voxels outside the block, of later blocks
-    in their order before sorting --, and only then block k+1's turn: x, y, z reordered, its
-    linear coordinates, its NaN and '% done' messages. Progress counts every voxel whose fit
-    ended, whatever its block. The overlay values come from the scan's model (:func:`_put_in`)."""
-    fitted = [0]
+    # pRF.m's first call passes no concatInfo: pRFFit makes its own, as prepare did
+    # (concatInfoIsOwn: isConcat kept -- false for a scan that is no concatenation)
+    first = first_call(op, sj.concat_info, fit_params, sj.params_info, scan=sj.scan,
+                       frame_period=sj.frame_period, junk_frames=sj.junk_frames,
+                       matlab=job.matlab, model=sj.model, literal_power=job.literal_power,
+                       double=double, disp=say.disp, warn=say.warn, progress=prefit_progress)
+    if first is None:
+        return None
+    # (the port's own nested start: the circular Gaussian's own first call -- its prefit,
+    # with the library the joint one -- once per scan, for the voxels' Gaussian fits)
+    nested = None
+    if sj.nested and not bool(_num(_get(fit_params, "prefitOnly"), 0)):
+        gftp = nested_fit_type_params(fit_params, sj.model)
+        msgs.disp("(pRF) Nested start: computing the circular Gaussian's prefit for scan "
+                  "%i" % sj.scan)
+        gfirst = first_call(op, sj.concat_info, gftp, sj.nested_params_info, scan=sj.scan,
+                            frame_period=sj.frame_period, junk_frames=sj.junk_frames,
+                            matlab=job.matlab, model=M.GAUSSIAN_MODEL,
+                            literal_power=job.literal_power, double=double, disp=say.disp,
+                            warn=say.warn, progress=prefit_progress)
+        if gfirst is None:
+            return None
+        nested = NestedGaussian(gftp, gfirst.prefit, gfirst.paramsInfo, gfirst.concatInfo,
+                                M.GAUSSIAN_MODEL)
+        del gfirst
+    x, y, z = sj.x.copy(), sj.y.copy(), sj.z.copy()
+    n = x.size
+    d = MatStruct()
+    d.ver = float(PRF_VERSION)
+    d.linearCoords = np.zeros((1, 0))
+    d.params = None
+    d.stim = _stim_cell(first.stim)
+    d.stimX = first.stimX
+    d.stimY = first.stimY
+    d.stimT = first.stimT
+    concat_info = first.concatInfo
+    d.concatInfo = concat_info
+    params_info = first.paramsInfo
+    d.paramsInfo = params_info
+    n_params = int(_num(first.nParams))
+    n_runs = int(_num(concat_info.n))
+    # (pRF.m's four overlays, the scan's model's own -- pRF_elliptical's shape -- and,
+    # with the GLMsingle library, hrfIndex)
+    library = _library(job.params)
     model = _scan_model(job, sj)
+    vals = {name: np.full(n, np.nan) for name in overlay_names(model, hrf_type_of(job.params))}
+    if nested is not None:
+        vals[NESTED_WON_FIELD] = np.full(n, np.nan)     # (d's, not an overlay)
+    algorithm = "prefit-only" if bool(_num(_get(fit_params, "prefitOnly"), 0)) else \
+        str(_get(fit_params, "algorithm", ""))
+    if not run.said_workers:                      # (mrPyTools' own line, once per run)
+        msgs.disp(_workers_text(job.n_workers))
+        run.said_workers = True
+    msgs.disp(_header())
+    msgs.disp("(pRF) Scan %s:%i (restrict %s) running on %i processor(s)"
+              % (job.group_name, sj.scan, job.params.restrict, job.n_workers))
+    msgs.disp("(pRF) Computing %s fits using %s for %i voxels"
+              % (_get(fit_params, "rfType", ""), algorithm, n))
+    msgs.disp(_header())
+    static = FitStatic(stim=op, concat_info=concat_info, prefit=first.prefit,
+                       params_info=params_info, fit_type_params=fit_params,
+                       frame_period=sj.frame_period, junk_frames=sj.junk_frames, scan=sj.scan,
+                       group_name=job.group_name, n=n, matlab=job.matlab, model=sj.model,
+                       literal_power=bool(job.literal_power), double=double,
+                       lean=bool(job.lean), nested=nested)
+    fits = _ScanFits(sj=sj, static=static, say=say, x=x, y=y, z=z, n_params=n_params,
+                     n_runs=n_runs, raw_params=np.full((n_params, n), np.nan),
+                     r=np.full((n, n_runs), np.nan), vals=vals, model=model, t0=time.time())
+    check_cancelled(cancelled)                # (before the processes start)
+    pool = FitPool(static, job.n_workers, _first_tasks(n))
+    try:
+        canonical = _fit_blocks(fits, pool, run)
+    except BaseException:
+        pool.close(terminate=True)
+        raise
+    pool.close()
+    d.linearCoords = np.hstack(fits.lin_all).reshape(1, -1) if fits.lin_all else \
+        np.zeros((1, 0))
+    d.params = fits.raw_params
+    d.r = fits.r
+    d.canonicalModel = canonical
+    if library:
+        # (mrPyTools' own fields: each voxel's library HRF, in d.params' order -- the
+        # hrfIndex overlay's values --, and what reproduces the 20 kernels)
+        d.hrfIndex = np.array(vals[HRF_INDEX_OVERLAY], dtype=float).reshape(1, -1)
+        d.hrfLibrary = hrf_library_record(d.stimT)
+    if nested is not None:
+        # (mrPyTools' own field: which start's end each voxel's fit kept, d.params' order)
+        d[NESTED_WON_FIELD] = np.array(vals.pop(NESTED_WON_FIELD),
+                                       dtype=float).reshape(1, -1)
+    # (the scan's provenance record -- the settings its fits used, from its FitStatic: its
+    # resolved choices and its snapshot --, for its d: install_prf)
+    record = provenance_record(static)
+    # (the scan's prefits -- the model's and the nested start's Gaussian's, 0.76 GB each
+    # with the library's full prefit on 1,244 frames -- and its stimulus operator let go
+    # before the next scan's are computed: the pool's static data went with its close)
+    del nested, static, fits, first, op, pool
+    out = {"x": x, "y": y, "z": z, "vals": vals, "d": d, "dims": sj.scan_dims,
+           "provenance": record}
+    msgs.disp("(pRF) Fitting for %s:%i took in total: %s"
+              % (job.group_name, sj.scan, elapsed_text(time.time() - t_scan)))
+    run.done_before += n
+    return out
 
-    def on_done(k, _res, tasks):
-        fitted[0] += len(tasks[k][0])
-        progress((done_before + fitted[0]) / max(total, 1),
-                 "(pRF) Fitting scan %i: %i of %i voxels" % (sj.scan, fitted[0], n))
 
-    def read_ahead(start):
-        check_cancelled(cancelled)                  # (Cancel acts at once: not kept)
-        blk = _Block(start, min(start + BLOCK_SIZE, n))
-        try:
-            sl = slice(blk.start, blk.end)
-            order = loadroitseries_order(x[sl], y[sl], z[sl])
-            blk.x, blk.y, blk.z = x[sl][order], y[sl][order], z[sl][order]
-            blk.ts = read_voxels(sj.tseries_path, blk.x, blk.y, blk.z)
-            idx = np.arange(blk.start, blk.end)
-            blk.tasks = []
-            for c in range(0, idx.size, CHUNK_VOXELS):
-                sel = slice(c, min(c + CHUNK_VOXELS, idx.size))
-                blk.tasks.append((idx[sel], blk.x[sel], blk.y[sel], blk.z[sel], blk.ts[sel]))
-            blk.batch = pool.submit(blk.tasks, on_done=lambda k, res, tasks=blk.tasks:
-                                    on_done(k, res, tasks))
-        except Exception as e:  # noqa: BLE001  (raised at the block's turn)
-            blk.error = e
-        return blk
+def _fit_blocks(fits, pool, run):
+    """pRF.m's block loop for one scan (``fits``: :class:`_ScanFits`; ``pool``: its
+    pool.FitPool; ``run``: :class:`_Run`) -- pool.fit_voxels with blocks of :data:`BLOCK_SIZE`,
+    :data:`CHUNK_VOXELS` voxels a task, each block's coordinates in loadROITSeries' order
+    (:func:`loadroitseries_order`) and its time series read from the file (:func:`read_voxels`):
+    fills fits.raw_params, r, vals and lin_all; fits.x, y, z reordered in place as
+    loadROITSeries returns each block. Returns the last block's canonical model.
 
-    canonical = None
-    ahead = read_ahead(0) if n else None
-    for block_start in range(0, n, BLOCK_SIZE):
-        check_cancelled(cancelled)
-        blk, ahead = ahead, None
-        if blk.error is not None:
-            raise blk.error
-        block_end = blk.end
-        x[block_start:block_end] = blk.x
-        y[block_start:block_end] = blk.y
-        z[block_start:block_end] = blk.z
-        ts = blk.ts
+    The processes never wait for a block's turn: block k+1 is read ahead and its tasks queued
+    before block k's results are collected (pool.fit_voxels; two blocks' time series in memory
+    at most). What shows happens in the old order all the same: at block k's turn its NaN
+    message (loadROITSeries'), its linear coordinates and its '% done'; once collected, its
+    results put in -- the workers' messages in task order (:func:`_put_in`) --, 'Fitting %i
+    voxels took', the canonical model after block k -- whose search reads x, y, z and
+    raw_params of voxels outside the block, of later blocks in their order before sorting --;
+    and only then block k+1's turn. Progress counts every voxel whose fit ended, whatever its
+    block. The overlay values come from the scan's model (:func:`_put_in`)."""
+    job, sj, msgs, n = run.job, fits.sj, fits.say, fits.n
+    x, y, z = fits.x, fits.y, fits.z
+    canonical = [None]
+
+    def on_fitted(count):
+        run.progress((run.done_before + count) / max(run.total, 1),
+                     "(pRF) Fitting scan %i: %i of %i voxels" % (sj.scan, count, n))
+
+    def on_turn(blk):
+        ts = blk.series
         nan_vox = np.isnan(ts).any(axis=1)
         if nan_vox.any():
             msgs.disp("(loadROITSeries) %s %s:%i has %i/%i (%0.2f%%) voxels with NaNs in "
                       "timeseries" % ("ROI", job.group_name, sj.scan, int(nan_vox.sum()),
                                       ts.shape[0], 100 * nan_vox.sum() / ts.shape[0]))
-        dims = sj.scan_dims
-        lin_all.append(_mr_sub2ind(dims, blk.x, blk.y, blk.z))
-        if block_start != 0:
-            el = time.time() - t0
+        fits.lin_all.append(_mr_sub2ind(sj.scan_dims, blk.x, blk.y, blk.z))
+        if blk.start != 0:
+            el = time.time() - fits.t0
             msgs.disp(_header("(pRF) %0.1f%% done in %s (Estimated time remaining: %s)" % (
-                100 * (block_start + 1) / n, elapsed_text(el),
-                elapsed_text(el * n / (block_start + 1) - el))))
-        if block_end < n:
-            ahead = read_ahead(block_end)           # (queued before this block is collected)
-        results = pool.collect(blk.batch, cancelled=cancelled)
-        _put_in(blk.tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=model)
+                100 * (blk.start + 1) / n, elapsed_text(el),
+                elapsed_text(el * n / (blk.start + 1) - el))))
+
+    def on_results(blk, results):
+        _put_in(blk.tasks, results, msgs, fits.vals, fits.raw_params, fits.r, fits.n_params,
+                fits.n_runs, model=fits.model)
         msgs.disp(_header())
-        msgs.disp("(pRF) Fitting %i voxels took %s." % (n, elapsed_text(time.time() - t0)))
+        msgs.disp("(pRF) Fitting %i voxels took %s." % (n, elapsed_text(time.time() - fits.t0)))
         msgs.disp(_header())
-        block_ts = {int(i): ts[k] for k, i in enumerate(range(block_start, block_end))}
+        block_ts = {int(i): blk.series[k] for k, i in enumerate(range(blk.start, blk.end))}
 
         def ts_of(i, block_ts=block_ts, path=sj.tseries_path):
             if i in block_ts:
                 return np.asarray(block_ts[i], dtype=float).reshape(-1, 1)
             return read_voxels(path, x[i:i + 1], y[i:i + 1], z[i:i + 1]).reshape(-1, 1)
 
-        canonical = _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, msgs,
-                               hrf_index=vals.get(HRF_INDEX_OVERLAY), fitted=block_end)
-        del blk, ts, results, block_ts, ts_of       # (this block's time series let go)
-    return canonical
+        canonical[0] = _canonical(job, sj, run.state, x, y, z, fits.raw_params, ts_of,
+                                  fits.static, msgs, hrf_index=fits.vals.get(HRF_INDEX_OVERLAY),
+                                  fitted=blk.end)
+
+    fit_voxels(pool, x, y, z, lambda bx, by, bz: read_voxels(sj.tseries_path, bx, by, bz),
+               cancelled=run.cancelled, block_size=BLOCK_SIZE, chunk=CHUNK_VOXELS,
+               order=loadroitseries_order, on_fitted=on_fitted, on_turn=on_turn,
+               on_results=on_results)
+    return canonical[0]
 
 
 def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=None):
     """A block's results taken in, in task order: each task's worker messages, then its voxels'
-    overlay values, parameters and r (a voxel whose fit gave nothing stays NaN). r2, polarAngle
-    and eccentricity as the fit gives them; rfHalfWidth and the model's own overlays from
+    per-voxel values (fields.py PER_VOXEL_FIELDS: fields.fit_values), parameters and r (a voxel
+    whose fit gave nothing stays NaN) -- each voxel's result a pool.VoxelFit. r2, polarAngle and
+    eccentricity as the fit gives them; rfHalfWidth and the model's own overlays from
     ``model.overlay_values`` of the fit's (canonical) parameters and polarAngle -- for the model
     files params[2], the fit's std that pRF.m stores (the same double); pRF_elliptical's
     equal-area SD, sigmaRatio, theta, radialDeviation. ``model`` None: the fit's std. A library
-    fit's hrfIndex (its result's seventh value) into ``vals``' :data:`HRF_INDEX_OVERLAY` (a run
-    with hrfType 'GLMsingle library' has it); a nested start's nestedStartWon (its eighth value)
-    into ``vals``' :data:`NESTED_WON_FIELD` (a run with the nested start has it: d's, not an
-    overlay)."""
+    fit's hrfIndex into ``vals``' :data:`HRF_INDEX_OVERLAY` (a run with hrfType 'GLMsingle
+    library' has it); a nested start's nestedStartWon into ``vals``' :data:`NESTED_WON_FIELD` (a
+    run with the nested start has it: d's, not an overlay) -- each where ``vals`` has it."""
     for task, (res, task_msgs) in zip(tasks, results):
         for kind, m in task_msgs:
             (msgs.warn if kind == "warn" else msgs.disp)(m)
         for i, one in zip(task[0], res):
             if one is None:
                 continue
-            r2, pa, ecc, std, p, rr = one[:6]
-            vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i] = r2, pa, ecc
-            if model is None:
-                vals["rfHalfWidth"][i] = std
-            else:
-                for name, value in model.overlay_values(p, pa).items():
-                    vals[name][i] = value
-            if len(one) > 6 and HRF_INDEX_OVERLAY in vals:
-                vals[HRF_INDEX_OVERLAY][i] = one[6]
-            if len(one) > 7 and NESTED_WON_FIELD in vals:
-                vals[NESTED_WON_FIELD][i] = one[7]
-            raw_params[:, i] = p[:n_params]
-            r[i, :] = rr[:n_runs]
+            for name, value in FLD.fit_values(one, model, vals).items():
+                vals[name][i] = value
+            raw_params[:, i] = one.params[:n_params]
+            r[i, :] = one.r[:n_runs]
 
 
 def prf_overlays(group_name, n_scans, date, extra=()):
@@ -2511,13 +2069,13 @@ def prf_overlays(group_name, n_scans, date, extra=()):
     hw.colormap = mlab.pink(256)
     out = [r2, pa, ecc, hw]
     for name in extra:
-        rng, clip, cmap = _extra_spec(name)
+        rng, clip, cmap = _overlay_spec(name)
         o = r2.copy(deep=False)
         o.name = name
         o.range = np.array([list(rng)], dtype=float)
         o.clip = np.array([list(clip)], dtype=float)
         o.colormapType = "normal"
-        o.colormap = (_COLORMAPS.get(cmap) or getattr(mlab, cmap))(256)
+        o.colormap = cmap
         out.append(o)
     return out
 
@@ -2525,7 +2083,11 @@ def prf_overlays(group_name, n_scans, date, extra=()):
 def install_prf(v, result):
     """pRF's install stage (GUI thread): the view on the job's group, the analysis struct and its
     overlays (viewSet newAnalysis: pRF.m's four, the scans' model's own and -- hrfType
-    'GLMsingle library' -- hrfIndex, :func:`overlay_names`), its merge function registered when
+    'GLMsingle library' -- hrfIndex, :func:`overlay_names`; each overlay's voxels outside the fits
+    its fields.py fill, NaN), its params the job's, each scan's d with its provenance records last
+    (core/provenance.py ``d.mrpytoolsProvenance``: a continued run's -- the job's
+    ``records_before`` -- then the scan's own, made from its pool.FitStatic in compute:
+    :func:`provenance_record`), its merge function registered when
     nothing registered it (:func:`ensure_merge_function`: a script without the pRFv2 plugin),
     saveAnalysis -- Merge for a continued analysis, without
     touching the overwritePolicy preference; a merge pRFMergeParams refuses (the file holds
@@ -2536,7 +2098,7 @@ def install_prf(v, result):
     job = result.job
     if result.aborted:
         return None
-    params = job.params
+    params = job.params.copy(deep=False)
     group_num = int(view_get(v, "groupNum", job.group_name))
     if group_num != int(view_get(v, "curGroup")):
         view_set(v, "curGroup", group_num)
@@ -2556,7 +2118,7 @@ def install_prf(v, result):
         this = MatStruct()
         this.scanNum = float(scan)
         for o in overlays:
-            data = np.full(dims, np.nan)
+            data = np.full(dims, FLD.fill_value(o.name))
             data[xi, yi, zi] = sres["vals"][o.name]
             cell = o.data.copy()
             cell[0, scan - 1] = data
@@ -2564,7 +2126,10 @@ def install_prf(v, result):
             pc = o.params.copy()
             pc[0, scan - 1] = this
             o.params = pc
-        dcell[scan - 1] = sres["d"]
+        # (the scan's provenance records, its d's last field: those of the analysis a continued
+        # run continues, then the scan's own)
+        dcell[scan - 1] = PV.with_records(sres["d"], PV.join_records(
+            job.records_before.get(scan, ()), [sres["provenance"]]))
     a = MatStruct()
     a.name = params.saveName
     a.type = "pRFAnal"

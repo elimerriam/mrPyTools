@@ -66,8 +66,8 @@ from ...mlab import mcolon, mround
 
 __all__ = ["LIBRARY_SIZE", "TSV_NAME", "TSV_SHA256", "CANONICAL", "LIBRARY", "HRF_TYPES",
            "tsv_path", "license_path", "base_library", "pchip", "getcanonicalhrflibrary",
-           "prf_library", "library_time", "library_hrf", "hrf_type", "check_hrf_index",
-           "clear_cache"]
+           "boxcar_length", "conv2_ones", "prf_library", "library_time", "library_hrf",
+           "hrf_type", "check_hrf_index", "clear_cache"]
 
 #: How many HRFs the library holds.
 LIBRARY_SIZE = 20
@@ -235,9 +235,10 @@ def _pwch_eval(x, Y, s, h, d, xq) -> np.ndarray:
 # ----------------------------------------------------------------------------------------------
 # getcanonicalhrflibrary
 # ----------------------------------------------------------------------------------------------
-def _boxcar(duration) -> int:
-    """The .m's ``max(1, round(duration/trold))`` (MATLAB's round, half away from zero; its max
-    leaves a NaN out)."""
+def boxcar_length(duration) -> int:
+    """The .m's ``max(1, round(duration/trold))`` -- the samples (of 0.1 s) of the boxcar a
+    stimulus of ``duration`` seconds is (MATLAB's round, half away from zero; its max leaves a
+    NaN out). ValueError for an infinite duration."""
     k = float(mround(duration / _TROLD))
     if not k >= 1:                                       # (also NaN: max(1, NaN) is 1)
         return 1
@@ -246,14 +247,21 @@ def _boxcar(duration) -> int:
     return int(k)
 
 
-def _conv2_ones(a, k) -> np.ndarray:
+def conv2_ones(a, k) -> np.ndarray:
     """``conv2(a, ones(1, k))`` -- each row's full convolution with a boxcar of k ones (the
-    shifted rows summed in the kernel's order)."""
+    shifted rows summed in the kernel's order), as getcanonicalhrflibrary convolves the
+    library's curves (``a``: rows x samples)."""
     n = a.shape[1]
     out = np.zeros((a.shape[0], n + k - 1))
     for j in range(k):
         out[:, j:j + n] += a
     return out
+
+
+#: (the names the tests use for the two: tests/test_prf_hrflibrary.py, test_prf_hrflibrary_app.py,
+#: and test_prf_hrflibrary_reference.py, which looks the port's convolution up by its name)
+_boxcar = boxcar_length
+_conv2_ones = conv2_ones
 
 
 def getcanonicalhrflibrary(duration, tr) -> np.ndarray:
@@ -268,7 +276,7 @@ def getcanonicalhrflibrary(duration, tr) -> np.ndarray:
         duration = 0.1
     hrfs = base_library()                                # 20 HRFs x 501 time points
     # convolve to get the predicted response to the desired stimulus duration
-    hrfs = _conv2_ones(hrfs, _boxcar(duration))
+    hrfs = conv2_ones(hrfs, boxcar_length(duration))
     # resample to desired TR
     n = hrfs.shape[1]
     knots = np.arange(n, dtype=float) * _TROLD           # (0:size(hrfs,2)-1)*trold
@@ -288,7 +296,7 @@ def library_time(sample_rate, tr=None) -> np.ndarray:
     step = dt if tr is None else _frame_period(tr)
     t = _TIMES.get((dt, step))
     if t is None:
-        n = _N_BASE + _boxcar(dt) - 1
+        n = _N_BASE + boxcar_length(dt) - 1
         t = mcolon(0, step, (n - 1) * _TROLD).ravel()
         t.setflags(write=False)
         _TIMES[(dt, step)] = t

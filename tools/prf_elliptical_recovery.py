@@ -107,7 +107,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import fractions
-import inspect
 import json
 import math
 import os
@@ -495,27 +494,25 @@ def first_calls(stim, ci, frame_period, junk, algorithms, quick, warn):
 
 
 def fit_voxels(voxels, first, op, ftp, frame_period, junk, workers, warn):
-    """pRFFit on every voxel through the driver's FitPool: per voxel None or (r2, params)."""
+    """pRFFit on every voxel through the pRF worker pool (analysis/prf/pool.py FitPool): per voxel
+    None or (r2, params)."""
     import numpy as np
-    from mrpytools.analysis.prf import driver as D
     from mrpytools.analysis.prf import fit as F
+    from mrpytools.analysis.prf.pool import FitPool, FitStatic
     n = len(voxels)
-    static = {"scan": 1, "groupName": "simulation", "stim": op,
-              "concatInfo": first.concatInfo, "prefit": first.prefit, "fitTypeParams": ftp,
-              "n": n, "framePeriod": frame_period, "junkFrames": junk,
-              "paramsInfo": first.paramsInfo, "matlab": False, "model": None,
-              "literalPower": False, "double": bool(F.fit_in_double(ftp)),
-              "lean": bool(getattr(F, "LEAN_OBJECTIVE", True))}
+    static = FitStatic(stim=op, concat_info=first.concatInfo, prefit=first.prefit,
+                       params_info=first.paramsInfo, fit_type_params=ftp,
+                       frame_period=frame_period, junk_frames=junk, scan=1,
+                       group_name="simulation", n=n, matlab=False, model=None,
+                       literal_power=False, double=bool(F.fit_in_double(ftp)),
+                       lean=bool(F.LEAN_OBJECTIVE))
     coords = np.arange(1, n + 1, dtype=float)
     tasks = []
     for c in range(0, n, CHUNK):
         sel = slice(c, min(c + CHUNK, n))
         tasks.append((np.arange(c, sel.stop), coords[sel], coords[sel], coords[sel],
                       np.stack([voxels[i]["series"] for i in range(c, sel.stop)])))
-    kw = {}
-    if "blas_threads" in inspect.signature(D.FitPool).parameters:
-        kw["blas_threads"] = 1
-    pool = D.FitPool(static, min(workers, max(1, len(tasks))), len(tasks), **kw)
+    pool = FitPool(static, min(workers, max(1, len(tasks))), len(tasks), blas_threads=1)
     try:
         results = pool.run(tasks, cancelled=lambda: False)
     except BaseException:
@@ -529,7 +526,7 @@ def fit_voxels(voxels, first, op, ftp, frame_period, junk, workers, warn):
                 warn(m)
         for i, one in zip(task[0], res):
             if one is not None:
-                out[int(i)] = (float(one[0]), [float(p) for p in np.ravel(one[4])])
+                out[int(i)] = (float(one.r2), [float(p) for p in np.ravel(one.params)])
     return out
 
 

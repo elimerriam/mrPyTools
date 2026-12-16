@@ -36,7 +36,7 @@ import os
 import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
-from ..mlab import as_row, cell_items, cell_row, iscell, mlength
+from ..mlab import as_row, cell_items, cell_row, iscell, mlength, num2str
 from ..core.mlr import mlr
 from ..core.mlrutil import mr_str2num
 from ..core.prefs import get_pref
@@ -321,16 +321,8 @@ def _params_parse(param_info) -> list:
                     vl = cell_items(val)
                     d["value"] = vl[0] if vl else None
                 if _isnumeric(d["value"]) and d["type"] not in ("checkbox", "array"):
-                    d["value"] = _num2str(d["value"])
+                    d["value"] = num2str(d["value"])     # (MATLAB's num2str: 0.123456 '0.12346')
     return info
-
-
-def _num2str(x) -> str:
-    vals = _nums(x)
-    out = []
-    for v in vals:
-        out.append(str(int(v)) if float(v).is_integer() else "%.4g" % v)
-    return "  ".join(out)
 
 
 def _check_params(params):
@@ -378,7 +370,7 @@ def _check_params(params):
             val = d["value"]
             params[name] = cell_items(val)[0] if iscell(val) else val
             if _isnumeric(params[name]):
-                mlr.disp("(defaultReconcileParams) Using default value for %s (%s)" % (name, _num2str(params[name])))
+                mlr.disp("(defaultReconcileParams) Using default value for %s (%s)" % (name, num2str(params[name])))
             else:
                 mlr.disp("(defaultReconcileParams) Using default value for %s (%s)" % (name, params[name]))
     return params

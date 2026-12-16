@@ -29,6 +29,7 @@
 """
 
 import ast
+import glob
 import io
 import logging
 import math
@@ -58,6 +59,14 @@ SHELLS = ("sh", "shell", "bash", "tcsh", "zsh", "console")
 def _read(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
+
+
+def _read_differences():
+    """docs/differences.md (the index) and every part under docs/differences/, one text: the
+    deviations from MATLAB, split out of the one file by subsystem on 2026-12-15."""
+    parts = sorted(glob.glob(os.path.join(REPO, "docs", "differences", "*.md")))
+    assert parts, "docs/differences/ holds no part"
+    return "\n".join(_read(p) for p in [os.path.join(REPO, "docs", "differences.md")] + parts)
 
 
 def _blocks(text):
@@ -913,8 +922,13 @@ def test_event_related_names_what_the_code_has(scratch_home, caplog, monkeypatch
         def ask(title, info, default=None):
             asked.append(title)
             return [1, 2] if ask_answers.pop(0) == "OK" else None
+
+        def select_from_list(title, items, preselected=None, **kwargs):
+            asked.append(title)                 # (Concatenate's list: selectInList's)
+            return [1, 2] if ask_answers.pop(0) == "OK" else None
         monkeypatch.setattr(mlr, "params_dialog", dialog)
         monkeypatch.setattr(mlr, "ask", ask)
+        monkeypatch.setattr(mlr.ui, "select_from_list", select_from_list)
         answers[:], ask_answers[:] = ["OK"], ["Cancel"]
         assert concat.concat_tseries(v) is None                # its dialog, then the scan list
         title, rows, _ = seen[0]
@@ -2372,7 +2386,7 @@ def test_glm_end_to_end_on_synthetic_data(scratch_home, capsys, headless_ui):
                 "the noise's variance 5 % too small here; it also takes the estimates' variance as "
                 "if the processed noise were independent, 3 to 7 % too large here") in flat
         assert "its T values differ from mrPyTools' by about 1 %" in flat
-        differences = _flat_prose(_read(os.path.join(REPO, "docs", "differences.md")))
+        differences = _flat_prose(_read_differences())
         assert "the canonical T-tests reject 5.19-5.40%" in differences and "8.80%" in differences
         assert "T 5.2-5.4%, deconvolution F 6.8-8.8% at .05" in differences
         assert "its T-tests passed 5.2 to 5.4 % of the voxels without a response at p < 0.05, " \

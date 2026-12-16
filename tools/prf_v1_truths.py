@@ -722,25 +722,26 @@ def first_call(scan, op, ftp, warn, params_info=None):
 
 
 def fit_voxels(scan, first, op, ftp, voxels, series, workers, warn):
-    """pRFFit on each voxel (rows of ``series``) through the driver's FitPool: per voxel None
-    or the worker's result (r2, polarAngle, eccentricity, std, params, r, hrfIndex)."""
+    """pRFFit on each voxel (rows of ``series``) through the pRF worker pool (analysis/prf/pool.py
+    FitPool): per voxel None or the worker's result (a pool.VoxelFit: r2, polar_angle,
+    eccentricity, std, params, r, hrf_index)."""
     import numpy as np
-    from mrpytools.analysis.prf import driver as D
     from mrpytools.analysis.prf import fit as F
+    from mrpytools.analysis.prf.pool import FitPool, FitStatic
     n = len(voxels)
-    static = {"scan": scan.scan, "groupName": scan.group, "stim": op,
-              "concatInfo": first.concatInfo, "prefit": first.prefit, "fitTypeParams": ftp,
-              "n": n, "framePeriod": scan.frame_period, "junkFrames": scan.junk,
-              "paramsInfo": first.paramsInfo, "matlab": False, "model": None,
-              "literalPower": False, "double": bool(F.fit_in_double(ftp)),
-              "lean": bool(getattr(F, "LEAN_OBJECTIVE", True))}
+    static = FitStatic(stim=op, concat_info=first.concatInfo, prefit=first.prefit,
+                       params_info=first.paramsInfo, fit_type_params=ftp,
+                       frame_period=scan.frame_period, junk_frames=scan.junk, scan=scan.scan,
+                       group_name=scan.group, n=n, matlab=False, model=None,
+                       literal_power=False, double=bool(F.fit_in_double(ftp)),
+                       lean=bool(F.LEAN_OBJECTIVE))
     tasks = [(np.array([i]), np.array([float(v["x"])]), np.array([float(v["y"])]),
               np.array([float(v["z"])]), np.asarray(series[i], float).reshape(1, -1))
              for i, v in enumerate(voxels)]
     out = [None] * n
     if not tasks:
         return out
-    with D.FitPool(static, min(workers, len(tasks)), len(tasks), blas_threads=1) as pool:
+    with FitPool(static, min(workers, len(tasks)), len(tasks), blas_threads=1) as pool:
         results = pool.run(tasks, cancelled=lambda: False)
     for task, (res, msgs) in zip(tasks, results):
         for kind, m in msgs:
@@ -840,14 +841,14 @@ def noise_of(scan, first, op, ftp, voxel, params, hrf_index, series, lengths, lo
 
 
 def fit_record(one, noise, names=None):
-    """A voxel's fit of one model (the worker's result tuple and :func:`noise_of`'s dict) with
-    the quantities :func:`add_derived` derives from its parameters."""
+    """A voxel's fit of one model (the worker's result, a pool.VoxelFit, and :func:`noise_of`'s
+    dict) with the quantities :func:`add_derived` derives from its parameters."""
     import numpy as np
-    params = [float(p) for p in np.ravel(one[4])]
-    rec = {"params": params, "r2": float(one[0]),
-           "r": [float(v) for v in np.ravel(one[5])],
-           "hrfIndex": int(round(float(one[6]))) if len(one) > 6 and math.isfinite(one[6])
-           else None,
+    params = [float(p) for p in np.ravel(one.params)]
+    rec = {"params": params, "r2": float(one.r2),
+           "r": [float(v) for v in np.ravel(one.r)],
+           "hrfIndex": int(round(float(one.hrf_index))) if one.hrf_index is not None
+           and math.isfinite(one.hrf_index) else None,
            "eccentricity": float(math.hypot(params[0], params[1])),
            "polarAngle": float(math.atan2(params[1], params[0]))}
     add_derived(rec, names)
@@ -1279,11 +1280,11 @@ def run(args) -> int:
         t_fit = time.time() - t0
         t0 = time.time()
         for v, one in zip(voxels, res):
-            if one is None or not all(math.isfinite(p) for p in np.ravel(one[4])):
+            if one is None or not all(math.isfinite(p) for p in np.ravel(one.params)):
                 v["fits"][m] = None
                 continue
-            hrf = float(one[6]) if len(one) > 6 else None
-            noise = noise_of(scan, first, op, ftps[m], v, one[4], hrf, v["_ts"], lengths,
+            hrf = None if one.hrf_index is None else float(one.hrf_index)
+            noise = noise_of(scan, first, op, ftps[m], v, one.params, hrf, v["_ts"], lengths,
                              lookup)
             v["fits"][m] = fit_record(one, noise, param_names[m])
         t_noise = time.time() - t0

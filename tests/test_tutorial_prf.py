@@ -1068,7 +1068,7 @@ def test_matlab_notes(run):
         assert np.ptp(Y) / np.ptp(Yc) == pytest.approx(60 / 59, rel=1e-9)
     assert "80/79 (1.3 %) in x and 60/59 (1.7 %) in y" in flat
     assert round(100 * (80 / 79 - 1), 1) == 1.3 and round(100 * (60 / 59 - 1), 1) == 1.7
-    diffs = T._read(os.path.join(T.REPO, "docs", "differences.md"))
+    diffs = T._read_differences()
     assert "= 1.0080 in x" in diffs and "= 1.0197 in y" in diffs
     assert "0.8 % in x and 2.0 % in y" in flat
 

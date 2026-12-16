@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 
 from _session_factory import make_session
-from mrpytools.analysis.average import average_reconcile_params, average_tseries, num2str_row
+from mrpytools.analysis import average as A
+from mrpytools.analysis.average import average_reconcile_params, average_tseries
+from mrpytools.analysis.averagegui import AverageGuiModel
 from mrpytools.core.mlr import mlr
 from mrpytools.core.view import view_get, view_set
 from mrpytools.io import matfile
@@ -36,8 +38,38 @@ def _ave_data(v):
     return load_tseries(v, 1, None, None, None, None, "double", g), g
 
 
-def test_num2str_row():
-    assert num2str_row([1, 2, 3]) == "1  2  3" and num2str_row([1, 10]) == "1  10" and num2str_row([]) == ""
+def test_the_lists_are_written_with_matlabs_num2str(sess3, monkeypatch):
+    """The description and the dialog's scanList / shiftList / reverseList texts are MATLAB's
+    num2str of the rows (mlab.num2str: int2str's fields, no column for a minus sign) -- shifts
+    0 -2 0 -2 are '0 -2  0 -2', as averageTSeriesGUI shows them (the port's own copy padded for
+    the sign: '0  -2   0  -2')."""
+    assert not hasattr(A, "num2str_row")                      # one num2str: mlab's
+    p = average_reconcile_params("Raw", None)
+    assert p.description == "Average from Raw of scans: 1  2  3"
+    p.shiftList = np.array([[0.0, -2.0, -12.0]])
+    seen = {}
+
+    def dialog(title, info, defaults=None, **kw):
+        seen.update({e[0]: e[1] for e in info})
+        return None
+    monkeypatch.setattr(mlr, "params_dialog", dialog)
+    assert A.average_dialog("Raw", p) is None
+    assert (seen["scanList"], seen["shiftList"], seen["reverseList"]) == \
+        ("1  2  3", "0  -2 -12", "0  0  0")
+    p.shiftList = np.array([[0.0, -2.0, 0.0]])
+    A.average_dialog("Raw", p)
+    assert seen["shiftList"] == "0 -2  0"
+
+
+def test_the_gui_rounds_as_matlab(sess3):
+    """averageTSeriesGUI's round (shiftText_Callback, setScan) is MATLAB's: mlab.mround -- the
+    port's floor(abs(x)+0.5) copy rounded 0.49999999999999994 up to 1 and 2^52+1 to 2^52+2."""
+    m = AverageGuiModel("Raw")
+    assert m.shift_text_edited("0.49999999999999994") == "0" and m.shift[0] == 0.0
+    assert m.shift_text_edited("-2.5") == "-3" and m.shift_text_edited("4503599627370497") == \
+        "4503599627370497"                                    # 2^52 + 1
+    assert m.set_scan(2.5) == 3 and m.set_scan(1.4999999999999998) == 1
+    assert m.scan_text == "1"
 
 
 def test_reconcile_defaults_and_matching(sess3):
@@ -161,14 +193,14 @@ def test_a_typeset_minus_sign_reads_as_a_minus(sess3, monkeypatch):
     """A port leniency (docs/differences.md, "Motion Compensation and Average Time Series: the
     dialogs"): MATLAB's str2double gives NaN for "−4" (U+2212), so the figure's shift box stored
     NaN, and the port's put the old shift back -- a pasted "−4" averaged without its shift. Now it
-    is -4: in the figure's shift and Scan boxes (averagegui._str2double) and in the typed lists of
-    the generic dialog; text that is no number is still refused as before."""
-    from mrpytools.analysis.averagegui import TYPESET_MINUS, AverageGuiModel, _str2double
+    is -4: in the figure's shift and Scan boxes (averagegui._typed_number) and in the typed lists
+    of the generic dialog; text that is no number is still refused as before."""
+    from mrpytools.analysis.averagegui import TYPESET_MINUS, AverageGuiModel, _typed_number
     v, datas = sess3
     assert TYPESET_MINUS == MINUS and MINUS != "-"
-    assert _str2double(MINUS + "4") == -4.0 and _str2double(" " + MINUS + "4.5 ") == -4.5
-    assert _str2double("-4") == -4.0 and _str2double("4") == 4.0
-    assert np.isnan(_str2double(MINUS)) and np.isnan(_str2double("oops"))
+    assert _typed_number(MINUS + "4") == -4.0 and _typed_number(" " + MINUS + "4.5 ") == -4.5
+    assert _typed_number("-4") == -4.0 and _typed_number("4") == 4.0
+    assert np.isnan(_typed_number(MINUS)) and np.isnan(_typed_number("oops"))
     m = AverageGuiModel("Raw")
     m.set_scan(2)
     assert m.shift_text_edited(MINUS + "4") == "-4" and m.shift.tolist() == [0, -4, 0]
@@ -182,6 +214,25 @@ def test_a_typeset_minus_sign_reads_as_a_minus(sess3, monkeypatch):
     ave = load_tseries(v, 1, None, None, None, None, "double", view_get(v, "groupNum", "AvgM"))
     b = np.roll(datas[1][..., JUNK:], -2, axis=3)[..., ::-1]
     np.testing.assert_allclose(ave, (datas[0][..., JUNK:] + b) / 2, rtol=1e-5, atol=1e-5)
+
+
+def test_the_boxes_read_text_with_matlabs_str2double(sess3):
+    """averageTSeriesGUI reads the Scan and shift boxes with str2double: mlab.str2double's rules,
+    not Python's float() (the port's own copy until 2026-12-16, tests/test_mlab_rule.py) -- '1_0'
+    is NaN (float: 10), '1,000' is 1000 and '0x10' 16 (float: refused), '1d3' NaN, 'Inf' Inf; a
+    complex number is NaN (the boxes take a real number). NaN keeps the old shift; in the Scan
+    box it is scan 1 (MATLAB's min(max(1, NaN), nScans))."""
+    from mrpytools.analysis.averagegui import AverageGuiModel, _typed_number
+    assert np.isnan(_typed_number("1_0")) and np.isnan(_typed_number("1d3"))
+    assert _typed_number("1,000") == 1000.0 and _typed_number("0x10") == 16.0
+    assert _typed_number(" 2 ") == 2.0 and _typed_number("inf") == np.inf
+    assert np.isnan(_typed_number("2i")) and np.isnan(_typed_number("1+2i"))
+    m = AverageGuiModel("Raw")
+    m.set_scan(2)
+    assert m.shift_text_edited("0x2") == "2" and m.shift.tolist() == [0, 2, 0]
+    assert m.shift_text_edited("1_0") == "2" and m.shift.tolist() == [0, 2, 0]   # (NaN: kept)
+    assert m.shift_text_edited("-1,0") == "-10" and m.shift.tolist() == [0, -10, 0]
+    assert m.scan_text_edited("1_0") == 1 and m.scan_text_edited("0x3") == 3
 
 
 def test_a_shift_that_is_no_whole_number_is_refused(sess3, monkeypatch):

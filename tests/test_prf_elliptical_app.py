@@ -168,7 +168,8 @@ def test_elliptical_analysis_and_workers(tmp_path, prf_session_dir, monkeypatch)
     assert check_analysis_struct(a) == []
     assert [o.name for o in as_list(a.overlays)] == NAMES
     assert list(d.keys()) == ["ver", "linearCoords", "params", "stim", "stimX", "stimY",
-                              "stimT", "concatInfo", "paramsInfo", "r", "canonicalModel", "r2"]
+                              "stimT", "concatInfo", "paramsInfo", "r", "canonicalModel",
+                              "mrpytoolsProvenance", "r2"]
     assert d.params.shape == (5, 12)
     assert [str(s) for s in M.param_names(d.paramsInfo.paramNames)] == [
         "x", "y", "rfWidth", "sigmaRatio", "theta"]
@@ -764,6 +765,15 @@ def _assert_same(a, b, where="", skip=("date",)):
         assert type(a) is type(b) and a == b, (where, a, b)
 
 
+def without_record(x):
+    """An analysis, a returned d -- or loadmat's variables -- without the provenance records
+    (core/provenance.py: each scan's d.mrpytoolsProvenance since 2026-12-16; a params record
+    from 2026-12-15): what a comparison with a source from before the record, or with MATLAB's
+    analyses, takes."""
+    from mrpytools.core.provenance import without_records
+    return without_records(x)
+
+
 @pytest.mark.skipif(not SOURCE_BEFORE, reason="MRPY_PRF_SOURCE_BEFORE (the src folder of the "
                     "code before 'gaussian-elliptical' or before the GLMsingle library) not set")
 def test_differential_against_the_source_before(tmp_path, prf_session_dir, monkeypatch):
@@ -871,8 +881,8 @@ def test_differential_against_the_source_before(tmp_path, prf_session_dir, monke
 
     assert len(new) == len(old) == len(configs) == 17
     for k, ((d1, a1, s1, w1), (d0, a0, s0, w0)) in enumerate(zip(new, old)):
-        _assert_same(d1, d0, f"run {k}: d")
-        _assert_same(a1, a0, f"run {k}: analysis")
+        _assert_same(without_record(d1), d0, f"run {k}: d")
+        _assert_same(without_record(a1), a0, f"run {k}: analysis")
         assert [o.name for o in as_list(a1.overlays)] == list(D.OVERLAY_NAMES)
         assert norm(s1, new_root) == norm(s0, old_root), k
         assert [w.replace(new_root, "<root>") for w in w1] == \
@@ -886,5 +896,5 @@ def test_differential_against_the_source_before(tmp_path, prf_session_dir, monke
     assert int(np.ravel(new[15][0].concatInfo.n)[0]) == 2 and new[15][0].params.shape[1] == 12
     for group, name in (("Raw", "pRF.mat"), ("Raw", "pRFdog.mat"), ("Raw", "pRFcss.mat"),
                         (str(cp.newGroupName), "pRF.mat")):
-        _assert_same(loadmat(os.path.join(new_root, group, "pRFAnal", name)),
+        _assert_same(without_record(loadmat(os.path.join(new_root, group, "pRFAnal", name))),
                      loadmat(os.path.join(old_root, group, "pRFAnal", name)), name)

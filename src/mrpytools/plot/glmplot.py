@@ -160,14 +160,7 @@ def _five_d(a):
     return a.reshape(a.shape + (1,) * (5 - a.ndim)) if a.ndim < 5 else a
 
 
-def sprintf_f(x, precision=6) -> str:
-    """``sprintf('%.<precision>f', x)`` with MATLAB's NaN / Inf."""
-    x = float(x)
-    if math.isnan(x):
-        return "NaN"
-    if math.isinf(x):
-        return "Inf" if x > 0 else "-Inf"
-    return "%.*f" % (int(precision), x)
+from ..mlab import sprintf_f  # noqa: E402  (MATLAB's sprintf('%.<n>f', x): mlab's one copy)
 
 
 def _mstd(a, axis):
@@ -186,16 +179,6 @@ def _mmean(a, axis):
     if a.shape[axis] == 0:
         return np.full(np.delete(np.array(a.shape), axis), np.nan)
     return np.mean(a, axis=axis)
-
-
-def _nanmean(a, axis):
-    """The Statistics Toolbox's ``nanmean(a, dim)``: NaN where every value is NaN."""
-    a = np.asarray(a, dtype=float)
-    ok = ~np.isnan(a)
-    n = ok.sum(axis=axis)
-    s = np.where(ok, a, 0.0).sum(axis=axis)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(n > 0, s / np.maximum(n, 1), np.nan)
 
 
 def _matlab_any(a):
@@ -1630,7 +1613,7 @@ def tseries_data(v, d, target, scan, group, *, fix_tseries=True):
         with np.errstate(invalid="ignore", divide="ignore"):
             actual = (mean_ts - mean_ts.mean()) / mean_ts.mean() * 100
         actual = actual[junk:junk + n_frames]
-    ehdr = _nanmean(ehdr_vox, 0) if ehdr_vox.shape[0] else \
+    ehdr = mlab.nanmean(ehdr_vox, 0) if ehdr_vox.shape[0] else \
         np.full(ehdr_vol.shape[3:], np.nan)
     title = f"ROI {roi.name} Time Series"
     if fix_tseries:
