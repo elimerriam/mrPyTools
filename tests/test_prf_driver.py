@@ -134,17 +134,21 @@ def test_loadroitseries_order_and_read_voxels(tmp_path):
     assert got.dtype == np.float64 and np.array_equal(got, want)
 
 
-def test_check_prf_params_and_crossval_warning(tmp_path, prf_session_dir, headless_ui):
-    """checkPRFparams adds stimImageDiffTolerance 5; crossval is ignored with a warning that
-    says why (only pRFv2's split runner reads it)."""
+def test_check_prf_params_and_crossval_on_a_single_scan(tmp_path, prf_session_dir, headless_ui):
+    """checkPRFparams adds stimImageDiffTolerance 5; crossval -- the cross-validated mode since
+    2026-12-16 (MATLAB's pRF ignores the box) -- on a scan that is not a concatenation of runs is
+    refused before anything is computed, saying why (tests/test_prf_cv_app.py has the mode)."""
     p = MatStruct(pRFFit=MatStruct(rfType="gaussian"))
     assert D.check_prf_params(p).pRFFit.stimImageDiffTolerance == 5.0
     assert "stimImageDiffTolerance" not in p.pRFFit
     v = make_mini_session(str(tmp_path / "s"), prf_session_dir, scans=(1,))
     params = quick_params(v, [1], crossval=True)
-    job = D.prepare_prf(v, params, save=False, n_workers=1)
-    assert job is not None
-    assert any("crossval is ignored" in w and "pRFSplit" in w for w in headless_ui.warnings)
+    assert D.prepare_prf(v, params, save=False, n_workers=1) is None
+    assert headless_ui.warnings[-1] == (
+        "(pRF) crossval: scan Raw:1 is not a concatenation of runs -- the cross-validation holds "
+        "out whole runs of a concatenation (Analysis > Concatenate Time Series). Nothing was "
+        "computed.")
+    assert not any("crossval is ignored" in w for w in headless_ui.warnings)
 
 
 def test_voxel_restriction(tmp_path, prf_session_dir):

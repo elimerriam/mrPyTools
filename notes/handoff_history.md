@@ -259,7 +259,27 @@ MATLAB's to 3e-16); next the click-through.
   source showed every ordinary run unchanged (numbers, messages, saved files) apart from the
   intended changes listed in notes/09 and docs/differences/.
 - **Tests** (sandbox, all five data sets): 27 parts, 4968 passed, 39 skipped, 0 deselected; all 32
-  MATLAB / AFNI references present compared (= manifest).
+  MATLAB / AFNI references present compared (= manifest). Committed 25249fd.
+- **Then the cross-validated pRF mode** (his "then model comparison"; the main session's design
+  calls, open to his veto, follow his decisions of 2026-12-04): pRFGUI's crossval box turns it on
+  (rows crossvalFolds, 4, and crossvalFullFit, on); fold-major fits through the driver's pool
+  (pool.fit_voxels' `rows=` hook: the workers get the training frames only), the held-out runs
+  evaluated as blocks arrive, each scan's plan and per-voxel results in d.crossValidation
+  (crossval.cv_store / CVStore / cv_load, ~1 KB per voxel), overlays cvR2 (range [-1 1], clip
+  [0 1]) and cvr; equal to crossval.cv_voxel / cross_validate bit for bit; the full fit equal to an
+  ordinary run's. Its review found no leakage but a regression (analyses saved with the box ticked
+  -- MATLAB's, which ignores it -- could not be continued; `matlab=True` now ignores the box), a
+  pre-existing merge bug of single-slice scans (every earlier voxel lost its overlay values after
+  a Continue; ordinary runs too: fixed, as MATLAB), a refusal coming after the stimulus was read
+  (with saveStimImage a write), memory (dicts of 20 KB per voxel -> arrays), and untested block
+  alignment; all fixed with tests that fail without the fixes. **tools/prf_compare_cv.py**: two
+  cross-validated analyses' voxels matched by linearCoords, compatibility by signature.compare,
+  voxels selected by a third analysis' cvR2, per ROI dcvR2 with the per-run (uncalibrated: said),
+  per-fold and corrected-t tests and per-type parts, random effects across subjects (t and exact
+  Wilcoxon), JSON and a dcvR2 NIfTI map; read-only, refusing outputs inside a session; README
+  section. HANDOFF's open items condensed (their full text: notes/open_items_detail.md).
+- **Final tests** (sandbox, all five data sets): 27 parts, 5002 passed, 39 skipped; all 32
+  references compared (= manifest).
 
 ## What session 20 part 2 did (2026-12-11): his runs read; the r2 of a constant scaled model
 

@@ -5,9 +5,13 @@ their mergeFunction).
 * For the overlays (params and data are cells, one per scan): a scan the new analysis did not
   compute takes the old one's params and data; for a scan both computed, the old values fill the
   new overlay's NaN voxels (a continued analysis computed other voxels: pRFGUI's
-  continueAnalysis). Whatever the overlay -- saveAnalysis pairs the two analyses' overlays by
-  type, their name --: pRF.m's four and a model's own alike (the port's 'gaussian-elliptical':
-  sigmaRatio, theta, radialDeviation; tests/test_prf_elliptical_app.py).
+  continueAnalysis) -- the two arrays matched by MATLAB's sizes, which have no trailing singleton
+  dimensions beyond the second (a scan of one slice: its overlay nx x ny x 1 as the driver
+  installs it, nx x ny as a MAT file gives the file's back; until 2026-12-16 the port compared
+  numpy's shapes there and left the old voxels NaN, where pRFMergeParams.m:42-51 merges them).
+  Whatever the overlay -- saveAnalysis pairs the two analyses' overlays by type, their name --:
+  pRF.m's four and a model's own alike (the port's 'gaussian-elliptical': sigmaRatio, theta,
+  radialDeviation; tests/test_prf_elliptical_app.py).
 * For the analysis (params a struct, data its ``d`` cell): a scan only the old analysis had is
   added to the merged scan list (with its tseriesFile and scanParams) with its ``d``; for a scan
   both had, the merged ``d`` holds the new voxels' linearCoords, params and r followed by those of
@@ -15,8 +19,13 @@ their mergeFunction).
   and the port's own per-voxel rows (fields.py PER_VOXEL_FIELDS, merge 'voxels, NaN': for an
   analysis fitted with hrfType 'GLMsingle library' its hrfIndex, each voxel's library HRF; for one
   fitted with the nested start its nestedStartWon) in the same order, NaN for the voxels of a d
-  without the row; the runs' records (d.mrpytoolsProvenance) joined, last ("The records of the
-  runs" below); its other fields (hrfLibrary among them) are the new d's, as MATLAB's.
+  without the row; a cross-validated scan's record (d.crossValidation: crossval.cv_store's) with
+  each of its per-voxel arrays (fields.py CV_VOXEL_FIELDS: cvR2, cvr, each held-out run's
+  scores, each fold's parameters, ...) joined along its voxels' axis in the same order -- its
+  fill for the voxels of a record without it --, its plan (k, folds, labels, ...) the new d's,
+  which check_models found equal to the file's; the runs' records (d.mrpytoolsProvenance)
+  joined, last ("The records of the runs" below); its other fields (hrfLibrary among them) are
+  the new d's, as MATLAB's.
 
 A scan only in the old file whose ``d`` is missing (MATLAB errors indexing it) keeps the new
 analysis' ``d``; an old analysis without ``d`` for a scan both computed keeps the new one's.
@@ -58,7 +67,12 @@ stimulus' degrees) --; the driver's Continue fits the new voxels on the analysis
 **Nor, for one scan, fits of two fold plans** (:class:`CrossValidationMismatch`, a
 ModelMismatch): a cross-validated scan's d keeps its plan (signature.CV_FIELD: k, folds, its
 version and whether the fit of all runs is in it; the runs' labels are information only),
-ordinary fits none.
+ordinary fits none: cross-validated fits of two plans, or cross-validated and ordinary fits, are
+not joined (the driver's Continue follows the analysis' plan, or refuses an ordinary run of a
+cross-validated analysis and the reverse, before computing: driver.py). (MATLAB's own
+pRFMergeParams.m keeps the new d's other fields: a MATLAB Continue of a cross-validated analysis,
+which fits without cross-validation -- MATLAB's pRF ignores crossval --, leaves the merged d
+without d.crossValidation.)
 
 **The records of the runs** (core/provenance.py: each scan's d.mrpytoolsProvenance, a cell of
 records, one per run that fitted voxels of the scan, oldest first) never refuse a merge
@@ -167,6 +181,26 @@ def _per_voxel(x, n) -> np.ndarray:
     return v if v.size == n else np.full(n, np.nan)
 
 
+def _matlab_size(shape) -> tuple:
+    """An array's size as MATLAB has it: without trailing singleton dimensions beyond the second
+    (MATLAB arrays have none -- a MAT file gives a scan of one slice, nx x ny x 1, back as
+    nx x ny)."""
+    s = list(shape)
+    while len(s) > 2 and s[-1] == 1:
+        s.pop()
+    return tuple(s)
+
+
+def _as_shape(a, shape):
+    """``a`` reshaped to ``shape`` where only trailing singleton dimensions beyond the second
+    differ (:func:`_matlab_size`: the same MATLAB array), else None."""
+    if a.shape == tuple(shape):
+        return a
+    if _matlab_size(a.shape) == _matlab_size(shape):
+        return a.reshape(shape)
+    return None
+
+
 def check_models(oldParams, newParams, oldData, newData):
     """Whether the old analysis (``oldParams``, its d cell ``oldData``: the file's) and the new
     one can be joined: signature.compare of their signatures, the new fits joined to the old
@@ -198,6 +232,52 @@ def _joined_records(od, nd, old_left) -> list:
     return PV.join_records(PV.record_list(od) if old_left else [], PV.record_list(nd))
 
 
+def _cv_matrix(value, field):
+    """An array of d.crossValidation as an array whose second axis is the voxels' (a MAT file
+    gives a 1 x 1 row -- one voxel's cvR2 -- back as a number)."""
+    if value is None or _empty(value):
+        return None
+    a = np.asarray(value)
+    if field.shape == "row":
+        return a.reshape(1, -1)
+    return a.reshape(-1, 1) if a.ndim < 2 else a
+
+
+def _cv_part(value, field, n, lead):
+    """One d's array of d.crossValidation (``field``: fields.CVField) for its ``n`` voxels: the
+    array -- voxels along its second axis --, or where the d has none (or one of another
+    size) the field's fill, with ``lead`` the array's other dimensions (the other d's)."""
+    a = _cv_matrix(value, field)
+    if a is not None and a.shape[1] == n:
+        return a
+    shape = (lead[0], n) + tuple(lead[1:])
+    return np.full(shape, field.fill, dtype=bool if isinstance(field.fill, bool) else float)
+
+
+def _joined_cv(ocv, ncv, n_new, n_old, missing):
+    """A cross-validated scan's record (d.crossValidation: crossval.cv_store's) of the merged d of
+    a scan both analyses hold: the new d's plan fields -- check_models refused two plans -- and
+    each per-voxel array of fields.py's CV_VOXEL_FIELDS joined along its voxels' axis as the
+    voxels are joined: the new voxels' columns, then those of the old voxels the new run did not
+    compute (``missing``), the field's fill for the voxels of a d without it. A record only one d
+    has is the base (the other's voxels filled)."""
+    base = ncv if isinstance(ncv, MatStruct) else ocv
+    if not isinstance(base, MatStruct):
+        return ncv
+    out = base.copy(deep=False)
+    for field in F.CV_VOXEL_FIELDS:
+        new = ncv.get(field.name) if isinstance(ncv, MatStruct) else None
+        old = ocv.get(field.name) if isinstance(ocv, MatStruct) else None
+        have = [a for a in (_cv_matrix(new, field), _cv_matrix(old, field)) if a is not None]
+        if not have:
+            continue
+        lead = (have[0].shape[0],) + tuple(have[0].shape[2:])
+        a_new = _cv_part(new, field, n_new, lead)
+        a_old = _cv_part(old, field, n_old, lead)[:, missing]
+        out[field.name] = np.concatenate([a_new, a_old], axis=1)
+    return out
+
+
 def pRFMergeParams(groupName, oldParams, newParams, oldData=None, newData=None):
     """``[mergedParams mergedData] = pRFMergeParams(groupName,oldParams,newParams,oldData,
     newData)`` -> ``(mergedParams, mergedData)`` (module docstring). Raises
@@ -222,10 +302,14 @@ def pRFMergeParams(groupName, oldParams, newParams, oldData=None, newData=None):
                 old = np.asarray(old_d[k - 1], dtype=float)
                 new = np.asarray(new_d[k - 1], dtype=float)
                 cur = np.array(merged_d[k - 1], dtype=float, copy=True)
-                if old.shape == cur.shape:
+                # (MATLAB's sizes compared: an overlay of a one-slice scan installed as
+                # nx x ny x 1 against its file's copy, which a MAT file gives back as nx x ny)
+                old = _as_shape(old, cur.shape)
+                new = _as_shape(new, cur.shape)
+                if old is not None:
                     take = ~np.isnan(old) & np.isnan(cur)
                     cur[take] = old[take]
-                if new.shape == cur.shape:
+                if new is not None:
                     take = ~np.isnan(new) & np.isnan(cur)
                     cur[take] = new[take]
                 merged_d[k - 1] = cur
@@ -294,6 +378,11 @@ def pRFMergeParams(groupName, oldParams, newParams, oldData=None, newData=None):
                         md[row] = np.concatenate([
                             _per_voxel(nd.get(row), new_lin.size),
                             _per_voxel(od.get(row), old_lin.size)[missing]]).reshape(1, -1)
+                if SG.CV_FIELD in od or SG.CV_FIELD in nd:
+                    # (a cross-validated scan's record: its per-voxel arrays joined as the voxels
+                    # are, its plan the new d's -- check_models refused two plans)
+                    md[SG.CV_FIELD] = _joined_cv(od.get(SG.CV_FIELD), nd.get(SG.CV_FIELD),
+                                                 new_lin.size, old_lin.size, missing)
                 if PV.PROVENANCE_FIELD in od or PV.PROVENANCE_FIELD in nd:
                     # (the runs' records: the file's, then the new ones it lacks -- the new ones
                     # alone where none of the file's voxels is left --, the d's last field)

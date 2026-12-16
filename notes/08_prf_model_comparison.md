@@ -322,7 +322,19 @@ a fold before evaluating it). Tests added for each.
 tools/prf_v1_truths.py), the driver's cross-validated analysis (pRFGUI's crossval box: per fold
 the first call on the training sub-concatenation and its FitPool, cvR2 / cvr overlays, each
 fold's params and hrfIndex in d), a comparison tool (dcvR2 maps, ROI summaries, the tests), and
-section 6's criteria. Suggested change elsewhere: a public `fit.py` function for the unscaled
+section 6's criteria. **Built since** (2026-12-16, session 21): the driver's cross-validated
+analysis -- pRFGUI's crossval box with the port's rows crossvalFolds (4) and crossvalFullFit (on),
+fold-major fits through the driver's pool, each scan's plan and per-voxel results in
+d.crossValidation (crossval.cv_store / CVStore / cv_load), overlays cvR2 and cvr, Merge and
+Continue by signature.py's crossValidation key; `matlab=True`, and continuing an analysis whose
+params carry no crossvalFolds (MATLAB's), ignore the box as MATLAB does (docs/differences/prf.md,
+"Cross-validation: crossval is the port's cross-validated mode") -- and the comparison tool,
+tools/prf_compare_cv.py (README, "pRF model comparison: comparing two cross-validated analyses"):
+two analyses' voxels matched, selected by a third analysis' cvR2 (independent of the two models),
+per ROI dcvR2 and its per-run, per-fold and per-type parts with the tests above and their
+caveats printed, across subjects a t test and an exact Wilcoxon (the primary inference), a dcvR2
+NIfTI map for `mrpytools disp-overlay`. Still open: section 6's criteria, the noise ceiling, and
+running it on his data (lV1/rV1). Suggested change elsewhere: a public `fit.py` function for the unscaled
 model time course of given parameters (getModelResidual's justGetModel after pRFFit's own setup) --
 crossval.py now mirrors pRFFit's parseArgs / setFitParams for that and uses fit.py's private call
 context, pinned to pRFFit's getModelResponse by the tests. (Done 2026-12-15: `fit.model_context`,

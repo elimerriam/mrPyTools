@@ -33,7 +33,9 @@ nestedStart     scan     equal (fitted with the nested start or not); a run's   
                          settings) and are prefit-only, ignored; with the model
                          ignored (two models' fits compared), a difference where
                          both settings are 'auto' -- which decides by the model
-                         -- is none
+                         -- is none, nor where one side's model has no nested
+                         point (the circular Gaussian itself, never fitted from
+                         one: models.Model.nests_gaussian)
 crossValidation scan     equal: the fold plan of a cross-validated scan (d's      CrossValidation-
                          :data:`CV_FIELD`: k, folds, planVersion, fullDataFit --  Mismatch
                          its run labels are information only), None for
@@ -85,7 +87,9 @@ prefit-only.
 
 **Two models' fits** (a comparison tool): ``compare(a, b, ignore=("model", "paramNames"))`` --
 every other key must agree (a 'refuse' difference: they are not comparable), the provenance may
-warn.
+warn; the nested start differs only between two models that both have a nested point (a CSS
+fitted with it against the circular Gaussian, which has none, is comparable: notes/08's
+comparison of each model with the Gaussian).
 """
 
 from __future__ import annotations
@@ -178,12 +182,14 @@ RECORDED_SETTINGS = (
      "pRF_DoG_CSS: its power as the file writes it (True) or sign-preserving (False)"),
     ("fit.PREFIT_BATCH", "fit_PREFIT_BATCH", "every run: the prefit's grid points at a time"),
 )
-#: The field of a scan's d holding the fold plan of a cross-validated fit (the cross-validated
-#: mode's: a struct with ``k`` -- the number of folds --, ``folds`` -- a cell of rows of run
-#: numbers, the runs each fold holds out --, ``planVersion`` -- the version of the plan's rules
-#: --, ``fullDataFit`` -- a logical: the scan's d also holds the fit of all runs -- and
-#: ``labels`` -- a cell of texts, each run's stimulus label, information only: a label corrected
-#: later does not make another plan); absent (or empty) for ordinary fits.
+#: The field of a scan's d holding the fold plan of a cross-validated fit (the driver's
+#: cross-validated mode: crossval.cv_store's record, whose layout crossval.py's docstring prints):
+#: a struct with ``k`` -- the number of folds --, ``folds`` -- a cell of rows of run numbers, the
+#: runs each fold holds out --, ``planVersion`` -- the version of the plan's rules --,
+#: ``fullDataFit`` -- a logical: the scan's d also holds the fit of all runs -- and ``labels`` --
+#: a cell of texts, each run's stimulus label, information only: a label corrected later does not
+#: make another plan --, then ``runType``, ``foldOfRun`` and the voxels' results (fields.py
+#: CV_VOXEL_FIELDS), which are not compared; absent (or empty) for ordinary fits.
 CV_FIELD = "crossValidation"
 #: the field of a scan's d whose presence says that its voxels were fitted with the port's own
 #: nested start (driver.py: 1 where the nested start's end was kept, 0 the usual start's, NaN
@@ -349,15 +355,17 @@ class CVPlan:
 
     def text(self) -> str:
         """'cross-validated fits (4 folds holding out runs [1 5], [2 6], [3 7], [4 8]; plan
-        version 1; with the fit of all runs; run labels ...)'."""
+        version 1; with the fit of all runs; run labels ...)' -- '(4 folds; ...)' for a plan
+        whose folds are not known yet (a run's settings before the runs' labels are read)."""
         if self.raw:
             return "cross-validated fits (fold plan %s)" % self.raw
         folds = ", ".join("[%s]" % " ".join(str(r) for r in f) for f in self.folds)
+        held = " holding out runs %s" % folds if self.folds else ""
         version = "" if self.version is None else "; plan version %s" % value_text(self.version)
         full = "" if self.full_fit is None else "; %s the fit of all runs" % _HOW[self.full_fit]
         labels = "; run labels %s" % ", ".join(self.labels) if self.labels else ""
-        return "cross-validated fits (%s folds holding out runs %s%s%s%s)" % (
-            "?" if self.k is None else self.k, folds, version, full, labels)
+        return "cross-validated fits (%s folds%s%s%s%s)" % (
+            "?" if self.k is None else self.k, held, version, full, labels)
 
 
 def _plan_text(plan) -> str:
@@ -736,8 +744,13 @@ def compare(old, new, *, ignore=(), keys=None, scans=None, joining=False) -> lis
                 continue
             if new.planned:
                 action = "refuse" if new.nested_given else "follow"
-            elif "model" in ignore and old.nested_setting == new.nested_setting == "auto":
-                continue                 # (two models' fits: 'auto' decides by the model)
+            elif "model" in ignore and (old.nested_setting == new.nested_setting == "auto"
+                                        or not _can_nest(old, x.scan)
+                                        or not _can_nest(new, x.scan)):
+                # (two models' fits: 'auto' decides by the model; a model without a nested point
+                # -- the circular Gaussian itself -- is never fitted from one, whatever the
+                # setting)
+                continue
             else:
                 action = "refuse"
             out.append(Difference("nestedStart", action, x.nested_start, y.nested_start, x.scan,
@@ -767,6 +780,23 @@ def compare(old, new, *, ignore=(), keys=None, scans=None, joining=False) -> lis
                 out.append(Difference("provenance", "warn", x.provenance, theirs, x.scan,
                                       old.who, new.who, detail))
     return out
+
+
+def _can_nest(sig, scan) -> bool:
+    """Whether the model of ``sig``'s fits of scan ``scan`` (its fits entry; a planned run's
+    model) has a nested point (models.Model.nests_gaussian) -- False for the circular Gaussian
+    itself, which is never fitted from one --; True where the model is not known (compared as
+    before)."""
+    from .models import model_by_name
+    model = next((e[3][0] for e in sig.fits if e[1] == int(scan)), None)
+    if model is None and sig.planned:
+        model = sig.model
+    if model is None:
+        return True
+    try:
+        return bool(model_by_name(str(model)).nests_gaussian)
+    except KeyError:
+        return True
 
 
 def _fits_differences(old, new, fits_keys) -> list:

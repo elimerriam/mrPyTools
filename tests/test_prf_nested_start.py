@@ -693,7 +693,7 @@ def test_gui_row(tmp_path, prf_session_dir, monkeypatch, app):
     'auto' fits MATLAB's models as MATLAB does; it reaches params.pRFFit (kept with the analysis);
     pRFFitParamsOnly's dialog (pRFFit's interrogator) has no such row; the read-only display shows
     it in its place -- 'auto' for params without the field."""
-    assert G.PORT_ONLY_FIT_ROWS == ("nestedStart", "hrfType")
+    assert G.PORT_ONLY_FIT_ROWS[:2] == ("nestedStart", "hrfType")      # (and crossval's two)
     row = G.nested_start_row()
     assert row == ["nestedStart", ["auto", "on", "off"], G.NESTED_START_HELP]
     assert "=" not in G.NESTED_START_HELP and list(F.NESTED_START_VALUES) == row[1]

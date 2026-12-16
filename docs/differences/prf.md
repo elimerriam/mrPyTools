@@ -803,9 +803,75 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   voxels (an index error), and stops when no voxel gives a fit: fixed (the found voxel's params,
   canonIdx back to 1 for a scan with fewer voxels, an empty canonicalModel with a warning);
   `matlab=True` reproduces MATLAB.
-* **crossval** (pRFGUI's last row) is read only by pRFv2's cluster split runner (pRFSplit /
-  pRFRunSplits), which is not ported: MATLAB's pRF ignores it and so does the port, with a
-  warning that says why.
+* **Cross-validation: crossval is the port's cross-validated mode** (mrPyTools' own, 2026-12-16;
+  notes/08, the user's decisions of 2026-12-04). MATLAB's pRF ignores pRFGUI's crossval box --
+  only pRFv2's cluster split runner reads it (pRFSplit.m:73, pRFRunSplits.m:34-40:
+  leave-one-run-out; not ported) --; in the port it turns on the cross-validated analysis, with
+  two exceptions where the box keeps MATLAB's meaning: with `matlab=True` it is ignored, as MATLAB
+  ignores it -- said once, before the run's header line, with the port's warning from before the
+  mode, "(pRF) crossval is ignored: leave-one-run-out cross-validation is done only by pRFv2's
+  cluster split runner (pRFSplit / pRFRunSplits), which mrPyTools does not port; MATLAB's pRF
+  ignores the box too and fits all runs together"; nothing of the mode refused (a single scan,
+  prefitOnly, betaEachScan), the run an ordinary `matlab=True` run, bit for bit --; and a
+  continued run whose params have no crossvalFolds of their own -- MATLAB's (pRFGUI.m:148 saves
+  the box), or the port's before the mode, which ignored the box; pRFGUI's Continue copies the
+  analysis' params, so the box cannot be unticked there -- follows the analysis: where it holds
+  fits without cross-validation the box is ignored, said with the same warning and why ("... --
+  analysis 'pRF', which this run continues, holds fits without cross-validation, and these params
+  have no crossvalFolds of their own (MATLAB's, or mrPyTools' before its cross-validated mode;
+  pRFGUI's Continue copies the analysis'), so the new voxels are fitted without it too: one
+  analysis holds the fits of one fold plan"), where it is cross-validated its plan is followed
+  (its number of folds and crossvalFullFit, then written into the params). The concatenation's
+  runs are split into crossvalFolds folds (the port's own row, 4 by default; a script may give the
+  folds themselves -- a list of lists of the runs each holds out, a cell, or a matrix whose rows
+  are the folds; a flat list or a single row of numbers is refused as ambiguous: [1, 2, 3, 4]
+  could be four folds of one run or one fold of four -- kept in params.pRFFit.crossvalFolds as a k
+  x m matrix, NaN after a fold's runs, which MATLAB's dialogs show), stratified by each run's
+  label (mglRetinotopy's stimulus type and directions from its stimfile, else the images' frame
+  count: every training set holds every stimulus type with two runs or more). Each fold fits every
+  voxel on its training runs -- their prefit, the fit, with the GLMsingle library the HRF chosen
+  there, with the nested start the Gaussian's fold fit first (its prefit let go before the model's
+  is computed: one prefit in memory at a time) -- and predicts the runs it holds out with the
+  training amplitude (crossval.py). With crossvalFullFit (the port's own row, on by default) the
+  fit of all runs comes first, exactly an ordinary run's (numbers, messages, d, overlays, record:
+  tested bit for bit); without it d holds no fit (params, r and the four overlays NaN; pRFPlot
+  says so). Each scan's d keeps the plan and the voxels' results in d.crossValidation
+  (crossval.cv_store's layout, written block by block as the folds' voxels come in --
+  crossval.CVStore: about 1 KB per voxel with 8 runs, 4 folds and 8 parameters, where the voxels'
+  results kept as dicts until the end took about 20 KB --; plain arrays and cells: planVersion, k,
+  folds, labels, runType, foldOfRun, fullDataFit, then per voxel cvR2, cvr, SSres, SStot, R2, r,
+  flagged, foldParams, foldHrfIndex, foldBeta, foldOffset, foldTrainR2, foldFailed,
+  foldNestedStartWon; crossval.cv_load reads it back -- given the scan's d, with each voxel's
+  linear coordinate --), and the analysis has two more overlays, cvR2 (drawn as r2: clip [0 1],
+  hot(312)'s last 256 rows, setRangeToMax -- a voxel predicted worse than by its runs' means is
+  not drawn by default --, but range [-1 1]: mrLoadRet's clip sliders run over the overlay's
+  range, viewSet.m:1724-1729, so the slider can go below 0 and show such voxels, down to -1) and
+  cvr ([-1 1], jet: every correlation drawn). prepare refuses, before anything is computed, a scan
+  that is not a concatenation of at least 2 runs, more folds than runs, explicit folds that are no
+  partition of the runs, and crossval with prefitOnly (not built) or betaEachScan; it says the
+  plan, each fold's prefit memory and how often the voxels will be fitted before the run. The
+  results equal crossval.cv_voxel's and cross_validate's for the same voxels and plan, bit for bit
+  (also in blocks of 4 voxels, tasks of 1 voxel, a shuffled restriction, 1 and 2 workers); the
+  folds run one at a time through the driver's blocks and worker pool, their pRFFit lines not
+  repeated, their warnings once each after the fold's name; Cancel -- between blocks and folds,
+  during a fold's prefit -- installs nothing. A continued run follows the analysis' fold plan
+  (said; the analysis' params then say the plan followed -- crossvalFolds k where its folds are
+  the stratified ones, else their matrix, and crossvalFullFit -- not the run's own settings); an
+  ordinary run continuing a cross-validated analysis, or a cross-validated run continuing fits
+  without cross-validation, is refused before the stimulus is read (nothing drawn, nothing written
+  into the stimfiles with saveStimImage) -- also a port analysis after MATLAB's Continue, whose
+  merged d has no d.crossValidation while its params keep crossvalFolds (to continue it, untick
+  crossval in a script's params); saveAnalysis' Merge joins the record's per-voxel arrays along
+  the voxels (merge.py, fields.py CV_VOXEL_FIELDS) where the plans are equal and refuses two
+  plans. MATLAB with such an analysis: its pRFPlot and Continue use the fit of all runs
+  (pRFPlot.m:29-88 reads d.linearCoords, d.r, d.params, d.paramsInfo, d.stim, d.concatInfo and the
+  four overlays by name; pRF.m:153 and 234 pass params.pRFFit, whose unknown fields
+  pRFFit.m:836-841 copies and never reads); MATLAB's Continue fits its new voxels without
+  cross-validation and its pRFMergeParams keeps the new d's other fields (pRFMergeParams.m:25-26,
+  97-107), so the merged d has no d.crossValidation, while saveAnalysis keeps the cvR2 and cvr
+  overlays with the old voxels' values (saveAnalysis.m:138-139). Two cross-validated analyses of
+  the same voxels and folds are compared by tools/prf_compare_cv.py (README, "pRF model
+  comparison: comparing two cross-validated analyses").
 * **saveAnalysis**: a continued analysis (`params.mergeAnalysis`) saves with Merge without
   touching the overwritePolicy preference (MATLAB sets it to 'Merge' and back -- and leaves it
   'Merge' when the merge stops: "What MATLAB does with the port's 'gaussian-DoG-CSS' analyses",
@@ -822,6 +888,17 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   mrLoadRet selected the plugin or not (no difference from MATLAB left there). A pRF analysis
   loaded from a file and saved over it by a process that neither loaded the plugin nor ran pRF
   still meets the refusal (edit/filesave.py; MATLAB merges).
+* **pRFMergeParams' overlay rule on a scan of one slice -- a port bug, fixed 2026-12-16 (MATLAB
+  merges them; no switch)**: for a scan both analyses hold, pRFMergeParams fills the new overlay's
+  NaN voxels from the file's (pRFMergeParams.m:42-51), on MATLAB arrays, which have no trailing
+  singleton dimensions. The port compared numpy's shapes, and the driver installs a scan's overlay
+  as nx x ny x 1 while a MAT file gives the file's copy back as nx x ny: on a scan of one slice
+  every Continue or saveAnalysis' Merge left the file's voxels without overlay values (r2,
+  polarAngle, eccentricity, rfHalfWidth, a model's own, hrfIndex, cvR2, cvr NaN there; d's
+  linearCoords, params and r were joined). Now the two arrays are matched by MATLAB's sizes
+  (trailing singleton dimensions beyond the second ignored, the file's reshaped); arrays whose
+  shapes agree merge as before, arrays of other sizes are still left out (merge.py;
+  tests/test_prf_cv_continue_app.py).
 * **The returned d**: MATLAB adds each scan's r2 in a loop over `length(d)` of the still-empty
   `d`, so it never does; the port adds it (`matlab=True`: without). As MATLAB, d is the new
   analysis' -- before saveAnalysis merged it with the file's.
@@ -878,15 +955,18 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   (analysis/prf/signature.py `fit_signature`) and compared key by key with an explicit policy
   (`compare`). saveAnalysis' Merge (merge.check_models) raises the first refusal (ModelMismatch,
   HRFMismatch, StimGridMismatch, NestedStartMismatch, and the new CrossValidationMismatch, all
-  ModelMismatch); the provenance never refuses. A continued run applies the same policies stage
-  by stage where prepare has what they compare (signature.Continuation). The refusals' messages
-  and their order are those of the checks it replaced. Two analyses that are not joined -- the
-  view's analysis and its file, two models' fits -- are compared alike either way round; a
-  merge's new prefit-only fits join either kind of nested start (pRFMergeParams' rule). A fold
-  plan compares k, the folds, the plan's version and whether the fit of all runs is included
-  (the runs' labels are information only); a continued run follows the analysis' plan, and only
-  an ordinary run continuing a cross-validated analysis, or the reverse, is refused. A
-  comparison of two models' fits calls `compare(a, b, ignore=("model", "paramNames"))`.
+  ModelMismatch); the provenance never refuses. A continued run applies the same policies stage by
+  stage where prepare has what they compare (signature.Continuation). The refusals' messages and
+  their order are those of the checks it replaced. Two analyses that are not joined -- the view's
+  analysis and its file, two models' fits -- are compared alike either way round; a merge's new
+  prefit-only fits join either kind of nested start (pRFMergeParams' rule). A fold plan compares
+  k, the folds, the plan's version and whether the fit of all runs is included (the runs' labels
+  are information only); a continued run follows the analysis' plan, and only an ordinary run
+  continuing a cross-validated analysis, or the reverse, is refused. A comparison of two models'
+  fits calls `compare(a, b, ignore=("model", "paramNames"))`; the nested start then differs only
+  between two models that both have a nested point (2026-12-16): a model fitted with it is
+  comparable with the circular Gaussian, which has none and so never records nestedStartWon
+  (notes/08's comparison of each model with the Gaussian; merges and continued runs unchanged).
 * **The provenance records** (2026-12-16, core/provenance.py; they replace 2026-12-15's params
   record, which was never released): each scan's d keeps `d.mrpytoolsProvenance` as its last
   field, a cell of records -- one per run that fitted voxels of the scan, oldest first (identical
@@ -917,6 +997,13 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
 
 #### pRFGUI
 
+* **mrPyTools' own rows crossvalFolds and crossvalFullFit** (2026-12-16), right after crossval
+  and contingent on it ([] while it is unticked, as MATLAB's dialog leaves a contingent row: an
+  ordinary analysis' params keep the two empty fields): the cross-validation's number of folds
+  (4; a whole number from 2) and whether the fit of all runs is made too (on). crossval's help
+  says what the port does with the box (MATLAB's text, "Check this to run leave-one-run-out
+  cross-validation.", describes pRFv2's split runner). pRFFitParamsOnly's dialog (pRFFit's
+  interrogator) shows neither, as it shows no nestedStart.
 * Kept (visible): the list of analyses to continue puts the current analysis' name on top
   (putOnTopOfList adds it when it is not one of them): with any analysis loaded -- a correlation
   analysis, another plugin's pRFNext -- 'Continue existing analysis?' comes first and lists it.
@@ -991,6 +1078,12 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
 
 #### pRFPlot
 
+* A voxel of a cross-validated analysis without the fit of all runs (crossvalFullFit off: its d
+  holds NaN parameters) has no model to draw: pRFPlot says "(pRFPlot) Voxel [x y z] of analysis
+  '<name>' has no fit of all runs: the analysis was cross-validated without it (crossvalFullFit
+  off), so there is no model to plot -- its folds' results are in the overlays cvR2 and cvr and in
+  d.crossValidation" and returns (2026-12-16; before, an empty plot, or with the GLMsingle library
+  "its fit failed, or it was added by MATLAB's Continue").
 * The figure as MATLAB's subplot(5,5,...) grid: time series with the model and the grey
   rectangle, RF, HRF, five stimulus panels (t = 46..50 at first); the mouse over the time series
   (WindowButtonMotionFcn) is the figure's on_move. The time series' axis is MATLAB's ``axis

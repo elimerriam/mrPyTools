@@ -22,7 +22,8 @@ pRFFitParamsOnly=0)`` has MATLAB's arguments:
   timeShiftStimulus, Display stimulus with dispStimScan, mrPyTools' hrfType
   (:func:`hrf_type_row`), the HDR's timelag, tau, exponent,
   diffOfGamma, amplitudeRatio, timelag2, tau2, exponent2, Display HDR, saveStimImage,
-  recomputeStimImage, applyFiltering, stimImageDiffTolerance, crossval; ``pRFFitParamsOnly``
+  recomputeStimImage, applyFiltering, stimImageDiffTolerance, crossval, and mrPyTools'
+  crossvalFolds and crossvalFullFit (:func:`crossval_rows`); ``pRFFitParamsOnly``
   shows only pRFFit's rows and returns them as they are (pRFFit's interrogator asks so);
 * the view goes to the chosen group (viewSet groupName, as MATLAB's), the scans are
   ``scanList``, all of them with ``defaultParams``, or chosen (selectScans' 'Choose scans'), and
@@ -60,7 +61,13 @@ nelder-mead-bnd, off with plain nelder-mead and for every other rfType), 'on' or
 fitted point (docs/differences.md, "the port's own option nestedStart"); it moves into
 ``params.pRFFit`` and the analysis keeps it, the read-only display shows it ('auto' for params
 without it), pRFFitParamsOnly's dialog does not (pRFFit's interrogator fits from the usual start
-only).
+only). And the cross-validated mode (driver.py, "Cross-validation"): MATLAB's crossval row --
+which MATLAB's pRF ignores, only pRFv2's cluster split runner reading it -- turns it on, its help
+(:data:`CROSSVAL_HELP`) saying what the port does, and two rows of the port's own right after it,
+contingent on it (:func:`crossval_rows`): crossvalFolds (the number of folds, 4 by default) and
+crossvalFullFit (also the fit of all runs, on by default); they move into ``params.pRFFit``, the
+analysis keeps them ([] while crossval is unticked, as MATLAB's dialog leaves a row contingent on
+an unticked box), pRFFitParamsOnly's dialog does not show them.
 """
 
 from __future__ import annotations
@@ -85,7 +92,9 @@ __all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_
            "DISPLAY_TITLE", "HDR_WINDOW", "DISPLAY_STIMULUS_NOTE", "MATLAB_FLIP_NOTE", "RF_TYPES",
            "MATLAB_RF_TYPES", "PORT_ONLY_RF_TYPES",
            "ELLIPTICAL_HELP", "DIVNORM_NEURAL_HELP", "HRF_TYPES", "HRF_TYPE_HELP",
-           "nested_start_row", "NESTED_START_CHOICES", "NESTED_START_HELP"]
+           "nested_start_row", "NESTED_START_CHOICES", "NESTED_START_HELP", "crossval_rows",
+           "CROSSVAL_FOLDS_DEFAULT", "CROSSVAL_HELP", "CROSSVAL_FOLDS_HELP",
+           "CROSSVAL_FULL_FIT_HELP"]
 
 DIALOG_TITLE = "Set pRF parameters"
 CONTINUE_TITLE = "Continue existing analysis?"
@@ -206,6 +215,37 @@ NESTED_START_HELP = (
     "MATLAB fits them. off: the usual start only. Not used by prefitOnly, nor by pRFFit's "
     "interrogator and pRFPlot's fit of a voxel the analysis does not hold.")
 ALGORITHMS = ["nelder-mead", "levenberg-marquardt", "nelder-mead-bnd"]
+#: the crossvalFolds row's default: 4 folds (the user's decision of 2026-12-04, notes/08)
+CROSSVAL_FOLDS_DEFAULT = 4
+#: the crossval row's help (MATLAB's "Check this to run leave-one-run-out cross-validation.",
+#: which only pRFv2's cluster split runner reads -- MATLAB's pRF ignores the box --, says what
+#: the port's mode does instead; no '=' in it, as above). The mode: driver.py, "Cross-validation"
+CROSSVAL_HELP = (
+    "Check this to cross-validate the fits across runs (in mrPyTools; MATLAB's pRF ignores this "
+    "box, which only pRFv2's cluster split runner reads). The runs of the concatenation are "
+    "split into crossvalFolds folds, each holding out runs of every stimulus type and direction "
+    "as their stimfiles name them; each fold fits every voxel on the other runs -- the prefit, "
+    "the fit and, with the GLMsingle library, the HRF -- and predicts the runs it holds out with "
+    "the amplitude of that fit. The analysis then has the overlays cvR2 (the variance of the "
+    "held-out runs the predictions explain, pooled over all of them, which can be negative) and "
+    "cvr (the correlation of the held-out runs with their predictions), and keeps each fold's "
+    "parameters and each held-out run's scores in d.crossValidation: models with different "
+    "numbers of parameters are compared by how well they predict runs they were not fitted on. "
+    "With as many folds as runs this is leave-one-run-out cross-validation. Only for a "
+    "concatenation of runs, and not with prefitOnly or betaEachScan.")
+#: the crossvalFolds row's help (no '=' in it)
+CROSSVAL_FOLDS_HELP = (
+    "The number of folds of the cross-validation (mrPyTools' own row), at least 2 and at most "
+    "the number of runs: each fold holds out about runs/folds runs, spread over the stimulus "
+    "types and directions (8 runs of 4 wedge or ring runs and 4 bar runs in 4 folds: each fold "
+    "holds out one of each). Each fold costs roughly a fit of the runs it trains on. A script "
+    "may give the folds themselves: a list of the runs each fold holds out.")
+#: the crossvalFullFit row's help (no '=' in it)
+CROSSVAL_FULL_FIT_HELP = (
+    "Also fit all runs together (mrPyTools' own row): the analysis' ordinary overlays -- r2, "
+    "polarAngle, eccentricity, rfHalfWidth -- and each voxel's fit for pRFPlot, exactly as "
+    "without cross-validation. Unticked, only the folds are fitted: the ordinary overlays stay "
+    "empty and pRFPlot has no fit to show.")
 
 
 def _num(x, default=None):
@@ -315,7 +355,10 @@ def num_workers_row() -> list:
 #: the rows of pRFFit's part of the dialog that are mrPyTools' own, not MATLAB's pRFGUI's, in
 #: the dialog's order: they change what is computed, so -- unlike :data:`PORT_ONLY_ROWS` -- they
 #: move into ``params.pRFFit`` with MATLAB's rows and the analysis keeps them
-PORT_ONLY_FIT_ROWS = ("nestedStart", "hrfType")
+PORT_ONLY_FIT_ROWS = ("nestedStart", "hrfType", "crossvalFolds", "crossvalFullFit")
+#: the rows pRFFitParamsOnly's dialog (pRFFit's interrogator: one voxel, from the usual start,
+#: on every run) leaves out
+_NOT_FOR_ONE_VOXEL = ("nestedStart", "crossvalFolds", "crossvalFullFit")
 
 
 def nested_start_row() -> list:
@@ -338,6 +381,21 @@ def hrf_type_row() -> list:
     ``params.pRFFit`` (pRFFit's fitParams.hrfType, which the worker processes get with the
     rest of fitTypeParams) and stays with the analysis."""
     return ["hrfType", list(HRF_TYPES), HRF_TYPE_HELP]
+
+
+def crossval_rows() -> list:
+    """mrPyTools' two rows of pRFFit right after crossval, both contingent on it (MATLAB's
+    dialog leaves such rows [] while their box is unticked, as diffOfGamma's): crossvalFolds --
+    the folds, :data:`CROSSVAL_FOLDS_DEFAULT` by default, a whole number from 2 (the driver
+    refuses more folds than the scan's runs) -- and crossvalFullFit -- also the fit of all runs,
+    on by default --, their help :data:`CROSSVAL_FOLDS_HELP` and :data:`CROSSVAL_FULL_FIT_HELP`.
+    They move into ``params.pRFFit`` (the driver reads them) and stay with the analysis.
+    pRFFitParamsOnly's dialog (pRFFit's interrogator, which fits one voxel on every run) does not
+    show them."""
+    return [["crossvalFolds", CROSSVAL_FOLDS_DEFAULT, "minmax=[2 inf]", "incdec=[-1 1]",
+             "round=1", CROSSVAL_FOLDS_HELP, "contingent=crossval"],
+            ["crossvalFullFit", True, "type=checkbox", CROSSVAL_FULL_FIT_HELP,
+             "contingent=crossval"]]
 
 
 def fit_params_info(v=None, *, matlab=False) -> list:
@@ -443,20 +501,20 @@ def fit_params_info(v=None, *, matlab=False) -> list:
          "ignore that percentage of frames of the stimulus that differ within an average. If "
          "this threshold is exceeded, the code will ask you if you want to continue - otherwise "
          "it will just print out to the buffer the number of frames that have the problem"],
-        ["crossval", False, "type=checkbox", "Check this to run leave-one-run-out "
-         "cross-validation."],
+        ["crossval", False, "type=checkbox", CROSSVAL_HELP],
     ]
+    rows += crossval_rows()                     # (mrPyTools' own: after crossval)
     return rows
 
 
 #: the names of pRFFit's rows, in order (with the view's two Display stimulus rows, and
-#: mrPyTools' nestedStart and hrfType: :data:`PORT_ONLY_FIT_ROWS`)
+#: mrPyTools' nestedStart, hrfType, crossvalFolds and crossvalFullFit: :data:`PORT_ONLY_FIT_ROWS`)
 FIT_PARAM_NAMES = (
     "rfType", "betaEachScan", "algorithm", "defaultConstraints", "prefitOnly", "quickPrefit",
     "nestedStart", "verbose", "yFlipStimulus", "xFlipStimulus", "timeShiftStimulus", "dispStim",
     "dispStimScan", "hrfType", "timelag", "tau", "exponent", "diffOfGamma", "amplitudeRatio",
     "timelag2", "tau2", "exponent2", "dispHDR", "saveStimImage", "recomputeStimImage",
-    "applyFiltering", "stimImageDiffTolerance", "crossval")
+    "applyFiltering", "stimImageDiffTolerance", "crossval", "crossvalFolds", "crossvalFullFit")
 #: MATLAB's pRFGUI's rows of pRFFit, in its order: :data:`FIT_PARAM_NAMES` without mrPyTools'
 MATLAB_FIT_PARAM_NAMES = tuple(n for n in FIT_PARAM_NAMES if n not in PORT_ONLY_FIT_ROWS)
 
@@ -566,8 +624,9 @@ def pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
         n_top = len(info)
         info = info + fit_params_info(v, matlab=matlab)
         if pRFFitParamsOnly:
-            # (pRFFit's interrogator fits from the usual start only: no nestedStart row)
-            info = [row for row in info if row[0] != "nestedStart"]
+            # (pRFFit's interrogator fits one voxel from the usual start, on every run: no
+            # nestedStart row, no cross-validation rows)
+            info = [row for row in info if row[0] not in _NOT_FOR_ONE_VOXEL]
         params = _ask(info, DIALOG_TITLE, bool(defaultParams))
         if params is None:
             return None

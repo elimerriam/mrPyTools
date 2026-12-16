@@ -718,6 +718,35 @@ def test_compare_two_models_fits():
                                             "DNN analysis): matlab False / True")
 
 
+def test_compare_a_model_with_the_gaussian():
+    """notes/08's comparison of each model with the circular Gaussian: a CSS fitted with the
+    nested start ('on': its d has nestedStartWon) against the Gaussian (which has no nested point,
+    so its d never has one, whatever its nestedStart) -- the model ignored -- is no difference,
+    either way round; two models that both have a nested point still differ in it (CSS 'on'
+    against CSS 'off'); without the model ignored, a merge refuses the pair as before (the model
+    first, then the nested start), and a continued run's policy is unchanged."""
+    css_on = sig(_params("gaussian-css", nested="on"), _d([1, 2], CSS, won=[1, 0]),
+                 who="the CSS analysis")
+    for nested in (None, "on", "off"):
+        gauss = sig(_params("gaussian", nested=nested), _d([1, 2], GAUSS),
+                    who="the Gaussian analysis")
+        assert SG.compare(css_on, gauss, ignore=("model", "paramNames")) == []
+        assert SG.compare(gauss, css_on, ignore=("model", "paramNames")) == []
+        assert keys_of(SG.compare(css_on, gauss)) == [("model", "refuse"),
+                                                      ("nestedStart", "refuse")]
+        with pytest.raises(MG.ModelMismatch):
+            MG.check_models(_params("gaussian-css", nested="on"), _params("gaussian"),
+                            [_d([1], CSS, won=[1])], [_d([2], GAUSS)])
+    css_off = sig(_params("gaussian-css", nested="off"), _d([1, 2], CSS), who="the CSS 'off'")
+    assert keys_of(SG.compare(css_on, css_off, ignore=("model", "paramNames"))) == \
+        [("nestedStart", "refuse")]
+    # (a continued run of the CSS analysis whose settings have a nestedStart of their own that
+    # differs: refused as before)
+    got = SG.compare(css_on, planned("gaussian-css", nested="off", given=True).with_scan(
+        1, nested_start=False), keys=("nestedStart",), scans=(1,))
+    assert keys_of(got) == [("nestedStart", "refuse")]
+
+
 def test_continuation_keeps_the_old_order():
     """A continued run's first stage checks as before 2026-12-15: the analyses' fits and HRF
     setting agree, these settings' HRF, then the model -- so settings that change both the

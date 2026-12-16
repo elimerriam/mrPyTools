@@ -902,12 +902,12 @@ class VoxelBlock:
     error: Any = None
 
 
-def fit_voxels(pool, x, y, z, read, *, cancelled, block_size, chunk, order=None,
-               on_fitted=None, on_turn=None, on_results=None):
+def fit_voxels(pool, x, y, z, read, *, cancelled, block_size, chunk, order=None, rows=None,
+               nested=None, on_fitted=None, on_turn=None, on_results=None):
     """A scan's voxels (``x``, ``y``, ``z``: 1-based float arrays, reordered in place block by
     block) fitted in blocks of ``block_size`` through ``pool`` (a :class:`FitPool`), ``chunk``
-    voxels a task -- pRF.m's block loop (driver.py's per scan; crossval's cross-validated mode can
-    run a fold so).
+    voxels a task -- pRF.m's block loop (driver.py's per scan, and per fold of its
+    cross-validated mode).
 
     The processes never wait for a block's turn: block k+1 is read ahead -- its coordinates
     sorted into copies (``order(x, y, z)``: the permutation; None keeps them), its time series
@@ -920,7 +920,16 @@ def fit_voxels(pool, x, y, z, read, *, cancelled, block_size, chunk, order=None,
     (per task the worker's (results, messages), in task order), and only then block k+1's turn.
     ``on_fitted(count)`` as tasks end: the voxels whose fits have ended, whatever their block.
     ``cancelled()`` is polled at each block and while waiting (:class:`Cancelled`; a block's
-    error -- reading it, queueing it -- is raised at its turn)."""
+    error -- reading it, queueing it -- is raised at its turn).
+
+    Two hooks change what the tasks carry -- the block's time series as read stays the
+    block's ``series`` (for ``on_turn`` / ``on_results``: a cross-validated fold evaluates its
+    held-out runs from them): ``rows(series)`` -> the rows the tasks give the workers, one per
+    voxel (a fold's training frames: crossval.CVFold.train_series; None: the series as read), and
+    ``nested(indices)`` -> per voxel of a task (its 0-based indices among the voxels) its
+    circular Gaussian's fit for the port's nested start -- the task's sixth entry, which
+    :func:`fit_task` uses instead of fitting the Gaussian again (a fold's Gaussian fits, made
+    first: crossval.cross_validate's flow; None: tasks of five entries)."""
     n = x.size
     fitted = [0]
 
@@ -940,11 +949,15 @@ def fit_voxels(pool, x, y, z, read, *, cancelled, block_size, chunk, order=None,
                 perm = order(x[sl], y[sl], z[sl])
                 blk.x, blk.y, blk.z = x[sl][perm], y[sl][perm], z[sl][perm]
             blk.series = read(blk.x, blk.y, blk.z)
+            fit_rows = blk.series if rows is None else rows(blk.series)
             idx = np.arange(blk.start, blk.end)
             blk.tasks = []
             for c in range(0, idx.size, chunk):
                 sel = slice(c, min(c + chunk, idx.size))
-                blk.tasks.append((idx[sel], blk.x[sel], blk.y[sel], blk.z[sel], blk.series[sel]))
+                task = (idx[sel], blk.x[sel], blk.y[sel], blk.z[sel], fit_rows[sel])
+                if nested is not None:
+                    task += (list(nested(idx[sel])),)
+                blk.tasks.append(task)
             blk.batch = pool.submit(blk.tasks, on_done=lambda k, res, tasks=blk.tasks:
                                     on_done(k, res, tasks))
         except Exception as e:  # noqa: BLE001  (raised at the block's turn)

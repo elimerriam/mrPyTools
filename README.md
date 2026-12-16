@@ -1466,3 +1466,48 @@ the 300 synthetic voxels took 35 minutes in 18 pieces without the nested start -
 and worker 4.1 s for divNorm-neural, 0.46 s for CSS, 0.24 s for the Gaussian -- and 45 minutes
 in 24 pieces with it (5.3 s, 0.64 s and 0.28 s; 9.1 against 7.1 s per voxel in all); the merge
 with 1000 ROIs per truth and size 40 s, with `--compare-with` 75 s.
+
+## pRF model comparison: comparing two cross-validated analyses
+
+`tools/prf_compare_cv.py` compares two cross-validated pRF analyses of one scan -- made with
+pRFGUI's crossval box, e.g. 'gaussian-css' (saved as pRF_css) against 'divNorm-neural' (pRF_dnn),
+both with hrfType 'GLMsingle library' and the same folds -- by how well each predicts the runs its
+folds held out (notes/08). It opens the session read-only and writes nothing into it (`--json`
+and `--map` are refused inside a session's folder). In the venv, from the repository's folder,
+one command per line (SESSION stands for the session's folder):
+
+```
+python tools/prf_compare_cv.py SESSION --a pRF_css --b pRF_dnn --roi lV1 --roi rV1 --select-by pRF_gauss --threshold 0.1 --json validation/out/compare_cv.json --map validation/out/dcvR2.nii
+```
+
+```
+mrpytools disp-overlay --read-only SESSION validation/out/dcvR2.nii --group Concatenation --scan 1
+```
+
+The analyses are named as File > Analysis > Load finds them in the group's folder (or in
+`<group>/pRFAnal`, where pRF saves them); `--group` (default Concatenation) and `--scan` (default
+1) choose the scan; `--roi` names ROIs of the session's ROIs folder (lV1 and rV1: File > ROI >
+Import Freesurfer Label, then saved), their voxels taken as pRF's 'ROI:' restriction takes them;
+`--select-by` a third cross-validated analysis -- e.g. the Gaussian, which both models nest --
+whose cvR2 >= `--threshold` chooses the voxels, independently of the two models compared (without
+it every voxel both fitted is used, with a warning). Several subjects: `--session` once per
+subject (or `--sessions` with a JSON list of {"session", "group", "scan", "a", "b", "selectBy",
+"label"}); `--map` then names a folder, one map per subject. The tool refuses analyses that are
+not cross-validated or that differ in anything but the model (hrfType, stimulus grid, nested
+start, fold plan: analysis/prf/signature.py), and leaves out voxels with a failed fold or a
+flagged held-out prediction in either, counted per model.
+
+The report gives per subject and ROI the voxels kept, the mean cvR2 and cvr of each model, the
+mean and median of dcvR2 = cvR2(A) - cvR2(B) and the share of voxels with dcvR2 > 0, per held-out
+run the ROI's mean dR2w (their mean is the mean dcvR2), per stimulus type the difference, the
+sign-flip tests over runs and over folds and the corrected resampled t over the folds; with
+several subjects, per ROI the one-sample t test and the exact Wilcoxon signed-rank test of the
+subjects' mean dcvR2. `--json` holds every number, per voxel too; `--map` is the dcvR2 of every
+voxel both analyses fitted, a NIfTI file in the scan's space. Caveats (the report says each
+once): the within-subject tests are not calibrated -- a fold's held-out runs share its fit and
+the training sets overlap, so the per-run sign flips are anti-conservative and their nominal p is
+not a p value to report, the per-fold flips cannot go below 2/2^k (0.125 with 4 folds), the
+corrected t is a heuristic --, and the across-subject tests are the primary inference. A positive
+dcvR2 is no voxel-wise call beyond the null spread (that needs the simulation's null), and one of
+two models that both nest the Gaussian predicting better is no evidence for its nonlinearity:
+compare each with the Gaussian too.

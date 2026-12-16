@@ -753,6 +753,15 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     r = np.asarray(d.r, dtype=float)[k, :] if np.size(d.r) else np.zeros(0)
     params = np.asarray(d.params, dtype=float)[:, k]
     params_info = d.get("paramsInfo")
+    # (mrPyTools' cross-validated mode without the fit of all runs: the d holds no fit to draw)
+    from ..analysis.prf import signature as prf_signature
+    plan = prf_signature.cv_plan_of(d)
+    if plan is not None and plan.full_fit is False and not np.any(np.isfinite(params)):
+        mlr.disp("(pRFPlot) Voxel [%i %i %i] of analysis '%s' has no fit of all runs: the analysis "
+                 "was cross-validated without it (crossvalFullFit off), so there is no model to "
+                 "plot -- its folds' results are in the overlays cvR2 and cvr and in "
+                 "d.crossValidation" % (int(x), int(y), int(z), a.get("name")))
+        return None
     # (hrfType 'GLMsingle library': the model with the voxel's HRF, which getModelResponse needs)
     hrf_index = None
     if hrf_type(fit_params) == LIBRARY:

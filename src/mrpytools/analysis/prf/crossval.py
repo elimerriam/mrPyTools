@@ -1,9 +1,9 @@
 """Cross-validation of pRF models across runs -- the machinery of notes/08_prf_model_comparison.md
 (the user's decisions of 2026-12-04: cross-validation across runs as the primary criterion, 4
 stratified folds, the score cvR2 with the training amplitude and cvr next to it, a model-recovery
-simulation first). Library code: the model-recovery simulation (tools/) uses it first, the pRF
-driver later; nothing here touches ``mlr``, a view or Qt except :func:`scan_run_labels`, which
-reads a view.
+simulation first). Library code: the model-recovery simulation (tools/) and the pRF driver's
+cross-validated mode (driver.py, pRFGUI's crossval) use it; nothing here touches ``mlr``, a view
+or Qt except :func:`scan_run_labels`, which reads a view.
 
 **The design.** The runs of a concatenation are the independent units: each fold holds out some
 runs, fits every voxel on the other runs -- the whole of a pRF run's fit, pRFFit as the driver
@@ -210,10 +210,56 @@ FitPool loop above, release the fold before evaluating its voxels: :meth:`CVFold
 only the fitted parameters, not the prefit (the same results, bit for bit: tested), which frees
 the prefit (0.57 GB with the library's full grid) a voxel loop sooner.
 
-Not here yet (notes/08, "Implementation status"): the driver's cross-validated analysis (folds
-fitted as sub-concatenations through pool.fit_voxels / :func:`cross_validate`, cvR2 / cvr
-overlays, each fold's parameters and HRF index). The model-recovery simulation
-(tools/prf_model_comparison_sim.py) runs :func:`cross_validate`.
+**The driver's cross-validated mode** (driver.py, "Cross-validation"; pRFGUI's crossval box with
+the port's rows crossvalFolds and crossvalFullFit): per scan :func:`prepare_cv` of the scan's
+stimulus operator, concatInfo, fitTypeParams and constraints, the labels its stimfiles give
+(:func:`scan_run_labels`) and the folds prepare made (and said, with :func:`memory_report`'s
+numbers); per fold :meth:`CVFold.prepare`, the voxels' training frames fitted through the
+driver's blocks and pool (pool.fit_voxels' ``rows`` hook, :meth:`CVFold.static`; with the nested
+start the Gaussian's fold first -- prepared, its voxels fitted, released --, its fits carried to
+the model's workers by the tasks, as :func:`cross_validate` does, the model's fold prepared
+without it: ``gaussian=False``), :meth:`CVFold.evaluate` of each voxel's held-out runs from the
+block's full series, written into the scan's :class:`CVStore` as each block comes in,
+:meth:`CVFold.release`; then :meth:`CVStore.record` -- the folds pooled per voxel as
+:func:`combine_folds` pools them -- into the scan's d: the same numbers as :func:`cv_voxel` and
+:func:`cross_validate` (through :func:`cv_store`) for the same voxels and plan, bit for bit.
+:func:`check_scan` says before any plan is made what :func:`prepare_cv` would refuse. The
+model-recovery simulation (tools/prf_model_comparison_sim.py) runs :func:`cross_validate`.
+
+**The record** (:func:`cv_store`, :func:`cv_load`): a cross-validated scan's d keeps its plan and
+its voxels' results in one field, ``d.crossValidation`` (signature.CV_FIELD) -- plain arrays and
+cells only, no struct-valued field (MATLAB loads it; its mrParamsDisp would break on structs of
+structs), voxels along the second axis in d.linearCoords' order, as d.params (parameters x
+voxels): the plan's fields (:data:`CV_PLAN_FIELDS`), which signature.py compares (k, folds,
+planVersion, fullDataFit; the labels are information only), then the per-voxel arrays of fields.py's
+table CV_VOXEL_FIELDS, which saveAnalysis' Merge joins along the voxels (merge.py). A gaussian
+analysis of 6 voxels of a concatenation of four runs -- wedges clockwise and counter-clockwise,
+rings expanding and contracting -- in 2 folds (tests/test_prf_cv_app.py's session)::
+
+    planVersion           1.0
+    k                     2.0
+    folds                 1 x 2 cell of 1 x m double: [1 3], [2 4]
+    labels                1 x 4 cell: 'wedges(-1)' 'wedges(+1)' 'rings(+1)' 'rings(-1)'
+    runType               1 x 4 cell: 'wedges' 'wedges' 'rings' 'rings'
+    foldOfRun             [1 2 1 2]
+    fullDataFit           True (logical)
+    cvR2                  1 x 6   [0.408 0.419 0.362 0.433 0.424 0.352]
+    cvr                   1 x 6   [0.639 0.647 0.602 0.658 0.651 0.594]
+    SSres, SStot, R2, r   4 x 6   (row i: run i, held out by fold foldOfRun(i))
+    flagged               4 x 6   0 (FLAG_CODES: 1 'nonfinite', 2 'extreme')
+    foldParams            3 x 6 x 2   (x, y, rfWidth of each fold's fit)
+    foldHrfIndex          2 x 6   NaN (the canonical HRF; with the library 1-20)
+    foldBeta, foldOffset  2 x 6
+    foldTrainR2           2 x 6
+    foldFailed            2 x 6   logical
+    foldNestedStartWon    2 x 6   NaN (no nested start; with it 1 / 0)
+
+:func:`cv_load` gives back per voxel the dicts :func:`run_differences` and :func:`run_means`
+take (the runs with their SSres, SStot, R2, r, fold, type and flag; cvR2; cvr; the folds;
+failedFolds; the flagged runs; cvR2 per stimulus type and label; given the scan's d, each voxel's
+linear coordinate, to line up two analyses' voxels) -- :func:`run_differences` of two scans'
+loaded records gives what it gives for their :func:`combine_folds` results, bit for bit, also
+through a MAT file.
 """
 
 from __future__ import annotations
@@ -233,11 +279,12 @@ from .pool import FitPool, FitStatic, NestedGaussian, first_call, fit_voxel
 __all__ = ["STIMULUS_TYPES", "BAR_TYPES", "PER_RUN_FIELDS", "PER_FRAME_FIELDS", "run_labels",
            "stimfile_label", "image_labels", "scan_run_labels", "label_key", "label_type",
            "stratified_folds", "check_folds", "balance_report", "SubConcat",
-           "sub_concatenation", "run_frames", "treated_series", "prepare_cv", "CVPlan",
-           "CVFold", "fit_results", "combine_folds", "cv_voxel", "cross_validate",
-           "run_differences", "run_means", "sign_flip_test", "corrected_t_test",
-           "MAX_SIGN_FLIP_RUNS", "CHUNK_VOXELS", "EXTREME_FACTOR", "RUN_FIELDS", "FOLD_FIELDS",
-           "RUN_MEAN_STATS"]
+           "sub_concatenation", "run_frames", "treated_series", "check_scan", "prepare_cv",
+           "CVPlan", "CVFold", "memory_report", "fit_results", "combine_folds", "cv_voxel",
+           "cross_validate", "cv_store", "CVStore", "cv_load", "cv_plan_fields", "run_differences",
+           "run_means", "sign_flip_test", "corrected_t_test", "MAX_SIGN_FLIP_RUNS",
+           "CHUNK_VOXELS", "EXTREME_FACTOR", "CV_PLAN_VERSION", "CV_PLAN_FIELDS", "FLAG_CODES",
+           "RUN_FIELDS", "FOLD_FIELDS", "RUN_MEAN_STATS"]
 
 _log = logging.getLogger(__name__)
 
@@ -273,6 +320,20 @@ MAX_SIGN_FLIP_RUNS = 24
 #: far below 0. The flag only reports (``peakRatio`` is kept for a threshold of the simulation's
 #: own).
 EXTREME_FACTOR = 10.0
+
+#: The version of a cross-validated scan's plan and record (:func:`cv_store`: d.crossValidation's
+#: ``planVersion``): the rules its folds follow (:func:`stratified_folds`, the scores of
+#: :meth:`CVFold.evaluate`, the pooling of :func:`combine_folds`) and its layout. signature.py
+#: compares it -- fits of two versions are not joined in one analysis.
+CV_PLAN_VERSION = 1
+
+#: d.crossValidation.flagged's codes of :meth:`CVFold.evaluate`'s flags (0: not flagged)
+FLAG_CODES = {"nonfinite": 1, "extreme": 2}
+_FLAG_NAMES = {code: name for name, code in FLAG_CODES.items()}
+
+#: d.crossValidation's plan fields (:func:`cv_store`), in its order; its per-voxel arrays follow
+#: them (fields.py CV_VOXEL_FIELDS)
+CV_PLAN_FIELDS = ("planVersion", "k", "folds", "labels", "runType", "foldOfRun", "fullDataFit")
 
 #: How many sub-concatenations' call contexts a plan keeps (its folds' training and held-out
 #: ones, and a few made ad hoc; beyond it the kept ones are dropped and made again as needed).
@@ -869,6 +930,63 @@ def fit_results(task_results) -> list:
     return out
 
 
+def _memory_row(fold, train_frames, fit_type_params, nested) -> dict:
+    """One fold's row of a memory report, before its prefit is computed (:meth:`CVFold.memory`
+    adds what it knows once computed): its training frames, the prefit grid (7623 points, 196
+    with quickPrefit), with hrfType 'GLMsingle library' 20 HRFs in float32, else float64, the
+    prefit's bytes and -- with the nested start -- the Gaussian's prefit of the same size."""
+    quick = fit_type_params.get("quickPrefit")
+    n_grid = int(_num(F.prefit_grid(quick if quick is not None else 0).n))
+    T = int(train_frames)
+    lib = HL.hrf_type(fit_type_params) == HL.LIBRARY
+    prefit_bytes = (HL.LIBRARY_SIZE * n_grid * T * 4) if lib else n_grid * T * 8
+    return {"fold": int(fold), "trainFrames": T, "gridPoints": n_grid,
+            "hrfs": HL.LIBRARY_SIZE if lib else None, "dtype": "float32" if lib else "float64",
+            "prefitBytes": prefit_bytes, "nestedBytes": prefit_bytes if nested else 0,
+            "computed": False}
+
+
+def _memory_summary(rows, hrf_type, sequential=False) -> dict:
+    """A memory report of the folds' ``rows`` (:func:`_memory_row`'s): the largest prefit (one
+    fold at a time), all folds' together and a printable ``text``. ``sequential``: the nested
+    start's Gaussian prefit of a fold is let go before the fold's own is computed (the driver's
+    cross-validated mode: the model's workers get the Gaussian's fits with their tasks), so one
+    fold's peak is the larger of the two, not their sum."""
+    def peak(r):
+        return max(r["prefitBytes"], r["nestedBytes"]) if sequential else \
+            r["prefitBytes"] + r["nestedBytes"]
+    big = max(peak(r) for r in rows)
+    tot = sum(r["prefitBytes"] + r["nestedBytes"] for r in rows)
+    lines = ["prefit per fold (%s, %i grid points%s):" % (
+        hrf_type, rows[0]["gridPoints"],
+        ", %i HRFs, float32" % HL.LIBRARY_SIZE if rows[0]["hrfs"] else ", float64")]
+    gauss = ("before it the nested start's Gaussian prefit, %s, let go before it is computed"
+             if sequential else "+ %s: the nested start's Gaussian prefit")
+    for r in rows:
+        lines.append("  fold %i: %i training frames, %s%s" % (
+            r["fold"], r["trainFrames"], _size_text(r["prefitBytes"]),
+            " (%s)" % (gauss % _size_text(r["nestedBytes"])) if r["nestedBytes"] else ""))
+    lines.append("  one fold at a time: %s; all folds at once: %s" % (_size_text(big),
+                                                                     _size_text(tot)))
+    return {"folds": rows, "maxBytes": big, "totalBytes": tot, "text": "\n".join(lines)}
+
+
+def memory_report(concat_info, folds, fit_type_params, *, nested=False, sequential=False) -> dict:
+    """:meth:`CVPlan.memory_report`'s numbers and text before any plan is made -- no stimulus
+    operator, no prefit: what the driver's prepare says before anything is computed --, for the
+    folds ``folds`` (per fold the runs it holds out, 1-based) of a concatenation
+    (``concat_info``: its runTransition) fitted with ``fit_type_params`` (hrfType, quickPrefit);
+    ``nested``: with the nested start's Gaussian prefit of each fold; ``sequential``: that prefit
+    let go before the fold's own is computed (the driver's mode; :func:`_memory_summary`)."""
+    frames = [int(f.size) for f in run_frames(concat_info)]
+    rows = []
+    for i, test in enumerate(folds, 1):
+        held = {int(r) for r in test}
+        train = sum(n for r, n in enumerate(frames, 1) if r not in held)
+        rows.append(_memory_row(i, train, fit_type_params, nested))
+    return _memory_summary(rows, HL.hrf_type(fit_type_params), sequential)
+
+
 class CVFold:
     """One fold of a :class:`CVPlan`: ``index`` (1-based), ``test_runs`` (held out), ``train_runs``,
     ``train`` (the training runs' :class:`SubConcat`), ``tests`` (one SubConcat per held-out run),
@@ -901,16 +1019,19 @@ class CVFold:
         return None if g is None else g.folds[self.index - 1]
 
     # -- the training first call -----------------------------------------------------------------
-    def prepare(self, *, progress=None):
+    def prepare(self, *, progress=None, gaussian=True):
         """pRFFit's first call on the training sub-concatenation, as the driver's per scan
         (returnPrefit; concatInfoIsOwn): the prefit computed from the training runs' stimulus
         alone -- with hrfType 'GLMsingle library' the joint prefit --, the paramsInfo (the plan's)
         and the concatInfo the voxels' calls get; with the nested start on also the circular
         Gaussian's on the same runs (its fold's :meth:`prepare`: once, also when another plan
         shares the Gaussian). Once; returns the fold. ``progress``: pRFFit's (called while the
-        prefit computes; raise there to cancel)."""
+        prefit computes; raise there to cancel). ``gaussian`` False: this fold's own first call
+        only, not the Gaussian's -- for a caller that fitted the voxels' Gaussians first and
+        released the Gaussian's fold, and gives this fold's fits the Gaussian's fits with the
+        tasks (:meth:`static` with ``gaussian`` False; the driver's cross-validated mode)."""
         g = self.gaussian
-        if g is not None:
+        if g is not None and gaussian:
             g.prepare(progress=progress)
         if self.first is not None:
             return self
@@ -954,18 +1075,9 @@ class CVFold:
         computed, ``actualBytes`` (the prefit's own size, the Gaussian's included). The stimulus
         operators share the full concatenation's frames (no copy)."""
         p = self.plan
-        quick = p.fit_type_params.get("quickPrefit")
-        n_grid = int(_num(F.prefit_grid(quick if quick is not None else 0).n))
-        T = self.train.n_frames
-        lib = p.hrf_type == HL.LIBRARY
-        prefit_bytes = (HL.LIBRARY_SIZE * n_grid * T * 4) if lib else n_grid * T * 8
         g = self.gaussian
-        out = {"fold": self.index, "trainFrames": T, "gridPoints": n_grid,
-               "hrfs": HL.LIBRARY_SIZE if lib else None,
-               "dtype": "float32" if lib else "float64",
-               "prefitBytes": prefit_bytes,
-               "nestedBytes": prefit_bytes if g is not None else 0,
-               "computed": self.first is not None}
+        out = _memory_row(self.index, self.train.n_frames, p.fit_type_params, g is not None)
+        out["computed"] = self.first is not None
         if self.first is not None:
             got = 0
             for first in (self.first, None if g is None else g.first):
@@ -986,17 +1098,19 @@ class CVFold:
                          model=p.model, literal_power=bool(p.literal_power),
                          double=bool(p.double), lean=bool(p.lean), nested=nested)
 
-    def static(self, n_voxels=1, *, group_name="") -> FitStatic:
+    def static(self, n_voxels=1, *, group_name="", gaussian=True) -> FitStatic:
         """The static data of a pool.FitPool for this fold (a pool.FitStatic, as driver.py's per
         scan: the training operator, concatInfo, prefit and paramsInfo of :meth:`prepare`, the
         plan's fitTypeParams, frame period, model, power, precision and lean objective, the
         module switches as they are now; junk frames 0; with the nested start ``nested``: the
         Gaussian's fold's fitTypeParams, prefit, paramsInfo, concatInfo and model, from which each
-        worker fits the voxel's Gaussian first)."""
+        worker fits the voxel's Gaussian first). ``gaussian`` False: ``nested`` None also with
+        the nested start -- the tasks carry the voxels' Gaussian fits (pool.fit_task's sixth
+        entry), so the Gaussian's fold need not be prepared (:meth:`prepare`)."""
         first = self._need()
         g = self.gaussian
         nested = None
-        if g is not None:
+        if g is not None and gaussian:
             gf = g._need()
             nested = NestedGaussian(g.plan.fit_type_params, gf.prefit, gf.paramsInfo,
                                     gf.concatInfo, M.GAUSSIAN_MODEL)
@@ -1266,21 +1380,8 @@ class CVPlan:
     def memory_report(self) -> dict:
         """Per fold :meth:`CVFold.memory`, the largest prefit (one fold at a time) and all folds'
         together -- with the nested start the Gaussian's prefit of each fold included -- with a
-        printable ``text``."""
-        rows = [f.memory() for f in self.folds]
-        big = max(r["prefitBytes"] + r["nestedBytes"] for r in rows)
-        tot = sum(r["prefitBytes"] + r["nestedBytes"] for r in rows)
-        lines = ["prefit per fold (%s, %i grid points%s):" % (
-            self.hrf_type, rows[0]["gridPoints"],
-            ", %i HRFs, float32" % HL.LIBRARY_SIZE if rows[0]["hrfs"] else ", float64")]
-        for r in rows:
-            lines.append("  fold %i: %i training frames, %s%s" % (
-                r["fold"], r["trainFrames"], _size_text(r["prefitBytes"]),
-                " (+ %s: the nested start's Gaussian prefit)" % _size_text(r["nestedBytes"])
-                if r["nestedBytes"] else ""))
-        lines.append("  one fold at a time: %s; all folds at once: %s" % (_size_text(big),
-                                                                         _size_text(tot)))
-        return {"folds": rows, "maxBytes": big, "totalBytes": tot, "text": "\n".join(lines)}
+        printable ``text`` (the numbers :func:`memory_report` gives before a plan is made)."""
+        return _memory_summary([f.memory() for f in self.folds], self.hrf_type)
 
     # -- model time courses ----------------------------------------------------------------------
     def _context(self, sub):
@@ -1316,10 +1417,62 @@ class CVPlan:
         return sub_concatenation(self.op, self.concat_info, range(1, self.n_runs + 1))
 
 
+def _check_inputs(ftp, ci, junk_frames) -> int:
+    """:func:`prepare_cv`'s refusals of a scan and its settings, in their order (ValueError):
+    an invalid nestedStart, betaEachScan on, the scan's own junk frames, a concatInfo that is no
+    concatenation's (no runTransition), without totalJunkedFrames, of fewer than 2 runs. Returns
+    the number of runs."""
+    F.nested_start_setting(ftp)                 # (an invalid nestedStart: ValueError)
+    if bool(_num(ftp.get("betaEachScan"), 0)):
+        raise ValueError("(crossval) betaEachScan must be off for cross-validation: the training "
+                         "amplitude is one scaleAndOffset across the training runs")
+    nj = int(_num(junk_frames, 0) or 0)
+    if nj:
+        raise ValueError("(crossval) the scan has %i junk frames of its own; a concatenation has "
+                         "none (concatTSeries records its runs' junk frames per run in its "
+                         "concatInfo), and pRFFit would drop them from the start of the whole "
+                         "series, not of each run" % nj)
+    if ci is None or is_empty(ci) or "runTransition" not in ci:
+        raise ValueError("(crossval) cross-validation across runs needs the concatInfo of a "
+                         "concatenation (driver.first_fit_concat_info)")
+    if "totalJunkedFrames" not in ci:
+        raise ValueError("(crossval) the concatInfo has no totalJunkedFrames: pass pRFFit's "
+                         "(driver.first_fit_concat_info adds it from the scan's parameters)")
+    n_runs = int(_num(ci.get("n"), 1))
+    if n_runs < 2:
+        raise ValueError("(crossval) cross-validation across runs needs a scan of at least 2 runs "
+                         "(a concatenation); this one has %i" % n_runs)
+    return n_runs
+
+
+def check_scan(concat_info, fit_type_params, *, junk_frames=0, k=None, folds=None) -> int:
+    """What :func:`prepare_cv` would refuse about a scan and its settings, said before any plan
+    is made (the driver's prepare, before anything is computed): ValueError -- its message
+    '(crossval) ...' says why -- for fitTypeParams' invalid nestedStart or betaEachScan on, the
+    scan's own junk frames, a concatInfo that is no concatenation of at least 2 runs (with
+    runTransition and totalJunkedFrames: driver.first_fit_concat_info's), ``k`` folds that are
+    fewer than 2 or more than the runs, explicit ``folds`` that are no partition of the runs
+    (:func:`check_folds`). Returns the number of runs."""
+    ftp = MatStruct()
+    for key, value in (fit_type_params.items() if hasattr(fit_type_params, "items") else []):
+        ftp[key] = value
+    n_runs = _check_inputs(ftp, concat_info, junk_frames)
+    if folds is not None:
+        check_folds(folds, n_runs)
+    elif k is not None:
+        k = int(k)
+        if k < 2:
+            raise ValueError("(crossval) cross-validation needs at least 2 folds, not %i" % k)
+        if n_runs < k:
+            raise ValueError("(crossval) %i folds need at least %i runs; this scan has %i"
+                             % (k, k, n_runs))
+    return n_runs
+
+
 def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k=4,
                frame_period, junk_frames=0, params_info=None, model=None, scan=1, matlab=False,
                literal_power=None, double=None, lean=None, disp=None, warn=None,
-               progress=None, gaussian=None) -> CVPlan:
+               progress=None, gaussian=None, nested=None) -> CVPlan:
     """The cross-validation of a concatenation's voxels (module docstring): per fold its training
     sub-concatenation (operator, concatInfo) and its held-out runs' sub-concatenations; per fold's
     first call (the training prefit) on demand -- :meth:`CVFold.prepare`, released by
@@ -1364,7 +1517,11 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
     same folds, frames, frame period, constraints on x, y and the width, algorithm, prefit grid,
     prefitOnly, hrfType, HRF parameters (canonicalFunction / canonicalParams as the model uses
     them), applyFiltering, MATLAB mode, precision and lean objective -- ValueError otherwise
-    (:func:`_check_gaussian_plan`); ignored where the nested start is off."""
+    (:func:`_check_gaussian_plan`); ignored where the nested start is off. ``nested``: None -- the
+    nested start as fitTypeParams' nestedStart has it (above) --, True -- on whatever nestedStart
+    says (ValueError where the model does not contain the Gaussian in these frames) -- or False
+    -- off: the driver's continued run, whose fits follow the analysis' nested start
+    (signature.Continuation.nested), gives its decision so."""
     disp = disp or _quiet
     warn = warn or _log.warning
     ftp = MatStruct()
@@ -1372,27 +1529,8 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
         for key, value in (fit_type_params.items() if hasattr(fit_type_params, "items") else []):
             ftp[key] = value
     ftp.dispFit = 0.0
-    F.nested_start_setting(ftp)                 # (an invalid nestedStart: ValueError)
-    if bool(_num(ftp.get("betaEachScan"), 0)):
-        raise ValueError("(crossval) betaEachScan must be off for cross-validation: the training "
-                         "amplitude is one scaleAndOffset across the training runs")
-    nj = int(_num(junk_frames, 0) or 0)
-    if nj:
-        raise ValueError("(crossval) the scan has %i junk frames of its own; a concatenation has "
-                         "none (concatTSeries records its runs' junk frames per run in its "
-                         "concatInfo), and pRFFit would drop them from the start of the whole "
-                         "series, not of each run" % nj)
     ci = concat_info
-    if ci is None or is_empty(ci) or "runTransition" not in ci:
-        raise ValueError("(crossval) cross-validation across runs needs the concatInfo of a "
-                         "concatenation (driver.first_fit_concat_info)")
-    if "totalJunkedFrames" not in ci:
-        raise ValueError("(crossval) the concatInfo has no totalJunkedFrames: pass pRFFit's "
-                         "(driver.first_fit_concat_info adds it from the scan's parameters)")
-    n_runs = int(_num(ci.get("n"), 1))
-    if n_runs < 2:
-        raise ValueError("(crossval) cross-validation across runs needs a scan of at least 2 runs "
-                         "(a concatenation); this one has %i" % n_runs)
+    n_runs = _check_inputs(ftp, ci, junk_frames)
     model = None if model is None or (isinstance(model, str) and not model) else str(model)
     F.check_hrf_type(ftp, model, matlab=matlab)
     double = bool(F.fit_in_double(ftp, matlab=matlab)) if double is None else bool(double)
@@ -1425,7 +1563,19 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
     # (the port's nested start: the circular Gaussian's plan, with the same folds)
     name = model if model is not None else M.prf_model_name(str(ftp.get("rfType") or "gaussian"),
                                                             matlab)
-    if F.nested_start_applies(ftp, name, op, ci, 0, matlab=matlab):
+    if nested is None:
+        applies = F.nested_start_applies(ftp, name, op, ci, 0, matlab=matlab)
+    elif nested:
+        on = ftp.copy(deep=False)
+        on.nestedStart = "on"
+        applies = F.nested_start_applies(on, name, op, ci, 0, matlab=matlab)
+        if not applies:
+            raise ValueError("(crossval) nested=True, but %s.m does not contain the circular "
+                             "Gaussian in this concatenation's frames (or the run is "
+                             "prefit-only): no nested start to fit from" % name)
+    else:
+        applies = False
+    if applies:
         if gaussian is None:
             gaussian = prepare_cv(op, ci, F.nested_fit_type_params(ftp, name), split,
                                   labels=labels, frame_period=frame_period,
@@ -1846,7 +1996,363 @@ def cross_validate(plans, models, series, *, workers=1, warn=None, check_pool=No
 
 
 # ==============================================================================================
-# 6. statistics
+# 6. the record of a cross-validated scan: d.crossValidation
+# ==============================================================================================
+def _float_or_nan(x) -> float:
+    """A float of a fold result's value (None -> NaN)."""
+    return float("nan") if x is None else float(x)
+
+
+def _plan_params(plan, results) -> int:
+    """The number of the model's parameters of ``plan``'s fits: its paramsInfo's initParams,
+    else the first fold's params any result has (0 when none has any)."""
+    info = plan.params_info
+    try:
+        n = int(np.size(info["initParams"])) if info is not None else 0
+    except (KeyError, TypeError, IndexError):
+        n = 0
+    if n:
+        return n
+    for res in results:
+        for f in res["folds"]:
+            if f.get("params") is not None:
+                return int(np.size(f["params"]))
+    return 0
+
+
+def _cv_array(field, n_runs, n, k, n_params) -> np.ndarray:
+    """An array of d.crossValidation (``field``: fields.CVField) for n voxels, filled with its
+    fill value -- logical for a logical fill."""
+    shape = {"row": (1, n), "runs": (n_runs, n), "folds": (k, n),
+             "params": (n_params, n, k)}[field.shape]
+    if isinstance(field.fill, bool):
+        return np.full(shape, field.fill, dtype=bool)
+    return np.full(shape, field.fill, dtype=float)
+
+
+def _record_plan(plan, full_data_fit) -> MatStruct:
+    """The plan's fields of d.crossValidation (:data:`CV_PLAN_FIELDS`, :func:`cv_store`'s
+    docstring), in their order, of ``plan``'s folds and labels."""
+    from ...mlab import cell_row
+    fold_of_run = np.zeros(plan.n_runs)
+    for f in plan.folds:
+        for r in f.test_runs:
+            fold_of_run[r - 1] = f.index
+    out = MatStruct()
+    out.planVersion = float(CV_PLAN_VERSION)
+    out.k = float(len(plan.folds))
+    out.folds = cell_row([np.asarray(f.test_runs, dtype=float).reshape(1, -1)
+                          for f in plan.folds])
+    out.labels = cell_row([label_key(lab) for lab in plan.labels])
+    out.runType = cell_row([label_type(lab) for lab in plan.labels])
+    out.foldOfRun = fold_of_run.reshape(1, -1)
+    out.fullDataFit = bool(full_data_fit)
+    return out
+
+
+def _put_runs(arrays, j, runs):
+    """Voxel ``j``'s held-out runs' scores (``runs``: :meth:`CVFold.evaluate`'s entries, of one
+    fold or of all) into the record's arrays: SSres, SStot, R2, r and the flag's code."""
+    for one in runs:
+        i = int(one["run"]) - 1
+        for name in ("SSres", "SStot", "R2", "r"):
+            arrays[name][i, j] = one[name]
+        arrays["flagged"][i, j] = FLAG_CODES.get(one.get("flag"), 0)
+
+
+def _put_fold(arrays, j, fold, tests, n_params, who):
+    """Voxel ``j``'s values of one fold (``fold``: a :func:`combine_folds` fold entry, or a
+    :meth:`CVFold.evaluate` / :meth:`CVFold.failed` result -- the same keys) into the record's
+    k x n arrays and foldParams. ValueError for a fold that holds out other runs than the plan's
+    (``tests``: {fold: its held-out runs}) or parameters that are not ``n_params``."""
+    f = int(fold["fold"])
+    if list(fold.get("testRuns") or ()) != tests.get(f):
+        raise ValueError("(crossval) %s: voxel %i's fold %i holds out runs %s, the plan's %s"
+                         % (who, j, f, fold.get("testRuns"), tests.get(f)))
+    c = f - 1
+    if fold.get("params") is not None:
+        p = np.asarray(fold["params"], dtype=float).ravel()
+        if p.size != n_params:
+            raise ValueError("(crossval) %s: voxel %i's fold %i has %i parameters, the plan's "
+                             "model %i" % (who, j, f, p.size, n_params))
+        arrays["foldParams"][:, j, c] = p
+    arrays["foldHrfIndex"][c, j] = _float_or_nan(fold.get("hrfIndex"))
+    arrays["foldBeta"][c, j] = _float_or_nan(fold.get("beta"))
+    arrays["foldOffset"][c, j] = _float_or_nan(fold.get("offset"))
+    arrays["foldTrainR2"][c, j] = _float_or_nan(fold.get("trainR2"))
+    arrays["foldFailed"][c, j] = bool(fold.get("failed"))
+    arrays["foldNestedStartWon"][c, j] = _float_or_nan(fold.get("nestedStartWon"))
+
+
+def cv_store(results, plan, *, full_data_fit=False) -> MatStruct:
+    """The record of a scan's cross-validation -- a cross-validated scan's d.crossValidation
+    (signature.CV_FIELD; the layout of fields.py's table CV_VOXEL_FIELDS, module docstring "The
+    record") -- from its voxels' :func:`combine_folds` results (``results``, in the order the
+    record's columns take: the driver's d.linearCoords) of ``plan``'s folds (a
+    :class:`CVPlan`); ``full_data_fit``: the scan's d also holds the fit of all runs (the
+    driver's crossvalFullFit). Plain arrays and cells only (MATLAB loads it; no struct-valued
+    field): the plan -- ``planVersion`` (:data:`CV_PLAN_VERSION`), ``k``, ``folds`` (1 x k cell of
+    1 x m double: each fold's held-out runs, 1-based, ascending), ``labels`` and ``runType`` (1 x
+    runs cells of char: each run's label and stimulus type), ``foldOfRun`` (1 x runs double: the
+    fold that holds each run out), ``fullDataFit`` (logical) -- then per voxel, its column: cvR2,
+    cvr (1 x n), SSres, SStot, R2, r (runs x n: each held-out run's scores), flagged (runs x n:
+    :data:`FLAG_CODES`, 0 none), foldParams (parameters x n x k), foldHrfIndex, foldBeta,
+    foldOffset, foldTrainR2 (k x n; NaN where a fold failed, and foldHrfIndex with the canonical
+    HRF), foldFailed (k x n logical), foldNestedStartWon (k x n; NaN without the nested start).
+    :func:`cv_load` reads it back. ValueError for a result of another plan (other runs, or folds
+    that hold out other runs) or with parameters of another length. (:class:`CVStore` makes the
+    same record from the folds' results as they come in, without keeping them.)"""
+    from . import fields as FLD
+    results = list(results)
+    n = len(results)
+    k = len(plan.folds)
+    n_runs = plan.n_runs
+    n_params = _plan_params(plan, results)
+    tests = {f.index: list(f.test_runs) for f in plan.folds}
+    out = _record_plan(plan, full_data_fit)
+    arrays = {f.name: _cv_array(f, n_runs, n, k, n_params) for f in FLD.CV_VOXEL_FIELDS}
+    for j, res in enumerate(results):
+        runs = sorted(int(one["run"]) for one in res["runs"])
+        if runs != list(range(1, n_runs + 1)):
+            raise ValueError("(crossval) cv_store: voxel %i's result holds out runs %s, the plan "
+                             "runs 1-%i" % (j, runs, n_runs))
+        arrays["cvR2"][0, j] = res["cvR2"]
+        arrays["cvr"][0, j] = res["cvr"]
+        _put_runs(arrays, j, res["runs"])
+        for fold in res["folds"]:
+            _put_fold(arrays, j, fold, tests, n_params, "cv_store")
+    for f in FLD.CV_VOXEL_FIELDS:
+        out[f.name] = arrays[f.name]
+    return out
+
+
+#: the sums of a held-out run that :class:`CVStore` keeps until the folds are pooled (cvr's:
+#: :func:`_pool`), runs x voxels
+_POOL_SUMS = ("Sy", "Sm", "Smm", "Sym")
+
+
+class CVStore:
+    """d.crossValidation (:func:`cv_store`'s record, bit for bit) made from the folds' results as
+    they come in, without keeping them: ``CVStore(plan, n, full_data_fit=...)`` preallocates the
+    record's arrays for ``n`` voxels (the columns in d.linearCoords' order) of ``plan``'s folds;
+    :meth:`put` writes one fold's result of one voxel (:meth:`CVFold.evaluate` or
+    :meth:`CVFold.failed`) into its column -- its held-out runs' scores and flags, the fold's
+    parameters, HRF, amplitude, offset, training r2, failure and nested start, and the sums cvr
+    pools (``Sy``, ``Sm``, ``Smm``, ``Sym``: runs x voxels, kept apart) --; :meth:`record` pools
+    each voxel's folds as :func:`combine_folds` does (cvR2 and cvr from the same sums in the same
+    order, :func:`_pool`; NaN where a fold failed) and returns the record. The driver's
+    cross-validated mode fills one per scan block by block: about 1 KB per voxel (8 runs, 4
+    folds, 8 parameters) instead of each voxel's results as dicts until the end. ValueError for a
+    result of another plan, a fold of a voxel given twice, and at :meth:`record` a fold missing."""
+
+    def __init__(self, plan, n, *, full_data_fit=False):
+        from . import fields as FLD
+        self.plan = plan
+        self.n = int(n)
+        self.k = len(plan.folds)
+        self.n_runs = plan.n_runs
+        self.full_data_fit = bool(full_data_fit)
+        self.n_params = _plan_params(plan, [])
+        self._tests = {f.index: list(f.test_runs) for f in plan.folds}
+        self._fields = FLD.CV_VOXEL_FIELDS
+        self.arrays = {f.name: _cv_array(f, self.n_runs, self.n, self.k, self.n_params)
+                       for f in self._fields}
+        self._sums = {name: np.full((self.n_runs, self.n), np.nan) for name in _POOL_SUMS}
+        self._frames = [None] * self.n_runs
+        self._seen = np.zeros((self.k, self.n), dtype=bool)
+
+    def put(self, j, result):
+        """Voxel ``j``'s (0-based column) result of one fold: :meth:`CVFold.evaluate`'s or
+        :meth:`CVFold.failed`'s (its ``fold``, ``testRuns``, ``runs``, ``params``, ...)."""
+        j = int(j)
+        f = int(result["fold"])
+        if not 1 <= f <= self.k:
+            raise ValueError("(crossval) CVStore: fold %i of a plan of %i folds" % (f, self.k))
+        if self._seen[f - 1, j]:
+            raise ValueError("(crossval) CVStore: voxel %i's fold %i is given twice" % (j, f))
+        runs = sorted(int(one["run"]) for one in result["runs"])
+        if runs != self._tests[f]:
+            raise ValueError("(crossval) CVStore: voxel %i's fold %i lists runs %s, but the fold "
+                             "holds out runs %s" % (j, f, runs, self._tests[f]))
+        if self.n_params == 0 and result.get("params") is not None:
+            # (a plan without initParams: the first fit's parameters give their number)
+            self.n_params = int(np.size(result["params"]))
+            self.arrays["foldParams"] = np.full((self.n_params, self.n, self.k), np.nan)
+        _put_fold(self.arrays, j, result, self._tests, self.n_params, "CVStore")
+        _put_runs(self.arrays, j, result["runs"])
+        for one in result["runs"]:
+            i = int(one["run"]) - 1
+            if self._frames[i] is None:
+                self._frames[i] = int(one["n"])
+            elif self._frames[i] != int(one["n"]):
+                raise ValueError("(crossval) CVStore: run %i has %i frames in voxel %i's result, "
+                                 "%i in another's" % (i + 1, int(one["n"]), j, self._frames[i]))
+            for name in _POOL_SUMS:
+                self._sums[name][i, j] = one[name]
+        self._seen[f - 1, j] = True
+
+    def record(self) -> MatStruct:
+        """The record (:func:`cv_store`'s layout): each voxel's folds pooled -- cvR2 and cvr as
+        :func:`combine_folds` gives them, NaN where a fold failed. ValueError where a voxel lacks
+        a fold's result."""
+        if not self._seen.all():
+            c, j = (int(a[0]) for a in np.nonzero(~self._seen))
+            raise ValueError("(crossval) CVStore: voxel %i has no result of fold %i" % (j, c + 1))
+        a = self.arrays
+        for j in range(self.n):
+            if a["foldFailed"][:, j].any():
+                continue                     # (combine_folds: NaN with a failed fold -- the fill)
+            runs = [{"SSres": float(a["SSres"][i, j]), "SStot": float(a["SStot"][i, j]),
+                     "n": self._frames[i],
+                     **{name: float(self._sums[name][i, j]) for name in _POOL_SUMS}}
+                    for i in range(self.n_runs)]
+            a["cvR2"][0, j], a["cvr"][0, j], _n = _pool(runs)
+        out = _record_plan(self.plan, self.full_data_fit)
+        for f in self._fields:
+            out[f.name] = a[f.name]
+        return out
+
+
+def _cv_items(x) -> list:
+    """A cell of d.crossValidation (folds, labels, runType) as a list."""
+    from ...mlab import as_cell_items
+    if x is None:
+        return []
+    if isinstance(x, str):
+        return [x]
+    return list(as_cell_items(x))
+
+
+def cv_plan_fields(dcv) -> dict:
+    """The plan of a d.crossValidation (:func:`cv_store`'s record) as Python values: ``k``,
+    ``folds`` (per fold its held-out runs, 1-based), ``labels``, ``runType`` (per run),
+    ``foldOfRun`` (per run, 1-based), ``fullDataFit``, ``planVersion``, ``nRuns``."""
+    folds = [[int(r) for r in np.ravel(np.asarray(f, dtype=float))] for f in _cv_items(dcv.folds)]
+    labels = [str(s) for s in _cv_items(dcv.labels)]
+    types = [str(s) for s in _cv_items(dcv.runType)]
+    fold_of_run = [int(f) for f in np.ravel(np.asarray(dcv.foldOfRun, dtype=float))]
+    full = dcv.get("fullDataFit")
+    return {"k": int(_num(dcv.k)), "folds": folds, "labels": labels, "runType": types,
+            "foldOfRun": fold_of_run, "nRuns": len(fold_of_run),
+            "fullDataFit": bool(np.all(np.asarray(full) != 0)) if full is not None else None,
+            "planVersion": _num(dcv.get("planVersion"))}
+
+
+def _pooled_r2(runs) -> float:
+    """1 - sum SSres / sum SStot of held-out runs' entries -- :func:`_pool`'s cvR2, the same sums
+    in the same order (NaN where sum SStot is not positive)."""
+    ss_res = sum(r["SSres"] for r in runs)
+    ss_tot = sum(r["SStot"] for r in runs)
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        return float(1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan"))
+
+
+def cv_load(dcv, voxels=None, *, linear_coords=None) -> list:
+    """A cross-validated scan's record (d.crossValidation, :func:`cv_store`'s -- also as a MAT
+    file gives it back) as per-voxel results that :func:`run_differences` and :func:`run_means`
+    take as they take :func:`combine_folds`' -- for ``voxels`` (0-based columns: indices or a
+    logical mask; None: every voxel, in d.linearCoords' order). ``dcv``: the record, or the
+    scan's d that holds it -- whose d.linearCoords then give each result's ``linear`` --;
+    ``linear_coords``: the voxels' linear coordinates in the record's column order (the scan's
+    d.linearCoords) where ``dcv`` is the record alone. Each a dict: ``voxel`` (its column),
+    ``linear`` (its linear coordinate in the scan, 1-based as d.linearCoords holds it -- MATLAB's
+    sub2ind of the scan's dimensions --; None where neither ``dcv`` nor ``linear_coords`` gives
+    them), ``cvR2``, ``cvr``, ``runs`` (per held-out run, ascending: ``run``, ``label``,
+    ``type``, ``fold``, ``SSres``, ``SStot``, ``R2``, ``r``, ``flag`` -- 'nonfinite',
+    'extreme' or None), ``folds`` (per fold ``fold``, ``trainRuns``, ``testRuns``, ``params``
+    (None where the fold failed), ``hrfIndex`` (None: the canonical HRF, or a failed fold),
+    ``beta``, ``offset``, ``trainR2`` (None where failed), ``failed``, and ``nestedStartWon``
+    where it is a number), ``failedFolds``, ``byType`` and ``byLabel`` (per stimulus type / label
+    its runs and the cvR2 pooled over them, computed as combine_folds computes it -- NaN with a
+    failed fold --; not its cvr, which needs sums the record does not keep), ``flaggedRuns``,
+    ``nonFiniteRuns``, ``extremeRuns``, ``nFlagged``. ``run_differences`` of two scans' loaded
+    results gives the numbers it gives for their combine_folds results, bit for bit (the record
+    keeps every value it reads: tests/test_prf_cv_app.py). Two analyses' results are lined up
+    by ``linear`` -- run_differences' check that two results hold the same held-out data skips
+    every run whose SStot is NaN (a failed fold's), so it cannot tell a voxel whose folds all
+    failed from another. ValueError for linear coordinates of another number of voxels than the
+    record's."""
+    from .signature import CV_FIELD
+    if isinstance(dcv, MatStruct) and CV_FIELD in dcv:
+        if linear_coords is None:
+            linear_coords = dcv.get("linearCoords")
+        dcv = dcv[CV_FIELD]
+    plan = cv_plan_fields(dcv)
+    k, folds, labels, types = plan["k"], plan["folds"], plan["labels"], plan["runType"]
+    fold_of_run, n_runs = plan["foldOfRun"], plan["nRuns"]
+    all_runs = list(range(1, n_runs + 1))
+    cv_r2 = np.ravel(np.asarray(dcv.cvR2, dtype=float))
+    n = cv_r2.size
+    cvr = np.ravel(np.asarray(dcv.cvr, dtype=float))
+    lin = None
+    if linear_coords is not None and not is_empty(linear_coords):
+        lin = np.ravel(np.asarray(linear_coords, dtype=float))
+        if lin.size != n:
+            raise ValueError("(crossval) cv_load: %i linear coordinates for a record of %i voxels"
+                             % (lin.size, n))
+
+    def runs_by(name):
+        return np.asarray(dcv[name], dtype=float).reshape(n_runs, n)
+
+    ss_res, ss_tot, r2, rr, flagged = (runs_by(x) for x in ("SSres", "SStot", "R2", "r",
+                                                           "flagged"))
+    params = np.asarray(dcv.foldParams, dtype=float)
+    params = params.reshape(params.shape[0], n, k) if params.size else np.zeros((0, n, k))
+
+    def by_fold(name, dtype=float):
+        return np.asarray(dcv[name], dtype=dtype).reshape(k, n)
+
+    hrf, beta, offset, train_r2 = (by_fold(x) for x in ("foldHrfIndex", "foldBeta",
+                                                        "foldOffset", "foldTrainR2"))
+    failed_folds = by_fold("foldFailed", dtype=bool)
+    won = by_fold("foldNestedStartWon")
+    if voxels is None:
+        columns = range(n)
+    else:
+        sel = np.asarray(voxels)
+        columns = np.flatnonzero(sel) if sel.dtype == bool else [int(c) for c in np.ravel(sel)]
+    out = []
+    for j in columns:
+        runs = []
+        for i in range(n_runs):
+            code = flagged[i, j]
+            flag = _FLAG_NAMES.get(int(code)) if np.isfinite(code) else None
+            runs.append({"run": i + 1, "label": labels[i], "type": types[i],
+                         "fold": fold_of_run[i], "SSres": float(ss_res[i, j]),
+                         "SStot": float(ss_tot[i, j]), "R2": float(r2[i, j]),
+                         "r": float(rr[i, j]), "flag": flag})
+        failed = [c + 1 for c in range(k) if failed_folds[c, j]]
+        fold_rows = []
+        for c in range(k):
+            gone = bool(failed_folds[c, j])
+            h = hrf[c, j]
+            row = {"fold": c + 1, "trainRuns": [r for r in all_runs if r not in folds[c]],
+                   "testRuns": list(folds[c]),
+                   "params": None if gone else params[:, j, c].copy(),
+                   "hrfIndex": float(h) if np.isfinite(h) else None,
+                   "beta": float(beta[c, j]), "offset": float(offset[c, j]),
+                   "trainR2": None if gone else float(train_r2[c, j]), "failed": gone}
+            if np.isfinite(won[c, j]):
+                row["nestedStartWon"] = float(won[c, j])
+            fold_rows.append(row)
+        one = {"voxel": int(j), "linear": None if lin is None else int(lin[j]),
+               "cvR2": float(cv_r2[j]), "cvr": float(cvr[j]), "runs": runs,
+               "folds": fold_rows, "failedFolds": failed, "byType": {}, "byLabel": {},
+               "flaggedRuns": [r["run"] for r in runs if r["flag"]],
+               "nonFiniteRuns": [r["run"] for r in runs if r["flag"] == "nonfinite"],
+               "extremeRuns": [r["run"] for r in runs if r["flag"] == "extreme"]}
+        one["nFlagged"] = len(one["flaggedRuns"])
+        for field, name in (("type", "byType"), ("label", "byLabel")):
+            for value in dict.fromkeys(r[field] for r in runs):
+                sel_runs = [r for r in runs if r[field] == value]
+                one[name][value] = {"cvR2": float("nan") if failed else _pooled_r2(sel_runs),
+                                    "runs": [r["run"] for r in sel_runs]}
+        out.append(one)
+    return out
+
+
+# ==============================================================================================
+# 7. statistics
 # ==============================================================================================
 def _value(x) -> float:
     """A float; NaN for None or anything that is not a number."""

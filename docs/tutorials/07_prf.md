@@ -315,7 +315,9 @@ The rows, from the top (hover over a row for its help):
 | recomputeStimImage | draw the images again even when a stimfile holds saved ones |
 | applyFiltering | put each prediction through the concatenation's filtering (step 2). Keep it ticked |
 | stimImageDiffTolerance | for averages of runs: the percentage of frames whose images may differ between the averaged runs' stimfiles |
-| crossval | not used (MATLAB's pRFv2 reads it only in its cluster runner) |
+| crossval | (in mrPyTools) cross-validate the fits across runs, to compare models by how well they predict runs they were not fitted on (MATLAB's pRF ignores this box). Leave it unticked |
+| crossvalFolds | (mrPyTools' own, with crossval) the number of folds: 4 by default, at most the number of runs |
+| crossvalFullFit | (mrPyTools' own, with crossval) also fit all runs together: the analysis' usual maps. Ticked by default |
 
 Keep the defaults: rfType gaussian, algorithm nelder-mead. **Check that restrict reads `ROI:
 visual`.** It offers only the ROIs the window has loaded; with none it reads None, which fits every

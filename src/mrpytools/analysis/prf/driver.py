@@ -50,9 +50,52 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   message in its status bar --, because it saves its analysis file into the session; MATLAB has
   no read-only mode. (Since 2026-12-02 every command that writes into the session refuses in
   such a window: plugins/registry.py ``writes_session``, io/writeguard.py.)
-* ``crossval`` (pRFGUI's last row) is read only by pRFv2's cluster split runner (pRFSplit /
-  pRFRunSplits, not ported), so MATLAB's pRF ignores it, and so does this one -- with a warning
-  that says why.
+* **Cross-validation** (mrPyTools' own mode; notes/08_prf_model_comparison.md, the user's
+  decisions of 2026-12-04): pRFGUI's crossval box -- which MATLAB's pRF ignores, only pRFv2's
+  cluster split runner (pRFSplit / pRFRunSplits, not ported) reading it -- turns it on, with the
+  port's own rows crossvalFolds (4 by default; a script may give the folds themselves, a list of
+  the runs each holds out -- a list of lists or a matrix whose rows are the folds: a flat list is
+  ambiguous and refused, :func:`cv_folds_of` --, which the analysis keeps as a NaN-padded matrix:
+  :func:`folds_matrix`) and crossvalFullFit (on by default). The box is ignored -- said once,
+  :data:`CROSSVAL_IGNORED`, the port's warning from before its cross-validated mode -- with
+  ``matlab=True``, as MATLAB ignores it, and by a continued run whose params have no crossvalFolds
+  of their own (MATLAB's, or the port's before the mode: pRFGUI's Continue copies the analysis'
+  params, so the box cannot be unticked there) where the analysis it continues holds fits
+  without cross-validation (:data:`CROSSVAL_IGNORED_CONTINUE`); such params continuing a
+  cross-validated analysis follow its plan. prepare refuses, before anything is computed, a scan
+  that is not a concatenation of at least 2 runs, more folds than runs, explicit folds that are
+  no partition of the runs, and crossval with prefitOnly or betaEachScan; it reads each run's
+  label (crossval.scan_run_labels: mglRetinotopy's stimulus type and directions from the
+  stimfiles, else the images' frame counts), makes the folds (crossval.stratified_folds: every
+  training set holds every stimulus type) and says the plan and each fold's prefit memory
+  (crossval.memory_report) before the run (:func:`_cv_notes`, :data:`CV_NOTE`). compute fits each
+  scan fold by fold (:func:`_cross_validate_scan`): with crossvalFullFit first the fit of all runs
+  -- exactly an ordinary run's: numbers, messages, d, overlays --, then per fold its training
+  prefit, the voxels' fits on the training frames through the driver's blocks and pool
+  (pool.fit_voxels' ``rows`` hook; with the nested start the circular Gaussian's pass first, its
+  fits carried to the model's workers by the tasks: crossval.cross_validate's flow -- its fold's
+  prefit let go before the model's is computed), each voxel's held-out runs scored as its block
+  comes in (crossval.CVFold.evaluate) and written into the scan's record (crossval.CVStore: no
+  per-voxel results kept), the fold released -- one prefit in memory at a time --; the folds
+  pooled per voxel (CVStore.record: crossval.combine_folds' numbers).
+  The results equal crossval.cv_voxel's and cross_validate's for the same voxels and plan, bit for
+  bit (tests/test_prf_cv_app.py, tests/test_prf_cv_continue_app.py). Each scan's d keeps them in
+  ``d.crossValidation`` (crossval.cv_store's layout: the plan -- planVersion, k, folds, labels,
+  runType, foldOfRun, fullDataFit -- and per voxel cvR2, cvr, each held-out run's SSres, SStot,
+  R2, r and flag, each fold's parameters, HRF, amplitude, offset, training r2, failure and nested
+  start; crossval.cv_load reads it back), and the analysis has the overlays cvR2 and cvr after the
+  others (:data:`CV_OVERLAY_SPECS`: cvR2 drawn as r2, its range [-1 1] so that the clip slider can
+  show negative values). Without crossvalFullFit the d holds no fit (params, r and the ordinary
+  overlays NaN: :func:`_cv_only_d`). A continued run follows the analysis' fold plan (said; its
+  params then say that plan: :func:`_with_followed_plan`), an ordinary run continuing a
+  cross-validated analysis -- or the reverse -- is refused before the stimulus is read
+  (:func:`_cv_continue_check`: nothing drawn or written), and saveAnalysis' Merge joins
+  d.crossValidation's per-voxel arrays along the voxels (merge.py, fields.py CV_VOXEL_FIELDS)
+  where the two plans are equal, refusing two plans (signature.py's key crossValidation). The
+  folds' pRFFit lines are not repeated, their warnings are said once each, after the fold's name
+  (:class:`_FoldMessages`); progress runs over every pass (the fit of all runs, each fold -- twice
+  with the nested start); Cancel acts between blocks and folds and during each fold's prefit,
+  nothing installed.
 * The worker count (MATLAB's parfor uses the open parallel pool): pRF's ``n_workers``, else
   the params' ``numWorkers`` -- pRFGUI's own row, after restrict, which the dialog remembers for
   the session in the preference ``pRFNumWorkers`` --, else that preference, else every CPU this
@@ -243,6 +286,7 @@ from . import hrflibrary as HL
 from . import pool as _pool
 from .pool import (BROKEN_POOL_MESSAGE, FitPool, FitStatic, NestedGaussian, first_call,
                    fit_pool, fit_voxels)
+from .signature import CV_FIELD as SG_CV_FIELD
 
 __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf_params",
            "get_voxel_restriction", "prf_overlays", "first_fit_concat_info", "fit_pool", "FitPool",
@@ -257,7 +301,10 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "NESTED_POINT_TEXT", "NESTED_START_NOTE", "nested_start_of", "divnorm_model_text",
            "NESTED_LIBRARY_COST", "NESTED_POOL_TEXT", "NESTED_BOUND_TEXT", "NESTED_AUTO_OFF_NOTE",
            "NESTED_NELDER_MEAD_WARNING", "MERGE_FUNCTION", "MERGE_FUNCTION_REF",
-           "ensure_merge_function", "provenance_record"]
+           "ensure_merge_function", "provenance_record", "CVScan", "CV_FIELD",
+           "CV_OVERLAY_NAMES", "CV_OVERLAY_SPECS", "CV_OVERLAY_TYPES", "CV_NOTE",
+           "CV_UNBALANCED_WARNING", "crossval_on", "cv_folds_of", "folds_matrix",
+           "CROSSVAL_IGNORED", "CROSSVAL_IGNORED_CONTINUE"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -416,6 +463,64 @@ UNDERSHOOT_STEP = 0.1
 #: the end of its start at the nested Gaussian's point, 0 the usual start's end, NaN no fit (the
 #: fits' field of the same name: pool.NESTED_WON_FIELD)
 NESTED_WON_FIELD = _pool.NESTED_WON_FIELD
+#: the overlays of a cross-validated analysis (the port's own mode: pRFGUI's crossval), after the
+#: others (fields.py's 'crossval' rows, in their order): cvR2 -- the held-out runs' variance the
+#: folds' predictions explain, pooled -- and cvr -- the held-out runs' correlation with them
+CV_OVERLAY_NAMES = tuple(f.name for f in FLD.PER_VOXEL_FIELDS
+                         if f.overlay and f.which == "crossval")
+#: their (range, clip, colormap): cvR2 drawn as pRF.m's r2 -- clip [0 1], hot(312)'s last 256
+#: rows (mrLoadRet's modifiedHot(256): the same rows), colormapType 'setRangeToMax'
+#: (:data:`CV_OVERLAY_TYPES`: the colours span the clip, narrowed to the values shown), so that
+#: a voxel predicted worse than by its runs' means (cvR2 < 0) is not drawn by default -- but
+#: range [-1 1], since mrLoadRet's clip sliders run over the overlay's range (viewSet.m
+#: curOverlay / overlayRange: overlayMinRange, overlayMaxRange), so that the clip slider can go
+#: below 0 and show such voxels (cvR2 is unbounded below: -1 is as far as the slider goes) --;
+#: cvr from -1 to 1 (range and clip: every correlation drawn), MATLAB's jet(256) (negative
+#: correlations blue, positive red), colormapType 'normal'. Interrogator pRFPlot,
+#: mergeFunction pRFMergeParams, as the four
+CV_OVERLAY_SPECS = {"cvR2": ((-1.0, 1.0), (0.0, 1.0), "modifiedHot"),
+                    "cvr": ((-1.0, 1.0), (-1.0, 1.0), "jet")}
+#: the colormapType of an overlay after pRF.m's four where it is not 'normal'
+CV_OVERLAY_TYPES = {"cvR2": "setRangeToMax"}
+#: the field of each scan's d of a cross-validated run (signature.CV_FIELD): the plan and each
+#: voxel's results, crossval.cv_store's record
+CV_FIELD = SG_CV_FIELD
+#: What a run says once, before anything is computed, where pRFGUI's crossval box is ticked but
+#: the run ignores it, as MATLAB's pRF does (pRF.m and pRFFit.m never read params.pRFFit.crossval:
+#: only pRFv2's cluster split runner, pRFSplit.m / pRFRunSplits.m, does) -- with ``matlab=True``
+#: (said before the run's header line, where the port said it for every run before its
+#: cross-validated mode, 2026-12-16), and for a continued run that follows an analysis made so
+#: (:data:`CROSSVAL_IGNORED_CONTINUE`): the port's text before its cross-validated mode, word for
+#: word.
+CROSSVAL_IGNORED = (
+    "(pRF) crossval is ignored: leave-one-run-out cross-validation is done only by pRFv2's "
+    "cluster split runner (pRFSplit / pRFRunSplits), which mrPyTools does not port; MATLAB's pRF "
+    "ignores the box too and fits all runs together")
+#: What a continued run whose params have crossval ticked but no crossvalFolds of their own --
+#: MATLAB's params (pRFGUI.m saves the box), or the port's before its cross-validated mode,
+#: which ignored the box -- says when the analysis it continues holds fits without
+#: cross-validation: :data:`CROSSVAL_IGNORED`, then why (``%s``: the analysis' name). The run
+#: follows the analysis' fits, as for the nested start (pRFGUI's Continue reuses the analysis'
+#: params: the box cannot be unticked there).
+CROSSVAL_IGNORED_CONTINUE = CROSSVAL_IGNORED + (
+    " -- analysis '%s', which this run continues, holds fits without cross-validation, and these "
+    "params have no crossvalFolds of their own (MATLAB's, or mrPyTools' before its "
+    "cross-validated mode; pRFGUI's Continue copies the analysis'), so the new voxels are fitted "
+    "without it too: one analysis holds the fits of one fold plan")
+#: What a cross-validated run says once at the end of prepare, before anything is computed
+#: (``%s``: who, the folds -- '4 folds' --, how often the voxels are fitted, the largest prefit
+#: of one fold at a time and where). The plan and the prefits of every fold are said before it
+#: (mlr.disp: crossval.balance_report's and memory_report's texts).
+CV_NOTE = (
+    "%s Cross-validation (crossval): %s -- each fold fits every voxel on the runs it does not "
+    "hold out and predicts the runs it holds out with that fit (the overlays cvR2 and cvr; each "
+    "fold's parameters and each held-out run's scores in d.crossValidation). The voxels are "
+    "fitted %s; one fold's prefit at a time: %s (%s)")
+#: what a cross-validated run says, before anything is computed, where explicit folds are not
+#: balanced (``%s``: who, the scan, crossval.balance_report's last line)
+CV_UNBALANCED_WARNING = ("%s Cross-validation of scan %s: the folds given are %s -- a held-out "
+                         "run of a stimulus missing from its training set is predicted from the "
+                         "other stimuli only")
 #: how each model's nested point is named in the run's messages (models.Model.nested_params)
 NESTED_POINT_TEXT = {
     "pRF_gaussianhdr": "the canonical HRF's timelag and tau",
@@ -1059,7 +1164,8 @@ class PRFScanJob:
     the model file the scan's voxels are fitted with (models.prf_model_name, or a continued
     analysis' own: :func:`continue_models`). ``nested``: the scan's voxels are fitted from the
     nested Gaussian's point too (the port's own nested start: :func:`_scan_nested`), with the
-    Gaussian's paramsInfo ``nested_params_info`` (fit.nested_params_info)."""
+    Gaussian's paramsInfo ``nested_params_info`` (fit.nested_params_info). ``cv``: a
+    cross-validated run's plan of the scan (:class:`CVScan`), None for an ordinary run."""
     scan: int
     x: np.ndarray
     y: np.ndarray
@@ -1074,6 +1180,28 @@ class PRFScanJob:
     model: Any = None
     nested: bool = False
     nested_params_info: Any = None
+    cv: Any = None
+
+
+@dataclass(eq=False)
+class CVScan:
+    """A cross-validated run's plan of one scan (prepare: :func:`_cv_plan`), the folds compute
+    fits (crossval.prepare_cv of the scan's stimulus): ``folds`` (per fold the runs it holds out,
+    1-based, ascending), ``labels`` (per run its crossval.run_labels dict), ``full_fit`` (also the
+    fit of all runs: crossvalFullFit, or the continued analysis' plan), ``report`` (the folds'
+    crossval.balance_report), ``memory`` (crossval.memory_report: the prefits of the folds) and
+    ``followed`` (the plan is the continued analysis', not the run's own settings':
+    :func:`_with_followed_plan` writes it into the params)."""
+    folds: list
+    labels: list
+    full_fit: bool
+    report: dict = field(default_factory=dict)
+    memory: dict = field(default_factory=dict)
+    followed: bool = False
+
+    @property
+    def k(self) -> int:
+        return len(self.folds)
 
 
 @dataclass(eq=False, kw_only=True)
@@ -1084,7 +1212,8 @@ class PRFJob(Job):
     (fit.LEAN_OBJECTIVE when the run was prepared; passed to every pRFFit call the same way).
     ``records_before``: a continued run's ``{scan: [record, ...]}`` -- the provenance records of
     the analysis it continues (signature.Continuation.records), which each scan's d lists before
-    the run's own (install_prf); {} for a new analysis."""
+    the run's own (install_prf); {} for a new analysis. ``cross_validation``: the run is
+    cross-validated (pRFGUI's crossval: every scan's ``cv`` holds its plan)."""
     params: Any
     n_scans: int
     scans: list
@@ -1096,6 +1225,7 @@ class PRFJob(Job):
     date: str = ""
     stop: str = ""                    # a message: MATLAB's pRF returns before installing
     records_before: dict = field(default_factory=dict)
+    cross_validation: bool = False
 
 
 @dataclass(eq=False)
@@ -1383,27 +1513,38 @@ def _nested_notes(params, fit_type_params, scans, rf_type, n_workers=1):
 
 
 # --------------------------------------------------------------------- the model's overlays
-def overlay_names(model, hrf_type=None) -> tuple:
+def overlay_names(model, hrf_type=None, crossval=False) -> tuple:
     """The overlays of an analysis whose voxels ``model`` fits (a models.Model, or its file's
     name): pRF.m's four (:data:`OVERLAY_NAMES`), then the model's own (``Model.extra_overlays``:
     pRF_elliptical's sigmaRatio, theta and radialDeviation; none for the model files), then --
     with ``hrf_type`` 'GLMsingle library' (the port's own HRF option) -- :data:`HRF_INDEX_OVERLAY`
-    (None or 'canonical': none)."""
+    (None or 'canonical': none), then -- ``crossval``, the port's cross-validated mode --
+    :data:`CV_OVERLAY_NAMES`."""
     from . import models as M
     if isinstance(model, str):
         model = M.model_by_name(model)
     hrf = (HRF_INDEX_OVERLAY,) if hrf_type == HL.LIBRARY else ()
-    return OVERLAY_NAMES + tuple(model.extra_overlays) + hrf
+    cv = CV_OVERLAY_NAMES if crossval else ()
+    return OVERLAY_NAMES + tuple(model.extra_overlays) + hrf + cv
 
 
 def _extra_spec(name):
-    """(range, clip, colormap name) of a model's own overlay (:data:`EXTRA_OVERLAY_SPECS`), or
-    of :data:`HRF_INDEX_OVERLAY` (:data:`HRF_INDEX_SPEC`)."""
-    spec = HRF_INDEX_SPEC if name == HRF_INDEX_OVERLAY else EXTRA_OVERLAY_SPECS.get(name)
+    """(range, clip, colormap name) of a model's own overlay (:data:`EXTRA_OVERLAY_SPECS`), of
+    :data:`HRF_INDEX_OVERLAY` (:data:`HRF_INDEX_SPEC`) or of a cross-validated analysis' overlay
+    (:data:`CV_OVERLAY_SPECS`)."""
+    spec = HRF_INDEX_SPEC if name == HRF_INDEX_OVERLAY else CV_OVERLAY_SPECS.get(name)
+    if spec is None:
+        spec = EXTRA_OVERLAY_SPECS.get(name)
     if spec is None:
         raise ValueError("(pRF) The model's overlay %r has no display settings: add them to "
                          "driver.EXTRA_OVERLAY_SPECS" % name)
     return spec
+
+
+def _overlay_type(name) -> str:
+    """The colormapType of an overlay after pRF.m's four: :data:`CV_OVERLAY_TYPES`' (cvR2 as r2,
+    'setRangeToMax'), else 'normal'."""
+    return CV_OVERLAY_TYPES.get(name, "normal")
 
 
 def _scan_model(job, sj):
@@ -1418,16 +1559,18 @@ def _scan_model(job, sj):
 
 def _job_overlay_names(job) -> tuple:
     """The overlays of the analysis a job makes: :func:`overlay_names` of its scans' model (one
-    analysis holds the fits of one model: every scan's is the same, :func:`_scan_models`) and
-    its hrfType."""
+    analysis holds the fits of one model: every scan's is the same, :func:`_scan_models`), its
+    hrfType and whether it is cross-validated (the job's ``cross_validation``)."""
     hrf = hrf_type_of(job.params)
-    names = {overlay_names(_scan_model(job, sj), hrf) for sj in job.scans}
+    cv = bool(job.cross_validation)
+    names = {overlay_names(_scan_model(job, sj), hrf, cv) for sj in job.scans}
     if len(names) > 1:
         raise ValueError("(pRF) The scans of one run fit models with different overlays: %s"
                          % sorted(names))
     if names:
         return names.pop()
-    return OVERLAY_NAMES + ((HRF_INDEX_OVERLAY,) if hrf == HL.LIBRARY else ())
+    return OVERLAY_NAMES + ((HRF_INDEX_OVERLAY,) if hrf == HL.LIBRARY else ()) + \
+        (CV_OVERLAY_NAMES if cv else ())
 
 
 def _model_notes(params, models, save):
@@ -1462,6 +1605,351 @@ def _model_notes(params, models, save):
         mlr.warn(ELLIPTICAL_NOISE_WARNING % "(pRF)")
 
 
+# ------------------------------------------------------------------ the cross-validated mode
+def crossval_on(params) -> bool:
+    """Whether a pRF run's (or analysis') ``params`` ask for the cross-validated mode: their
+    pRFFit's crossval (pRFGUI's last row) ticked."""
+    return bool(_num(_get(_fit_params(params), "crossval"), 0))
+
+
+def cv_folds_of(value) -> tuple:
+    """pRFFit's crossvalFolds as ``(k, folds)``: missing or [] -- MATLAB's dialog leaves the row []
+    while crossval is unticked -- the default, gui.CROSSVAL_FOLDS_DEFAULT folds, stratified
+    (folds None); a whole number k of at least 2 (pRFGUI's row: a number; a 1 x 1 matrix as a MAT
+    file may give it): k folds, stratified by the runs' labels (crossval.stratified_folds); the
+    folds themselves -- a list of lists (each fold's runs: [[1, 5], [2, 6], ...]), a cell (each
+    element a fold: a number or a row of runs; a MATLAB cell), or a numeric matrix of at least
+    2 rows, row f the runs fold f holds out, NaN after them (how an analysis keeps them:
+    :func:`folds_matrix`; one run a fold is a column, k x 1) --: their number and the folds as
+    lists of numbers, which prepare checks against the scan's runs (crossval.check_folds: whole
+    numbers, a partition). ValueError for anything else: a text, a number that is no whole
+    number of at least 2, a run that is no number, and a flat list or a single row of several
+    numbers -- [1, 2, 3, 4] could be four folds of one run each or one fold of four runs (a
+    dialog's numeric row typed '1 2 3 4' gives such a row): the message says how to write
+    either."""
+    from .gui import CROSSVAL_FOLDS_DEFAULT
+    if value is None or (not isinstance(value, (list, tuple, str)) and is_empty(value)) or \
+            (isinstance(value, (list, tuple)) and not value):
+        return int(CROSSVAL_FOLDS_DEFAULT), None
+    what = ("crossvalFolds must be a whole number of folds, at least 2, or the folds themselves "
+            "(a list of the runs each fold holds out, or a matrix whose rows are the folds), not "
+            "%r" % (value,))
+    bad = ValueError(what)
+    flat = ValueError(what + ": a flat list or a row of numbers is ambiguous -- [1, 2, 3, 4] "
+                             "could mean 4 folds of one run each, written [[1], [2], [3], [4]] "
+                             "(as a matrix: a column), or one fold of 4 runs; a number of folds "
+                             "is given as a number")
+    if isinstance(value, str):
+        raise bad
+    cell = isinstance(value, np.ndarray) and value.dtype == object
+    if isinstance(value, (list, tuple)) or cell:
+        items = list(value) if not cell else list(mlab.as_cell_items(value))
+        if not cell and not all(isinstance(f, (list, tuple, np.ndarray)) for f in items):
+            # (a Python list of numbers: MATLAB's row vector, ambiguous; a cell's elements are
+            # folds, each a number or a row)
+            if all(isinstance(f, (int, float, np.integer, np.floating)) and
+                   not isinstance(f, bool) for f in items):
+                raise flat
+            raise bad
+        try:
+            return len(items), [[float(r) for r in np.ravel(np.asarray(f, dtype=object))]
+                                for f in items]
+        except (TypeError, ValueError):
+            raise bad from None
+    try:
+        a = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        raise bad from None
+    if a.size == 1:
+        k = float(a.ravel()[0])
+        if not np.isfinite(k) or k != math.floor(k) or k < 2:
+            raise bad
+        return int(k), None
+    if a.ndim == 2 and a.shape[0] >= 2:
+        return a.shape[0], [[r for r in row.tolist() if not math.isnan(r)] for row in a]
+    if a.ndim == 1 or (a.ndim == 2 and a.shape[0] == 1):
+        raise flat
+    raise bad
+
+
+def folds_matrix(folds) -> np.ndarray:
+    """Explicit folds as the analysis keeps them in params.pRFFit.crossvalFolds: a k x m double
+    matrix, row f the runs fold f holds out, NaN after them -- a value MATLAB's dialogs show (a
+    cell of numeric rows they would take as a popup's choices)."""
+    m = max(len(f) for f in folds)
+    out = np.full((len(folds), m), np.nan)
+    for i, f in enumerate(folds):
+        out[i, :len(f)] = [float(r) for r in f]
+    return out
+
+
+@dataclass(eq=False)
+class _CVSettings:
+    """pRFGUI's cross-validation rows, read (:func:`_cv_settings`): ``k`` (crossvalFolds'
+    number), ``folds`` (explicit folds, or None: stratified), ``full_fit`` (crossvalFullFit:
+    missing or [] -- on)."""
+    k: int
+    folds: Any
+    full_fit: bool
+
+
+def _cv_refusal(error, where="") -> str:
+    """A refusal of the cross-validated mode as prepare says it: '(pRF) crossval[, scan ...]:
+    <why>. Nothing was computed.' -- crossval.py's messages without their '(crossval) '."""
+    text = str(error)
+    if text.startswith("(crossval) "):
+        text = text[len("(crossval) "):]
+    return "(pRF) crossval%s: %s. Nothing was computed." % (where, text.rstrip("."))
+
+
+def _cv_settings(fit_type_params):
+    """The cross-validated mode's settings of a run (:class:`_CVSettings`), or None -- the reason
+    said (mlr.warn), before anything is asked or computed -- for crossvalFolds that are none
+    (:func:`cv_folds_of`), a prefit-only run (its cross-validation -- each fold's prefit scored
+    on its held-out runs -- is not built) and betaEachScan on (one amplitude is fitted across the
+    training runs and predicts the held-out ones)."""
+    try:
+        k, folds = cv_folds_of(_get(fit_type_params, "crossvalFolds"))
+    except ValueError as e:
+        mlr.warn(_cv_refusal(e))
+        return None
+    if bool(_num(_get(fit_type_params, "prefitOnly"), 0)):
+        mlr.warn("(pRF) crossval and prefitOnly cannot be combined: the cross-validation of a "
+                 "prefit-only run (each fold's prefit scored on the runs it holds out) is not "
+                 "built yet. Nothing was computed.")
+        return None
+    if bool(_num(_get(fit_type_params, "betaEachScan"), 0)):
+        mlr.warn("(pRF) crossval and betaEachScan cannot be combined: each fold predicts the runs "
+                 "it holds out with the one amplitude it fitted across its training runs, and "
+                 "betaEachScan fits one per run. Nothing was computed.")
+        return None
+    full = _get(fit_type_params, "crossvalFullFit")
+    full = True if full is None or is_empty(full) else bool(_num(full, 1))
+    return _CVSettings(k, folds, full)
+
+
+def _with_folds_matrix(params, folds):
+    """``params`` whose pRFFit keeps explicit folds as :func:`folds_matrix` gives them (a copy;
+    a pRFFit that is a struct array is left as it is)."""
+    fit = _get(params, "pRFFit")
+    if not isinstance(fit, MatStruct):
+        return params
+    params = params.copy(deep=False)
+    fit = fit.copy(deep=False)
+    fit.crossvalFolds = folds_matrix(folds)
+    params.pRFFit = fit
+    return params
+
+
+def _refuse_cv_scan(cv, scan, group, ci, junk_frames, fit_type_params) -> bool:
+    """True -- the reason said (mlr.warn) -- when scan ``scan`` cannot be cross-validated with
+    the run's settings ``cv`` (:class:`_CVSettings`): it is not a concatenation (pRFFit's
+    concatInfo ``ci`` of a scan that concatenates nothing), of fewer than 2 runs, of fewer runs
+    than the folds asked for, its explicit folds are no partition of its runs, or what
+    crossval.check_scan refuses (its own junk frames, a concatInfo without runTransition or
+    totalJunkedFrames)."""
+    from . import crossval as CV
+    where = "scan %s:%i" % (group, scan)
+    n_runs = int(_num(_get(ci, "n"), 1)) if ci is not None and not is_empty(ci) else 1
+    if not bool(_num(_get(ci, "isConcat"), 0)):
+        mlr.warn("(pRF) crossval: %s is not a concatenation of runs -- the cross-validation holds "
+                 "out whole runs of a concatenation (Analysis > Concatenate Time Series). Nothing "
+                 "was computed." % where)
+        return True
+    if n_runs < 2:
+        mlr.warn("(pRF) crossval: %s concatenates %i run -- the cross-validation holds out whole "
+                 "runs and needs at least 2. Nothing was computed." % (where, n_runs))
+        return True
+    if cv.folds is None and cv.k > n_runs:
+        mlr.warn("(pRF) crossval: %s concatenates %i runs, fewer than the %i folds crossvalFolds "
+                 "asks for -- each fold holds out at least one run. Nothing was computed."
+                 % (where, n_runs, cv.k))
+        return True
+    try:
+        CV.check_scan(ci, fit_type_params, junk_frames=junk_frames,
+                      k=cv.k if cv.folds is None else None, folds=cv.folds)
+    except ValueError as e:
+        mlr.warn(_cv_refusal(e, ", " + where))
+        return True
+    return False
+
+
+def _legacy_crossval(params) -> bool:
+    """Whether ``params`` are a continued run's (``mergeAnalysis``) with crossval ticked but no
+    crossvalFolds of their own -- MATLAB's (pRFGUI.m saves the box, which MATLAB's pRF never
+    reads) or the port's before its cross-validated mode (which ignored the box), as pRFGUI's
+    Continue copies them from the analysis: such a run follows the analysis it continues
+    (prepare_prf: crossval is ignored where that holds fits without cross-validation,
+    :data:`CROSSVAL_IGNORED_CONTINUE`; the analysis' plan followed where it is cross-validated),
+    as a continued run without a nestedStart of its own follows the analysis' nested start."""
+    return crossval_on(params) and bool(_num(_get(params, "mergeAnalysis"), 0)) and \
+        "crossvalFolds" not in _fit_params(params)
+
+
+def _cv_held(cont) -> bool:
+    """Whether the analyses a continued run concerns (``cont``: signature.Continuation -- its
+    file's and the view's) hold cross-validated fits of any scan."""
+    return cont is not None and any(x.cross_validation is not None
+                                    for o in cont.olds for x in o.scans)
+
+
+def _cv_continue_check(cont, scan, group, cv, n_runs):
+    """A cross-validated run continuing an analysis (``cont``), scan ``scan``, before its
+    stimulus is read -- every refusal of its fold plan that needs no stimulus (nothing drawn,
+    nothing written into the stimfiles -- saveStimImage -- before it): the analyses disagree on
+    the scan's plan, they hold fits of the scan without cross-validation
+    (signature.Continuation.cross_validation, with the run's plan as far as its settings give it
+    without the runs' labels: k, explicit folds, the plan's version, crossvalFullFit), their plan
+    is not one this version makes (another planVersion; no k, folds or fullDataFit) or its folds
+    are no partition of the scan's runs (crossval.check_folds). Returns ``(refused, plan)`` --
+    the reason said (mlr.warn) where refused; ``plan``: the analysis' plan of the scan
+    (signature.CVPlan), which the run follows (:func:`_cv_plan`), or None where it holds no fits
+    of the scan."""
+    from . import crossval as CV
+    from . import signature as SG
+    planned = SG.CVPlan(int(cv.k), () if cv.folds is None else
+                        tuple(tuple(int(r) for r in f) for f in cv.folds), (),
+                        float(CV.CV_PLAN_VERSION), bool(cv.full_fit))
+    got = cont.cross_validation(scan, planned)
+    if got.refused:
+        _said(got)
+        return True, None
+    held = None if cont.old is None else cont.old.scan(scan)
+    old = None if held is None else held.cross_validation
+    if old is None:
+        return False, None
+    if old.raw or old.version != float(CV.CV_PLAN_VERSION) or old.full_fit is None or \
+            old.k != len(old.folds):
+        mlr.warn("(pRF) Analysis '%s' cannot be continued: the fold plan of its scan %i (%s) is "
+                 "not one this version of mrPyTools makes (plan version %i, with k, folds and "
+                 "fullDataFit). Nothing was computed." % (cont.name, scan, old.text(),
+                                                          CV.CV_PLAN_VERSION))
+        return True, None
+    try:
+        CV.check_folds([list(f) for f in old.folds], n_runs)
+    except ValueError as e:
+        mlr.warn(_cv_refusal(e, ", scan %s:%i (the folds of the analysis it continues)"
+                             % (group, scan)))
+        return True, None
+    return False, old
+
+
+def _cv_plan(v, scan, group, group_num, stim, cv, cont, disp, old=None):
+    """Scan ``scan``'s fold plan (a :class:`CVScan`), or None -- the reason said: the runs' labels
+    (crossval.scan_run_labels: what the stimfiles say -- mglRetinotopy's stimulus type and
+    directions --, else the stimulus images' frame counts) and the folds (crossval.stratified_folds
+    of ``cv.k``, or the explicit ``cv.folds``); for a continued run (``cont``) whose analysis holds
+    a plan of the scan (``old``: :func:`_cv_continue_check`'s, which refused before the stimulus
+    was read whatever cannot be followed), that plan -- said where the run's own would be another
+    (signature.Continuation.cross_validation), and the CVScan ``followed``."""
+    from . import crossval as CV
+    from . import signature as SG
+    where = ", scan %s:%i" % (group, scan)
+    labels = CV.scan_run_labels(v, scan, group_num, stim=stim, disp=disp)
+    try:
+        split = CV.stratified_folds(labels, cv.k) if cv.folds is None else \
+            CV.stratified_folds(labels, folds=cv.folds)
+    except ValueError as e:
+        mlr.warn(_cv_refusal(e, where))
+        return None
+    full_fit = bool(cv.full_fit)
+    followed = False
+    if cont is not None and old is not None:
+        planned = SG.CVPlan(int(split["k"]), tuple(tuple(int(r) for r in f) for f in split["folds"]),
+                            tuple(split["labels"]), float(CV.CV_PLAN_VERSION), full_fit)
+        if old != planned:
+            got = _said(cont.cross_validation(scan, planned))
+            if got.refused:                      # (refused before the stimulus: never here)
+                return None
+            split = CV.stratified_folds(labels, folds=[list(f) for f in old.folds])
+            full_fit = bool(old.full_fit)
+            followed = True
+    return CVScan(folds=[list(f) for f in split["folds"]], labels=labels, full_fit=full_fit,
+                  report=split["report"], followed=followed)
+
+
+def _with_followed_plan(params, scans):
+    """``params`` whose pRFFit says the fold plan a continued run followed (:class:`CVScan`
+    ``followed``: the analysis' plan, not the run's own settings'; or any plan of a run whose
+    params have no crossvalFolds of their own -- MATLAB's, the port's before its cross-validated
+    mode: :func:`_legacy_crossval` --) -- crossvalFolds k where the folds are the ones
+    crossval.stratified_folds makes of the scan's labels with k, else the folds as
+    :func:`folds_matrix` gives them, and crossvalFullFit --, so that the analysis' params (which
+    saveAnalysis' Merge keeps: pRFMergeParams' newParams) describe its fits. A copy; ``params``
+    themselves where no scan followed a plan, where the scans' plans differ (scans of several
+    plans, or a scan new to the analysis next to one that followed another plan: each scan's
+    d.crossValidation says its own), or where pRFFit is a struct array."""
+    from . import crossval as CV
+    fit = _get(params, "pRFFit")
+    own = not isinstance(fit, MatStruct) or "crossvalFolds" in fit
+    if own and not any(sj.cv is not None and sj.cv.followed for sj in scans):
+        return params
+    plans = set()
+    for sj in scans:
+        folds = [[int(r) for r in f] for f in sj.cv.folds]
+        try:
+            stratified = [[int(r) for r in f]
+                          for f in CV.stratified_folds(sj.cv.labels, len(folds))["folds"]]
+        except ValueError:
+            stratified = None
+        kind = ("k", len(folds)) if stratified == folds else \
+            ("folds", tuple(tuple(f) for f in folds))
+        plans.add((kind, bool(sj.cv.full_fit)))
+    if len(plans) != 1 or not isinstance(fit, MatStruct):
+        return params
+    (kind, value), full = plans.pop()
+    params = params.copy(deep=False)
+    fit = fit.copy(deep=False)
+    fit.crossvalFolds = float(value) if kind == "k" else folds_matrix(value)
+    fit.crossvalFullFit = full
+    params.pRFFit = fit
+    return params
+
+
+def _cv_passes(sj) -> int:
+    """How often a scan's voxels are fitted (progress counts every fit): once for an ordinary
+    run; for a cross-validated one once per fold -- twice with the nested start, whose Gaussian
+    is fitted first in a pass of its own -- and once more for the fit of all runs."""
+    if sj.cv is None:
+        return 1
+    return sj.cv.k * (2 if sj.nested else 1) + (1 if sj.cv.full_fit else 0)
+
+
+def _cv_notes(scans, fit_type_params, group, disp):
+    """What a cross-validated run says at the end of prepare, before anything is computed: per
+    scan its plan (mlr.disp: the folds and the runs' labels -- crossval.balance_report's text) and
+    the prefit of each fold (crossval.memory_report, with the nested start's Gaussian prefit --
+    let go before the fold's own is computed: ``sequential`` -- kept in the scan's
+    :class:`CVScan`), :data:`CV_UNBALANCED_WARNING` where explicit folds are not balanced, then
+    once :data:`CV_NOTE` (how often the voxels are fitted, the largest prefit of one fold at a
+    time)."""
+    from . import crossval as CV
+    for sj in scans:
+        sj.cv.memory = CV.memory_report(sj.concat_info, sj.cv.folds, fit_type_params,
+                                        nested=sj.nested, sequential=True)
+        disp("(pRF) Cross-validation of scan %s:%i: %s" % (group, sj.scan, sj.cv.report["text"]))
+        disp("(pRF) Cross-validation of scan %s:%i, %s" % (group, sj.scan, sj.cv.memory["text"]))
+        if not sj.cv.report["balanced"]:
+            mlr.warn(CV_UNBALANCED_WARNING % ("(pRF)", "%s:%i" % (group, sj.scan),
+                                              sj.cv.report["text"].splitlines()[-1].strip()))
+    ks = list(dict.fromkeys(sj.cv.k for sj in scans))
+    big = max(scans, key=lambda sj: sj.cv.memory["maxBytes"])
+    row = max(big.cv.memory["folds"], key=lambda r: max(r["prefitBytes"], r["nestedBytes"]))
+    full = [sj.scan for sj in scans if sj.cv.full_fit]
+    times = "%s times -- once per fold%s%s" % (
+        " or ".join(str(p) for p in sorted({_cv_passes(sj) for sj in scans})),
+        ", each fold also as the circular Gaussian first (the nested start)"
+        if any(sj.nested for sj in scans) else "",
+        "" if not full else " and once on all runs (crossvalFullFit%s)" % (
+            "" if len(full) == len(scans) else ": scans %s" % " ".join(str(s) for s in full)))
+    where = "scan %s:%i, fold %i: %i training frames, %s" % (
+        group, big.scan, row["fold"], row["trainFrames"],
+        "%i HRFs x %i grid points, float32" % (row["hrfs"], row["gridPoints"]) if row["hrfs"]
+        else "%i grid points, float64" % row["gridPoints"])
+    mlr.warn(CV_NOTE % ("(pRF)", " / ".join("%i folds" % k for k in ks), times,
+                        _size_text(big.cv.memory["maxBytes"]), where))
+
+
 def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None):
     """pRF's prepare stage (GUI thread; ``params`` reconciled and checked): per scan the voxel
     restriction, the stimulus, pRFFit's concatInfo, the model's parameters and constraints
@@ -1475,13 +1963,20 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     ``records_before``: install_prf lists them before the run's own in each scan's d).
     Changes nothing in the view. The port's own 'gaussian-elliptical' says its notes once,
     at the end (:func:`_model_notes`), as a run of the port's own hrfType 'GLMsingle library'
-    that saves says its note. Returns a :class:`PRFJob`, or None: a scan has no voxels
+    that saves says its note. pRFGUI's crossval box turns on the cross-validated mode (each
+    scan's ``cv``: :func:`_cv_settings`, :func:`_cv_plan`) -- except with ``matlab`` and for a
+    continued run whose params have no crossvalFolds of their own continuing fits without
+    cross-validation, which ignore it as MATLAB does (:data:`CROSSVAL_IGNORED`,
+    :data:`CROSSVAL_IGNORED_CONTINUE`); a continued run that follows the analysis' fold plan gets
+    that plan in its params (:func:`_with_followed_plan`). Returns a :class:`PRFJob`, or None: a
+    scan has no voxels
     (MATLAB's 'No voxels to analyze with current restriction' and return: nothing installed), the
     constraint dialog was cancelled, the analysis to continue holds the fits of another model or
     parameter set than these settings fit (or of two: the view's analysis and its file
     disagree), of another HRF setting (hrfType) or of a fold plan other than these settings'
-    kind (signature.Continuation's stages: signature.py, "Continue"; a record that differs is
-    said, never refused), the hrfType cannot be run (neither
+    kind (signature.Continuation's stages: signature.py, "Continue" -- the fold plan's before the
+    stimulus is read; a record that differs is said, never refused), the hrfType cannot be run
+    (neither
     'canonical' nor 'GLMsingle library', or the library with rfType 'gaussian-hdr':
     :func:`_refuse_hrf_type`), or -- with ``save`` -- the window is read-only. ValueError for an
     overlay after pRF.m's four without display settings or with a colormap no one has
@@ -1499,10 +1994,14 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     group_num = job_group_num(v, group)
     fit = _fit_params(params)
     fit_type_params = _compute_fit_params(params)
-    if bool(_num(_get(fit, "crossval"), 0)):
-        mlr.warn("(pRF) crossval is ignored: leave-one-run-out cross-validation is done only by "
-                 "pRFv2's cluster split runner (pRFSplit / pRFRunSplits), which mrPyTools does "
-                 "not port; MATLAB's pRF ignores the box too and fits all runs together")
+    # (pRFGUI's crossval box ignored, as MATLAB's pRF ignores it: with matlab -- said here, where
+    # the port said it for every run before its cross-validated mode -- and for a continued run
+    # whose params have no crossvalFolds of their own where the analysis it continues holds fits
+    # without cross-validation: below, once the analysis is read)
+    ignored = crossval_on(params) and matlab
+    if ignored:
+        mlr.warn(CROSSVAL_IGNORED)
+    legacy = crossval_on(params) and not matlab and _legacy_crossval(params)
     disp(_header())
     # (num2str(params.scanNum,'%i '): the format's trailing blank is trimmed)
     disp("(pRF) Running on scans %s:%s (restrict %s)" % (
@@ -1514,12 +2013,42 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
         return None
     if _refuse_nested_start(fit_type_params):
         return None
+    # (the cross-validated mode -- pRFGUI's crossval --: its settings, refused here before
+    # anything is asked or computed where they cannot be run; explicit folds kept in the params
+    # as a matrix MATLAB's dialogs can show)
+    cv = None
+    if crossval_on(params) and not ignored and not legacy:
+        cv = _cv_settings(fit_type_params)
+        if cv is None:
+            return None
+        if cv.folds is not None:
+            params = _with_folds_matrix(params, cv.folds)
+            fit = _fit_params(params)
+            fit_type_params = _compute_fit_params(params)
     found = _scan_models(v, params, group_num, scan_list, matlab=matlab, save=save)
     if found is None:
         return None
     # (cont: a continued run's checks against the analyses it continues -- signature.py,
     # "Continue" --, None for a new analysis)
     models, cont = found
+    if legacy:
+        # (params without crossvalFolds of their own -- MATLAB's, the port's before its
+        # cross-validated mode --: the run follows the analysis it continues, cross-validated
+        # where that is -- its plan followed: _cv_plan --, else as MATLAB, crossval ignored)
+        if _cv_held(cont):
+            cv = _cv_settings(fit_type_params)
+            if cv is None:
+                return None
+            # (no folds of their own: the analysis' plan's number of folds and crossvalFullFit,
+            # not the defaults -- which a concatenation of fewer runs than 4 would refuse)
+            held = next((x.cross_validation for o in cont.olds for x in o.scans
+                         if x.cross_validation is not None and x.cross_validation.k), None)
+            if held is not None and held.k >= 2:
+                cv.k = int(held.k)
+                if held.full_fit is not None:
+                    cv.full_fit = bool(held.full_fit)
+        else:
+            mlr.warn(CROSSVAL_IGNORED if cont is None else CROSSVAL_IGNORED_CONTINUE % cont.name)
     if _refuse_hrf_type(fit_type_params, models, matlab=matlab):
         return None
     hrf = hrf_type_of(params)
@@ -1533,25 +2062,41 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
             return None
         dims = tuple(int(d) for d in _vec(view_get(v, "scanDims", scan, group_num))[:3])
         ci = first_fit_concat_info(v, scan, group_num, matlab=matlab)
+        if cv is not None and _refuse_cv_scan(cv, scan, group, ci,
+                                              view_get(v, "junkFrames", scan, group_num),
+                                              fit_type_params):
+            return None
         fp = fit.copy(deep=False)
         fp.concatInfo = ci
         # (the stimulus' coordinates: the pixel centres unless matlab or
         # stimulus.MATLAB_STIM_COORDINATES -- a continued run the analysis' own grid)
         centres = use_pixel_centres(matlab)
+        held_plan = None
         if cont is not None:
             got = _said(cont.grid(scan, centres))
             if got.refused:
                 return None
             centres = got.value
-            # (the fold plan: an ordinary run's is none -- a cross-validated analysis cannot be
-            # continued by it. The cross-validated mode will build its plan from the
-            # concatenation's runs -- ci, read above -- before this check, and pass it here: the
-            # run then follows the analysis' plan)
-            if _said(cont.cross_validation(scan, None)).refused:
+            # (the fold plan, before the stimulus is read -- nothing drawn or written into the
+            # stimfiles (saveStimImage) before a refusal: an ordinary run's is none -- a
+            # cross-validated analysis cannot be continued by it --; a cross-validated run's
+            # refusals here, its plan built from the runs' labels once the stimulus is read --
+            # the images are the labels' fallback --: _cv_plan, below)
+            if cv is None and _said(cont.cross_validation(scan, None)).refused:
                 return None
+            if cv is not None:
+                refused, held_plan = _cv_continue_check(cont, scan, group, cv,
+                                                        int(_num(_get(ci, "n"), 1)))
+                if refused:
+                    return None
         stim = get_stim(v, scan, fp, matlab=matlab, group_num=group_num, pixel_centres=centres)
         if stim is None:
             return None
+        scan_cv = None
+        if cv is not None:
+            scan_cv = _cv_plan(v, scan, group, group_num, stim, cv, cont, disp, held_plan)
+            if scan_cv is None:
+                return None
         params_info = prepare_fit_constraints(v, scan, fit_type_params, stim, concatInfo=ci,
                                               matlab=matlab, disp=disp, model=models[scan])
         if params_info is None:                  # (no stimulus: MATLAB's pRFFit returns [])
@@ -1587,20 +2132,27 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
             frame_period=_num(frame_period), junk_frames=junk_frames,
             tseries_path=view_get(v, "tseriesPathStr", scan, group_num), params_info=params_info,
             model=models[scan], nested=bool(nested),
-            nested_params_info=FIT.nested_params_info(params_info) if nested else None))
+            nested_params_info=FIT.nested_params_info(params_info) if nested else None,
+            cv=scan_cv))
     # (the overlays the analysis will have, checked before anything is computed: a model's own
     # overlay without display settings, or with a colormap no one has, stops here, not at the
     # install after the fits)
     for model in set(models.values()):
-        for name in overlay_names(model, hrf)[len(OVERLAY_NAMES):]:
+        for name in overlay_names(model, hrf, cv is not None)[len(OVERLAY_NAMES):]:
             _overlay_spec(name)
     _nested_notes(params, fit_type_params, scans, rf_type, n_workers)
     _model_notes(params, models, save)
+    if cv is not None:
+        _cv_notes(scans, fit_type_params, group, disp)
+        # (a continued run that followed the analysis' fold plan: the params say that plan --
+        # the analysis keeps them, saveAnalysis' Merge too)
+        params = _with_followed_plan(params, scans)
     return PRFJob(group_name=group, params=params, n_scans=int(view_get(v, "nScans", group_num)),
                   scans=scans, save=save, n_workers=n_workers,
                   matlab=matlab, literal_power=bool(M.DOG_CSS_LITERAL_POWER),
                   lean=bool(FIT.LEAN_OBJECTIVE), date=datestr_now(),
-                  records_before={} if cont is None else cont.records(scan_list))
+                  records_before={} if cont is None else cont.records(scan_list),
+                  cross_validation=cv is not None)
 
 
 # ---------------------------------------------------------------------------------- the fits
@@ -1739,9 +2291,11 @@ def _clear_fit_caches():
 class _Run:
     """What :func:`compute_prf` keeps across a run's scans: the job, the voxels' fitTypeParams
     (:func:`_compute_fit_params`), the fits' precision (fit.fit_in_double), the stage's
-    ``progress`` and ``cancelled``, the voxels of all scans (``total``) and of the scans done
+    ``progress`` and ``cancelled``, the voxels of all scans (``total``: every pass over them --
+    a cross-validated scan's folds' passes too: :func:`_cv_passes`) and of the passes done
     (``done_before``: progress counts them), MATLAB's ``global canonIdx`` (``state``: cleared
-    once per run) and whether the run said how many processes it fits with."""
+    once per run), whether the run said how many processes it fits with, and a cross-validated
+    scan's fold messages (:class:`_FoldMessages`)."""
     job: Any
     fit_params: Any
     double: bool
@@ -1751,6 +2305,7 @@ class _Run:
     done_before: int = 0
     state: dict = field(default_factory=lambda: {"canonIdx": None})
     said_workers: bool = False
+    fold_messages: Any = None
 
 
 @dataclass(eq=False)
@@ -1792,17 +2347,19 @@ def compute_prf(job, progress, cancelled):
     which every call gets) the first call's prefit is the joint one (HRFs x grid points x frames,
     float32: the workers memory-map it as the canonical prefit), each voxel's hrfIndex comes back
     with its fit, and each scan's d gets ``hrfIndex`` and ``hrfLibrary``
-    (:func:`hrf_library_record`). Returns a :class:`PRFResult`."""
+    (:func:`hrf_library_record`). A cross-validated run's scans (their ``cv``: the job's
+    ``cross_validation``) are fitted fold by fold (:func:`_cross_validate_scan`), with the fit of
+    all runs first where their plan has it. Returns a :class:`PRFResult`."""
     from .fit import fit_in_double
     fit_params = _compute_fit_params(job.params)
     result = PRFResult(job)
     run = _Run(job=job, fit_params=fit_params,
                double=bool(fit_in_double(fit_params, matlab=job.matlab)), progress=progress,
-               cancelled=cancelled, total=sum(sj.x.size for sj in job.scans))
+               cancelled=cancelled, total=sum(sj.x.size * _cv_passes(sj) for sj in job.scans))
     try:
         for sj in job.scans:
             check_cancelled(cancelled)
-            got = _fit_scan(sj, run)
+            got = _fit_scan(sj, run) if sj.cv is None else _cross_validate_scan(sj, run)
             if got is None:
                 result.aborted = True
                 return result
@@ -1812,7 +2369,7 @@ def compute_prf(job, progress, cancelled):
     return result
 
 
-def _fit_scan(sj, run):
+def _fit_scan(sj, run, op=None):
     """One scan of :func:`compute_prf` (pRF.m's loop body): the stimulus operator, pRFFit's first
     call -- with the port's own nested start the circular Gaussian's too, its prefit computed once
     for the voxels' Gaussian fits --, d's fields from it, MATLAB's messages, the scan's static
@@ -1821,14 +2378,17 @@ def _fit_scan(sj, run):
     snapshot), the voxels fitted in a pool.FitPool (:func:`_fit_blocks`), d's fits. Returns the
     scan's result (``x``, ``y``, ``z`` in d's order, the overlays' ``vals``, ``d``, ``dims``, and
     ``provenance``: the scan's record, :func:`provenance_record` of its FitStatic), or
-    None: a first call gave nothing (MATLAB's pRF returns before installing)."""
+    None: a first call gave nothing (MATLAB's pRF returns before installing). ``op``: the scan's
+    stimulus operator (models.prepare_stim of its stimulus in the fits' precision) -- a
+    cross-validated scan's, whose folds share it after the fit of all runs
+    (:func:`_cross_validate_scan`); None: made here."""
     from . import models as M
     from .fit import nested_fit_type_params
     job, fit_params, double, cancelled = run.job, run.fit_params, run.double, run.cancelled
     msgs = job.messages
     t_scan = time.time()
     say = _ScanMessages(msgs)
-    op = M.prepare_stim(sj.stim, double=double)
+    op = M.prepare_stim(sj.stim, double=double) if op is None else op
 
     def prefit_progress(fraction=None, text=None):
         check_cancelled(cancelled)             # (Cancel during the prefit)
@@ -2025,15 +2585,272 @@ def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=N
             r[i, :] = one.r[:n_runs]
 
 
+# ------------------------------------------------------------------ the cross-validated mode
+class _FoldMessages:
+    """What a cross-validated scan's folds say (their first calls' and their workers' pRFFit
+    messages): warnings only -- a fold's other lines, verbose's line per voxel and per prefit
+    model, would repeat the fit's for every fold --, each once per text, after the fold's name (a
+    fold's run numbers, in pRFFit's scan-length warning, are its training runs'); pRFFit's
+    scan-length warning not at all where the fit of all runs said it for the scan
+    (``fit_said``)."""
+
+    def __init__(self, messages, fit_said):
+        from .fit import SCAN_LENGTH_WARNING
+        self._messages = messages
+        self._fit_said = bool(fit_said)
+        self._scan_length = SCAN_LENGTH_WARNING
+        self._said = set()
+        self.prefix = ""
+
+    def begin(self, fold, k):
+        """The fold whose messages follow (a crossval.CVFold of ``k``)."""
+        self.prefix = "(pRF) Cross-validation fold %i of %i (training runs %s): " % (
+            fold.index, k, " ".join(str(r) for r in fold.train_runs))
+
+    def disp(self, _msg):
+        pass
+
+    def warn(self, msg):
+        if self._fit_said and msg.startswith(self._scan_length):
+            return
+        text = self.prefix + msg
+        if text not in self._said:
+            self._said.add(text)
+            self._messages.warn(text)
+
+
+def _runs_text(runs) -> str:
+    """'run 3' or 'runs 2 6'."""
+    runs = [int(r) for r in runs]
+    return ("run %i" % runs[0]) if len(runs) == 1 else "runs " + " ".join(str(r) for r in runs)
+
+
+def _cv_pass(sj, run, static, x, y, z, *, rows, nested, on_voxels, text):
+    """One pass of a fold over a scan's voxels (:func:`_cross_validate_scan`): pool.fit_voxels in
+    blocks of :data:`BLOCK_SIZE` through a pool.FitPool of the fold's static data ``static`` --
+    each block's voxels in loadROITSeries' order (already so after the scan's first pass: the
+    same positions in every pass), its time series read from the file (every frame: the block's
+    ``series``), the workers given ``rows(series)`` (the fold's training frames) and, with
+    ``nested`` (the voxels' indices -> their Gaussian's fold fits), the tasks' sixth entry --;
+    each block's results relayed (the workers' warnings: the run's fold messages) and handed to
+    ``on_voxels(block, fits)`` (crossval.fit_results: per voxel None or (params, hrfIndex, r2[,
+    nestedStartWon])). Progress counts every voxel fitted (``text``: its line)."""
+    from . import crossval as CV
+    job, n = run.job, x.size
+    base = run.done_before
+
+    def on_fitted(count):
+        run.progress((base + count) / max(run.total, 1), "%s: %i of %i voxels" % (text, count, n))
+
+    def on_results(blk, results):
+        for _res, task_msgs in results:
+            for kind, m in task_msgs:
+                if kind == "warn":
+                    run.fold_messages.warn(m)
+        on_voxels(blk, CV.fit_results(results))
+
+    check_cancelled(run.cancelled)               # (before the processes start)
+    pool = FitPool(static, job.n_workers, _first_tasks(n))
+    try:
+        fit_voxels(pool, x, y, z, lambda bx, by, bz: read_voxels(sj.tseries_path, bx, by, bz),
+                   cancelled=run.cancelled, block_size=BLOCK_SIZE, chunk=CHUNK_VOXELS,
+                   order=loadroitseries_order, rows=rows, nested=nested, on_fitted=on_fitted,
+                   on_results=on_results)
+    except BaseException:
+        pool.close(terminate=True)
+        raise
+    pool.close()
+    run.done_before += n
+
+
+def _cv_only_d(sj, run, op, x, y, z):
+    """A cross-validated scan's d without the fit of all runs (crossvalFullFit off): pRF.m's
+    fields as the fit's first call would give them -- d.stim, stimX, stimY, stimT, concatInfo and
+    paramsInfo from pRFFit's setup of the scan (fit.model_context: its parse step and
+    setFitParams, without the prefit) --, linearCoords (the voxels in the folds' order), params
+    and r NaN (fields.py: no fit), an empty canonicalModel, and the port's own rows the run's fits
+    would have (hrfIndex and hrfLibrary with the GLMsingle library, nestedStartWon with the nested
+    start) NaN."""
+    from .fit import model_context
+    job = run.job
+    mc = model_context(op, sj.concat_info, run.fit_params, sj.params_info,
+                       frame_period=sj.frame_period, model=sj.model, matlab=job.matlab,
+                       double=run.double, literal_power=job.literal_power)
+    fp = mc.fp
+    n = x.size
+    n_params = int(_num(fp.nParams))
+    d = MatStruct()
+    d.ver = float(PRF_VERSION)
+    d.linearCoords = _mr_sub2ind(sj.scan_dims, x, y, z).reshape(1, -1)
+    d.params = np.full((n_params, n), FLD.fill_value("params"))
+    d.stim = _stim_cell(op)
+    d.stimX = fp.stimX
+    d.stimY = fp.stimY
+    d.stimT = fp.stimT
+    d.concatInfo = fp.concatInfo
+    info = MatStruct()
+    for name in ("minParams", "maxParams", "initParams", "paramNames", "paramDescriptions"):
+        info[name] = fp[name]
+    d.paramsInfo = info
+    d.r = np.full((n, int(_num(fp.concatInfo.n))), FLD.fill_value("r"))
+    d.canonicalModel = None
+    if _library(job.params):
+        d.hrfIndex = np.full((1, n), FLD.fill_value(HRF_INDEX_OVERLAY))
+        d.hrfLibrary = hrf_library_record(d.stimT)
+    if sj.nested:
+        d[NESTED_WON_FIELD] = np.full((1, n), FLD.fill_value(NESTED_WON_FIELD))
+    return d
+
+
+def _cross_validate_scan(sj, run):
+    """One scan of a cross-validated run (the job's ``cross_validation``; driver docstring,
+    "Cross-validation"): the stimulus operator, with crossvalFullFit the fit of all runs first --
+    :func:`_fit_scan` exactly as an ordinary run's: its numbers, messages, d, overlays and
+    record --, then the folds of the scan's plan one at a time (crossval.prepare_cv of the scan's
+    stimulus, concatInfo, fitTypeParams, constraints, model, labels and folds, the nested start
+    as the scan's fits have it): per fold its training first call (CVFold.prepare: the prefit of
+    the training runs), with the nested start the circular Gaussian of every voxel fitted first
+    in a pass of its own -- the Gaussian's fold prepared, then released once its voxels are
+    fitted --, then the model's pass (:func:`_cv_pass`: the workers fit the voxels' training
+    frames from crossval's static data of the fold -- with the nested start from the Gaussian's
+    fold fits, which the tasks carry, the fold prepared without the Gaussian's prefit --; each
+    voxel's held-out runs evaluated as its block's results come in, CVFold.evaluate,
+    CVFold.failed where the fit gave nothing, and written into the scan's crossval.CVStore), the
+    fold released (CVFold.release: one prefit in memory at a time) -- crossval's
+    cross_validate, through the driver's blocks and pool --; the folds pooled per voxel
+    (CVStore.record: crossval.combine_folds' numbers, cv_store's record) into d.crossValidation
+    and the overlays cvR2 and cvr. Without the fit of all runs, d is :func:`_cv_only_d`'s and the
+    scan's record is the folds' (their FitStatic: the same settings). Returns the scan's result
+    as :func:`_fit_scan`'s, or None (a first call gave nothing)."""
+    from . import crossval as CV
+    from . import models as M
+    job, cancelled = run.job, run.cancelled
+    msgs = job.messages
+    t_scan = time.time()
+    op = M.prepare_stim(sj.stim, double=run.double)
+    got = None
+    if sj.cv.full_fit:
+        got = _fit_scan(sj, run, op=op)
+        if got is None:
+            return None
+    check_cancelled(cancelled)
+    run.fold_messages = relay = _FoldMessages(msgs, fit_said=got is not None)
+    plan = CV.prepare_cv(op, sj.concat_info, run.fit_params, sj.cv.folds, labels=sj.cv.labels,
+                         frame_period=sj.frame_period, junk_frames=sj.junk_frames,
+                         params_info=sj.params_info, model=sj.model, scan=sj.scan,
+                         matlab=job.matlab, literal_power=job.literal_power, double=run.double,
+                         lean=job.lean, disp=relay.disp, warn=relay.warn, nested=bool(sj.nested))
+    k = len(plan.folds)
+    if got is not None:
+        x, y, z = got["x"], got["y"], got["z"]          # (the fit's order: d.linearCoords')
+    else:
+        x, y, z = sj.x.copy(), sj.y.copy(), sj.z.copy()
+    n = x.size
+    fit_params = run.fit_params
+    algorithm = str(_get(fit_params, "algorithm", ""))
+    if not run.said_workers:                      # (mrPyTools' own line, once per run)
+        msgs.disp(_workers_text(job.n_workers))
+        run.said_workers = True
+    held = ", ".join("[%s]" % " ".join(str(r) for r in f.test_runs) for f in plan.folds)
+    msgs.disp(_header())
+    msgs.disp("(pRF) Scan %s:%i (restrict %s): cross-validation in %i folds (held-out runs %s) "
+              "running on %i processor(s)" % (job.group_name, sj.scan, job.params.restrict, k,
+                                               held, job.n_workers))
+    msgs.disp("(pRF) Computing %s fits using %s for %i voxels in each fold"
+              % (_get(fit_params, "rfType", ""), algorithm, n))
+    msgs.disp(_header())
+    # (the voxels' results written into the record's arrays as each block comes in -- the folds
+    # pooled at the end, crossval.CVStore: no per-voxel dicts kept)
+    store = CV.CVStore(plan, n, full_data_fit=got is not None)
+    record = None
+    try:
+        for fold in plan.folds:
+            check_cancelled(cancelled)
+            relay.begin(fold, k)
+            t_fold = time.time()
+            name = "(pRF) Cross-validation fold %i of %i (held-out %s)" % (
+                fold.index, k, _runs_text(fold.test_runs))
+            short = "(pRF) Cross-validation fold %i of %i, scan %i" % (fold.index, k, sj.scan)
+
+            def prefit_progress(fraction=None, text=None, short=short):
+                check_cancelled(cancelled)         # (Cancel during the prefit)
+                run.progress(None, "%s: computing the prefit" % short)
+
+            gauss = None
+            gfold = fold.gaussian
+            if gfold is not None:
+                # (the nested start: the circular Gaussian of every voxel on the fold's training
+                # runs first -- its fits go to the model's workers with the tasks, as crossval's
+                # cross_validate gives them --, its prefit let go before the model's is computed:
+                # the model's workers do not use it)
+                msgs.disp("%s: fitting the circular Gaussian of %i voxels (nested start)"
+                          % (name, n))
+                gfold.prepare(progress=prefit_progress)
+                gauss = [None] * n
+
+                def on_gauss(blk, fits, gauss=gauss):
+                    for j, one in enumerate(fits):
+                        gauss[blk.start + j] = None if one is None else {
+                            "params": one[0], "hrfIndex": one[1], "r2": one[2]}
+
+                _cv_pass(sj, run, gfold.static(n, group_name=job.group_name), x, y, z,
+                         rows=gfold.train_series, nested=None, on_voxels=on_gauss,
+                         text=short + " (the Gaussian)")
+                gfold.release()                     # (one fold's prefit in memory at a time)
+            msgs.disp("%s: fitting %i voxels" % (name, n))
+            # (with the nested start the model's prefit alone: the Gaussian's fits come with the
+            # tasks)
+            fold.prepare(progress=prefit_progress, gaussian=gauss is None)
+            static = fold.static(n, group_name=job.group_name, gaussian=gauss is None)
+            if record is None:
+                # (the scan's record without the fit of all runs: the settings the folds' fits
+                # use, from their static data -- the same for every fold)
+                record = provenance_record(static)
+
+            def on_model(blk, fits, fold=fold):
+                for j, one in enumerate(fits):
+                    store.put(blk.start + j,
+                              fold.evaluate(blk.series[j], *one) if one else fold.failed())
+
+            _cv_pass(sj, run, static, x, y, z, rows=fold.train_series,
+                     nested=None if gauss is None else
+                     (lambda idx, gauss=gauss: [gauss[int(i)] for i in idx]),
+                     on_voxels=on_model, text=short)
+            fold.release()                          # (its prefit goes)
+            del gauss, static
+            msgs.disp("%s took %s" % (name, elapsed_text(time.time() - t_fold)))
+    finally:
+        # (folds left prepared by Cancel or an error: their prefits let go)
+        for f in plan.folds + (plan.gaussian.folds if plan.gaussian is not None else []):
+            if f.prepared:
+                f.release()
+    dcv = store.record()
+    del store
+    if got is None:
+        d = _cv_only_d(sj, run, op, x, y, z)
+        vals = {name: np.full(n, FLD.fill_value(name))
+                for name in overlay_names(_scan_model(job, sj), hrf_type_of(job.params))}
+        got = {"x": x, "y": y, "z": z, "vals": vals, "d": d, "dims": sj.scan_dims,
+               "provenance": record}
+    got["d"][CV_FIELD] = dcv
+    for name in CV_OVERLAY_NAMES:
+        got["vals"][name] = np.array(dcv[FLD.FIELDS[name].attr], dtype=float).ravel()
+    del plan, op
+    msgs.disp("(pRF) Cross-validation of %s:%i took in total: %s"
+              % (job.group_name, sj.scan, elapsed_text(time.time() - t_scan)))
+    return got
+
+
 def prf_overlays(group_name, n_scans, date, extra=()):
     """pRF.m's four overlay structs (r2, polarAngle, eccentricity, rfHalfWidth) before data:
     their names, ranges, clips, colormaps (hot(312)'s last 256 rows, hsv, copper, pink),
     colormapTypes, interrogator pRFPlot and merge function pRFMergeParams -- then, for an
     analysis whose model has overlays of its own (``extra``: models.Model.extra_overlays,
-    pRF_elliptical's sigmaRatio, theta and radialDeviation) or that was fitted with hrfType
-    'GLMsingle library' (:data:`HRF_INDEX_OVERLAY`, last), those, with the four's fields and the
-    range, clip and colormap :data:`EXTRA_OVERLAY_SPECS` / :data:`HRF_INDEX_SPEC` give
-    (colormapType 'normal')."""
+    pRF_elliptical's sigmaRatio, theta and radialDeviation), that was fitted with hrfType
+    'GLMsingle library' (:data:`HRF_INDEX_OVERLAY`) or cross-validated (:data:`CV_OVERLAY_NAMES`,
+    last), those, with the four's fields and the range, clip and colormap
+    :data:`EXTRA_OVERLAY_SPECS` / :data:`HRF_INDEX_SPEC` / :data:`CV_OVERLAY_SPECS` give
+    (colormapType 'normal' -- cvR2's r2's 'setRangeToMax': :data:`CV_OVERLAY_TYPES`)."""
     r2 = MatStruct()
     r2.name = "r2"
     r2.groupName = group_name
@@ -2074,7 +2891,7 @@ def prf_overlays(group_name, n_scans, date, extra=()):
         o.name = name
         o.range = np.array([list(rng)], dtype=float)
         o.clip = np.array([list(clip)], dtype=float)
-        o.colormapType = "normal"
+        o.colormapType = _overlay_type(name)
         o.colormap = cmap
         out.append(o)
     return out
@@ -2082,9 +2899,10 @@ def prf_overlays(group_name, n_scans, date, extra=()):
 
 def install_prf(v, result):
     """pRF's install stage (GUI thread): the view on the job's group, the analysis struct and its
-    overlays (viewSet newAnalysis: pRF.m's four, the scans' model's own and -- hrfType
-    'GLMsingle library' -- hrfIndex, :func:`overlay_names`; each overlay's voxels outside the fits
-    its fields.py fill, NaN), its params the job's, each scan's d with its provenance records last
+    overlays (viewSet newAnalysis: pRF.m's four, the scans' model's own, -- hrfType 'GLMsingle
+    library' -- hrfIndex and -- cross-validated -- cvR2 and cvr, :func:`overlay_names`; each
+    overlay's voxels outside the fits its fields.py fill, NaN), its params the job's, each scan's
+    d with its provenance records last
     (core/provenance.py ``d.mrpytoolsProvenance``: a continued run's -- the job's
     ``records_before`` -- then the scan's own, made from its pool.FitStatic in compute:
     :func:`provenance_record`), its merge function registered when
