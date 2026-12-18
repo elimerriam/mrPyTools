@@ -251,6 +251,20 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
   for CSS and divNorm-neural (his decision of 2026-12-04), the Mac kept awake -- ~33 h for all of
   V1, ~12 h restricted to voxels with the Gaussian's r2 >= 0.1 (half the voxels, a third of the
   time in the sample). His decision on the running fit (cancel or let it finish) pending.
+  **Then (2026-12-18, his request) `tools/prf_cv_trio.py`** (README, "pRF model comparison: three
+  cross-validated analyses in one run"; tests/test_prf_cv_trio_tool.py, part prf4): the ROI's
+  voxels with an earlier analysis' overlay >= a threshold saved as a new scan-grid ROI (pRF's
+  restriction checked to give exactly them), the three cross-validated analyses fitted one after
+  the other with the recommended settings (all three prepared first), then prf_compare_cv.py;
+  unattended (questions answered with their defaults and logged, caffeinate, progress lines with
+  the time left in a log outside the session), resumable, `--dry-run`. On his session, read-only
+  in the sandbox: the dry run passes -- V1 r2 >= 0.1 in his ordinary Gaussian = **3,241 voxels**
+  (21.9 %; my sample's "half" was wrong), his 12 runs are all bar runs, so the folds are {1,5,9},
+  {2,6,10}, {3,7,11}, {4,8,12}, 0.79 GB prefit at a time -- and a real cross-validated Gaussian on
+  6 of its voxels (save off) gave cvR2 0.15-0.52, the held-out evaluation ~0.01 s per voxel and
+  fold against ~0.27 s for a fit (no bottleneck for 20 workers). Estimate for the three on his Mac:
+  ~4-6 h (divNorm-neural ~3.5 h). Also fixed: test_read_only's one-process failure of his
+  session-21 run (the pRF plugin's 'pRF' entry allowed, as test_plugins allows combinebase's).
 - (l) (1) his read of the MATLAB check scripts' changes of session 20 (notes/handoff_history.md,
   "What session 20 did") before any re-run.
 

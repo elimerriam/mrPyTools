@@ -1511,3 +1511,42 @@ corrected t is a heuristic --, and the across-subject tests are the primary infe
 dcvR2 is no voxel-wise call beyond the null spread (that needs the simulation's null), and one of
 two models that both nest the Gaussian predicting better is no evidence for its nonlinearity:
 compare each with the Gaussian too.
+
+## pRF model comparison: three cross-validated analyses in one run
+
+`tools/prf_cv_trio.py` makes the three analyses that comparison needs and runs it, unattended: on
+the voxels of an ROI whose value in an earlier analysis' overlay is at least a threshold (e.g. r2
+>= 0.1 in an ordinary Gaussian fit) it fits, one after the other, cross-validated analyses with
+'gaussian', 'gaussian-css' and 'divNorm-neural' -- by default levenberg-marquardt, hrfType
+'GLMsingle library', the full prefit, 4 folds plus the fit of all runs, nestedStart 'on' for CSS
+and divNorm-neural --, saves them as `pRFcv_gauss`, `pRFcv_css` and `pRFcv_dnn`, then runs
+`tools/prf_compare_cv.py` on CSS against divNorm-neural, the voxels selected by the Gaussian's
+cvR2. In the venv, from the repository's folder, one command per line (SESSION stands for the
+session's folder, ROI for an ROI of it, ANALYSIS for the analysis whose overlay selects the
+voxels). First the dry run, which opens the session read-only, fits nothing and checks
+everything -- the voxels, that pRF's restriction to the new ROI gives exactly them, each
+analysis' settings, folds and memory:
+
+```
+python tools/prf_cv_trio.py SESSION --roi ROI --select-by ANALYSIS --dry-run
+```
+
+then the run itself:
+
+```
+python tools/prf_cv_trio.py SESSION --roi ROI --select-by ANALYSIS
+```
+
+Into the session it writes only the new ROI (`ROIs/<ROI>_r2ge0p1.mat` by default, the selected
+voxels in the scan's grid) and the three analyses; the window may stay open (File > ROI > Load and
+File > Analysis > Load show them). Everything it says goes to the terminal and, with timestamps,
+to `prf_cv_trio.log` in its output folder (default `validation/out/prf_cv_trio_<date>_<time>/`,
+never inside the session), with the comparison's report, JSON and dcvR2 map and a `summary.json`.
+Every few minutes (`--progress-every`) the log says how far the running fit is and about how long
+it has left; macOS is kept awake while it runs (`caffeinate`); nothing waits for an answer (a
+question the code would ask is answered with its default, and the log says so). Run again, it
+skips the analyses already saved with these settings and reuses the ROI; any other file of those
+names stops it before anything is written (`--prefix`, `--roi-name`). Ctrl-C stops it: the fit
+running then is not saved, those saved before stay. `--help` lists the options (`--threshold`,
+`--overlay`, `--folds`, `--no-full-fit`, `--algorithm`, `--hrf-type`, `--quick-prefit`,
+`--workers`, `--no-compare`, ...). Tested by tests/test_prf_cv_trio_tool.py.

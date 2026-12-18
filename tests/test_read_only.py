@@ -229,6 +229,12 @@ def test_the_builtin_commands_are_classified():
     static = {n for n, e in entries.items() if e.writes_session is True}
     ruled = {n: e.writes_session for n, e in entries.items()
              if not isinstance(e.writes_session, bool)}
+    # (his Mac runs the suite in one process: a plugin an earlier test file imported has added
+    # its own entries -- pRFv2's analysis 'pRF', which writes the session -- as test_plugins
+    # allows edit/combinebase.py's registration)
+    if "pRF" in entries:
+        assert entries["pRF"].writes_session is True
+        static.discard("pRF")
     assert static == WRITERS
     assert set(ruled) == set(RULES)
     assert ruled["recomputeAnalysis"] is R.recompute_writes_session

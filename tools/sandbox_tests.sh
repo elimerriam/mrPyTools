@@ -164,12 +164,14 @@ case "${1:-}" in
                        -e '_app.py' -e '/test_prf_driver.py' -e '/test_prf_crossval.py' \
                        -e '/test_prf_divnorm_neural.py' -e '/test_prf_nested_start.py' \
                        -e '/test_prf_model_comparison_sim_tool.py' \
-                       -e '/test_prf_v1_truths_tool.py' -e '/test_prf_compare_cv_tool.py') "$@" ;;
+                       -e '/test_prf_v1_truths_tool.py' -e '/test_prf_compare_cv_tool.py' \
+                       -e '/test_prf_cv_trio_tool.py') "$@" ;;
     prf4) shift; run "$REPO"/tests/test_prf_crossval.py "$REPO"/tests/test_prf_divnorm_neural.py \
                      "$REPO"/tests/test_prf_nested_start.py \
                      "$REPO"/tests/test_prf_model_comparison_sim_tool.py \
                      "$REPO"/tests/test_prf_v1_truths_tool.py \
-                     "$REPO"/tests/test_prf_compare_cv_tool.py "$@" ;;
+                     "$REPO"/tests/test_prf_compare_cv_tool.py \
+                     "$REPO"/tests/test_prf_cv_trio_tool.py "$@" ;;
     # (the tutorials' end-to-end tests, tests/test_tutorial*.py, took ~150 s of the ~170 s limit
     # for test_tutorials.py alone when the VM's fsync was slow, 2026-12-08: t-z leaves them out,
     # and they run one file a part -- tut, test_tutorials.py (tutorials 1-5 and the checks of
