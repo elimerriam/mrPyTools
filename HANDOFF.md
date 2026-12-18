@@ -232,6 +232,25 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
   validation/out/compare_cv.json` (the real path from HANDOFF.local.md; one line; it only reads the
   session). The analyses write into his session as any pRF run does: his call whether there or in
   a copy.
+  **Status 2026-12-18**: his session-21 runs (2026-12-16): non-GUI 5038 of 5039 -- the failure
+  test-side (test_read_only's built-in command list meets 'pRF' when an earlier test file has
+  loaded the pRF plugin in his one-process run: fix the test), GUI 203 of 203. His first real
+  runs, on a new 0.9 mm retinotopy session (V1, 14,824 voxels; a concatenation of 12 runs x 144
+  frames; stimulus 192 x 108 px): Gaussian 57 min and CSS 2 h 23 min with **plain nelder-mead
+  and crossval NOT ticked** (ordinary fits, though named "_cv": prf_compare_cv.py refuses them);
+  divNorm-neural with plain nelder-mead (nested 'auto' off) at 7,812 voxels after 21.4 h. A
+  read-only benchmark on 12 random voxels of it (the production path: prepare_prf with
+  save=False on a read-only session, first_call, FitStatic, fit_voxel; calibrated by his CSS run;
+  scripts in that session's outputs folder, dnnbench/) gave per voxel per worker on his Mac:
+  divNorm-neural nelder-mead ~76 s (6.6x CSS; 4 of 12 voxels stop at fminsearch's 1,600
+  evaluations) -> ~16 h for V1, so his run went ~2.6x slower than its cost (suspected: the Mac
+  slept overnight -- asked him for `pmset -g log`); **levenberg-marquardt** on the same voxels,
+  the same r2 (within 0.002): divNorm-neural with the nested start ~32 s (6.6 h for V1), CSS
+  3.7 s (6.9 s with the nested start on), Gaussian ~1.6 s. Recommended to him: the three
+  cross-validated analyses with levenberg-marquardt, the library, full prefit, nestedStart 'on'
+  for CSS and divNorm-neural (his decision of 2026-12-04), the Mac kept awake -- ~33 h for all of
+  V1, ~12 h restricted to voxels with the Gaussian's r2 >= 0.1 (half the voxels, a third of the
+  time in the sample). His decision on the running fit (cancel or let it finish) pending.
 - (l) (1) his read of the MATLAB check scripts' changes of session 20 (notes/handoff_history.md,
   "What session 20 did") before any re-run.
 
@@ -392,6 +411,14 @@ manifest).
    docs/differences/prf.md). Measure on his data first: the held-out evaluation runs in the
    parent process (~9-13 % of a fit per voxel; with one block read ahead, more than ~8-11 workers
    may wait -- returning beta, offset and the training peak from the workers would remove it).
+   Found 2026-12-18 while checking his long divNorm-neural run: **a background run's messages are
+   held until compute ends** (core/jobs.py replays them), so during a 20-40 h fit neither the
+   terminal nor ~/Library/Logs/mrpytools/mrpytools.log shows its progress -- only the window's
+   progress bar does; worth logging the per-block line ("(pRF) Fitting N voxels took ...", with
+   an estimate of the time left) as it happens. If his Mac's overnight sleep is confirmed, also
+   an option to keep the computer awake during a long job (macOS: an IOPMAssertion, as
+   `caffeinate -i` takes). And the dialog's help could say that divNorm-neural with plain
+   nelder-mead runs unconstrained, ~2x slower than with levenberg-marquardt on his data.
    Speed: a batched Jacobian for 'levenberg-marquardt' (its n+1 finite-difference
    evaluations as one matrix product through the lean objective: 1.7-2.3x on LM, measured on a
    prototype); a two-pass workflow (prefitOnly, then the nonlinear fit only for voxels above a
