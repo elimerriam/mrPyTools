@@ -11,8 +11,10 @@ mxGetEps() start included). The straight-line distance comes with it. Methods: '
 2-3, ...), 'pairs' (1-2, 3-4, ...) and 'roi' (every point from the first).
 
 In the GUI, MATLAB's ``getpts`` becomes ``mlr.ui.get_points``: a point-picking mode on the main
-image (click to add a point, double-click to finish, Backspace removes the last point, Esc
-cancels), whose points map to base coordinates exactly as calcDist maps getpts' --
+image (click to add a point -- one per click, wherever it is: a path may come back to a point --,
+double-click to finish, Backspace removes a point, Esc cancels; a point can also be dragged before
+the picking finishes: roi/tools.py, "Editing"), whose points map to base coordinates exactly as
+calcDist maps getpts' --
 ``cursliceBaseCoords(round(y), round(x), :)``. MATLAB prints the distances in the command window;
 here they go to the log and an information dialog (docs/differences.md).
 """

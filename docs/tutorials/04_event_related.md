@@ -382,11 +382,14 @@ undershoot), and returns to zero 15 to 25 s after the event.
 
 **Drawing an ROI.** Choose **ROI > Create > Polygon**. A dialog, "Create a new ROI", asks for a
 name (type `visual`), a colour and notes. Then click the corners of the region on the image and
-double-click to close the polygon (Backspace removes the last corner, Esc cancels). A polygon
-covers the voxels of the slice you drew it on: to add the same region on other slices, go to the
-next slice and use **ROI > Add > Polygon**. (**ROI > Create > Rectangle** and the other tools work
-the same way.) Save the ROI with **File > ROI > Save selected ROI(s)**: it goes into the session's
-`ROIs` folder as `visual.mat`, where the script of step 6 finds it.
+press Return to finish the polygon (Esc cancels; with the default roiPolygonMethod preference a
+double-click on the last corner finishes it too). Until then its corners can be changed: drag one
+to move it, drag an edge to pull a new corner out of it, and Backspace removes the corner under
+the pointer (or else the last one). A polygon covers the voxels of the slice you drew it on: to
+add the same region on other slices, go to the next slice and use **ROI > Add > Polygon**.
+(**ROI > Create > Rectangle** and the other tools work the same way.) Save the ROI with
+**File > ROI > Save selected ROI(s)**: it goes into the session's `ROIs` folder as `visual.mat`,
+where the script of step 6 finds it.
 
 Now click a voxel inside the ROI. The bottom-right panel shows the mean of the estimated responses
 of the ROI's voxels whose r2 is at least Min, and its title says how many those are, e.g.

@@ -263,7 +263,8 @@ def test_draw_roi_rectangle_polygon_and_undo(win, qtbot, monkeypatch):
     assert view_get(win.v, "roiCoords").shape[1] == 20
     win._start_tool("polygon", 1)
     win._tool_pointer("press", x0, y0, 1)
-    win._tool_key("escape")
+    win._tool_pointer("release", x0, y0, 1)                      # (Esc while the press holds the corner
+    win._tool_key("escape")                                      #  would only undo the press)
     assert win._tool is None and view_get(win.v, "roiCoords").shape[1] == 20
 
 
@@ -1167,23 +1168,35 @@ def test_calculate_distance_picks_points_on_the_flat(win, qtbot, monkeypatch):
                         lambda self, box: shown.append(box.informativeText()))
     win.refresh()
 
+    held = []
+
     def clicks():
         assert win._picking is not None and win.imageView.tool_active
         win._tool_pointer("press", 150.0, 180.0, 1)
         win._tool_pointer("move", 170.0, 180.0, 1)
         assert win.imageView._preview                        # the line follows the pointer
         win._tool_pointer("press", 180.0, 180.0, 1)
-        win._tool_pointer("double", 180.0, 180.0, 1)
-    QtCore.QTimer.singleShot(0, clicks)
-    win._registered_actions["calcDistMenuItemSeg"].trigger()
-    assert win._picking is None and win._tool is None
-    assert len(shown) == 1 and shown[0].startswith("Dijkstra Distance betwen pts A and B on surface:")
-    assert win.imageView._preview                            # calcDist's line, until the redraw
-    # Esc cancels: nothing computed, no dialog
-    QtCore.QTimer.singleShot(0, lambda: (win._tool_pointer("press", 150.0, 180.0, 1),
-                                         win._tool_key("escape")))
-    win._registered_actions["calcDistMenuItemSeg"].trigger()
-    assert len(shown) == 1 and win._tool is None and win._picking is None
+        win._tool_pointer("double", 180.0, 180.0, 1)         # the point under it is held ...
+        held.append(win._tool is not None and win._tool.dragging)
+        win._tool_pointer("release", 180.0, 180.0, 1)        # ... and the release ends the picking
+    guard = QtCore.QTimer(win)                               # (a safety net: the picking waits in an event
+    guard.setSingleShot(True)                                #  loop of its own -- never for ever)
+    guard.timeout.connect(win._cancel_tool)
+    guard.start(20000)
+    try:
+        QtCore.QTimer.singleShot(0, clicks)
+        win._registered_actions["calcDistMenuItemSeg"].trigger()
+        assert win._picking is None and win._tool is None and held == [True]
+        assert len(shown) == 1 and shown[0].startswith("Dijkstra Distance betwen pts A and B on surface:")
+        assert win.imageView._preview                        # calcDist's line, until the redraw
+        # Esc cancels: nothing computed, no dialog (the first Esc undoes the press that holds
+        # the point, the second cancels the picking)
+        QtCore.QTimer.singleShot(0, lambda: (win._tool_pointer("press", 150.0, 180.0, 1),
+                                             win._tool_key("escape"), win._tool_key("escape")))
+        win._registered_actions["calcDistMenuItemSeg"].trigger()
+        assert len(shown) == 1 and win._tool is None and win._picking is None
+    finally:
+        guard.stop()
 
 
 @pytest.mark.session
@@ -1609,8 +1622,16 @@ def test_calculate_distance_busy_cursor_covers_the_computation_only(win, qtbot, 
         win._tool_pointer("press", 150.0, 180.0, 1)
         win._tool_pointer("press", 180.0, 180.0, 1)
         win._tool_pointer("double", 180.0, 180.0, 1)
+        win._tool_pointer("release", 180.0, 180.0, 1)        # (a double click ends at its release)
+    guard = QtCore.QTimer(win)                               # (a safety net: never wait for ever)
+    guard.setSingleShot(True)
+    guard.timeout.connect(win._cancel_tool)
+    guard.start(20000)
     QtCore.QTimer.singleShot(0, clicks)
-    win._registered_actions["calcDistMenuItemSeg"].trigger()
+    try:
+        win._registered_actions["calcDistMenuItemSeg"].trigger()
+    finally:
+        guard.stop()
     assert cursors["picking"] is None
     assert cursors["computing"] == QtCore.Qt.CursorShape.WaitCursor
     assert QtWidgets.QApplication.overrideCursor() is None
@@ -8386,3 +8407,225 @@ def test_disp_overlay_command_opens_the_window(dispov, qtbot, monkeypatch):
     assert view_get(win.v, "curScan") == 2
     o = view_get(win.v, "overlay")
     np.testing.assert_array_equal(o.range, [[0, 18]])
+
+
+# ----------------------------------------------------------------------------------------------
+# the polygon tool's corners can be moved, added and removed until the polygon is accepted
+# (roi/tools.py, "Editing"; gui/imageview.py set_preview's handles)
+# ----------------------------------------------------------------------------------------------
+def _polygon_on_the_volume(win, qtbot, monkeypatch, create=True):
+    """ROI > Create > Polygon (or Add, on the ROI made before) on the tseries volume, with the
+    keyboard's modifiers pinned (test_draw_roi_rectangle_polygon_and_undo says why). Returns the
+    tool, the image view, four corners of a rectangle around the image's centre -- far enough
+    apart on the screen for a press on one not to take another --, and 8 screen pixels in the
+    image's units across and down (more than a click's slack: a drag)."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.roi.tools import CLICK_PX, PICK_PX
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
+    if win.stackA.currentIndex() != 0:
+        win.basePopup.setCurrentIndex(4)
+        win.basePopup.activated.emit(4)                         # tseries volume (single axis)
+        qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+        qtbot.waitUntil(lambda: win.imageView._shape != (361, 361), timeout=5000)
+    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: d)       # New ROI dialog: defaults
+    win._start_tool("polygon", 1, create=create)
+    iv = win.imageView
+    h, w = iv._shape
+    dx, dy = max(4, w // 5), max(4, h // 5)
+    x0, y0 = w // 2, h // 2
+    corners = [(x0 - dx, y0 - dy), (x0 + dx, y0 - dy), (x0 + dx, y0 + dy), (x0 - dx, y0 + dy)]
+    sx, sy = iv.pixels_per_unit()
+    assert min(dx * sx, dy * sy) > 2 * PICK_PX and min(sx, sy) >= 1 and CLICK_PX < 8, \
+        "the image is too small on the screen for this test"
+    return win._tool, iv, corners, (8 / sx, 8 / sy)
+
+
+def _roi_pixel_count(win):
+    from mrpytools.core.view import view_get
+    c = view_get(win.v, "roiCoords")
+    return 0 if c is None else np.asarray(c).shape[1]
+
+
+@pytest.mark.session
+def test_polygon_corners_are_edited_before_the_polygon_is_accepted(win, qtbot, monkeypatch):
+    """ROI > Create > Polygon: until the polygon is accepted its corners are handles -- one is
+    dragged (the hand cursor on it), one dragged out of an edge and removed again with Backspace;
+    a click on the first corner closes the outline, which the status bar says, Backspace opens it
+    again, and Return applies the polygon as it stands then: the voxels of the pixels inside the
+    moved outline."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.view import view_get
+    from mrpytools.roi.draw import poly_mask
+    cs = QtCore.Qt.CursorShape
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    assert t is not None and t.method == "getpts" and t.editable
+    h, w = iv._shape
+    assert t.bounds == (0.5, 0.5, np.nextafter(w + 0.5, 0), np.nextafter(h + 0.5, 0))
+    assert win.statusBar().currentMessage().startswith(
+        "New ROI: Click the polygon corners; Return, a double-click or a right-click finishes")
+
+    def click(x, y):
+        win._tool_pointer("press", x, y, 1)
+        win._tool_pointer("release", x, y, 1)
+    for x, y in corners:
+        click(x, y)
+    assert t.points == [(float(x), float(y)) for x, y in corners] and iv.handle_count() == 4
+    (x1, y1), (x2, y2), (x3, y3) = corners[1], corners[2], corners[3]
+    win._tool_pointer("move", x1, y1, 1)                        # over the second corner
+    assert t.hot_corner == 1 and iv.cursor().shape() == cs.OpenHandCursor
+    # the pointer leaving the image is on no corner (Qt's Leave on the canvas)
+    QtWidgets.QApplication.sendEvent(iv.canvas.native, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+    assert t.hot_corner is None and iv.cursor().shape() == cs.CrossCursor
+    win._tool_pointer("move", x1, y1, 1)
+    win._tool_pointer("press", x1, y1, 1)
+    assert t.dragging and iv.cursor().shape() == cs.ClosedHandCursor and len(t.points) == 4
+    nx, ny = x1 - ux, y1 + uy                                   # 8 pixels left and down: into the rectangle
+    win._tool_pointer("drag", nx, ny, 1)                        # it follows the pointer
+    assert t.points[1] == (nx, ny)
+    win._tool_pointer("release", nx, ny, 1)
+    assert not t.dragging and t.points[1] == (nx, ny) and iv.cursor().shape() == cs.OpenHandCursor
+    win._tool_pointer("move", nx, ny + uy, 1)                   # a move without the button: nothing follows
+    assert t.points[1] == (nx, ny)
+    # the edge between the third and fourth corners: a drag takes a corner out of it; Backspace
+    # with the pointer on that corner removes it
+    mx, my = (x2 + x3) / 2, (y2 + y3) / 2
+    win._tool_pointer("move", mx, my, 1)
+    assert t.hot_corner is None and iv.handle_count() == 5      # the fainter handle on the edge
+    assert iv.cursor().shape() == cs.CrossCursor
+    win._tool_pointer("press", mx, my, 1)
+    assert len(t.points) == 4                                   # (held: a click would add at the end)
+    win._tool_pointer("drag", mx, my - uy, 1)                   # 8 pixels up, into the rectangle
+    win._tool_pointer("release", mx, my - uy, 1)
+    assert len(t.points) == 5 and t.points[3] == (mx, my - uy) and iv.handle_count() == 5
+    win._tool_key("backspace")
+    assert len(t.points) == 4 and t.hot_corner is None and iv.handle_count() == 4
+    # the first corner: the outline closes; Backspace right then opens it again; closed, a click
+    # away from it adds nothing, and Backspace there opens it too
+    click(*corners[0])
+    assert t.closed and win._tool is t
+    assert win.statusBar().currentMessage().startswith("New ROI: Outline closed: Return")
+    win._tool_key("backspace")
+    assert not t.closed and len(t.points) == 4
+    assert win.statusBar().currentMessage().startswith("New ROI: Click the polygon corners")
+    click(*corners[0])
+    assert t.closed
+    click((x1 + x3) / 2, (y1 + y3) / 2)                         # (the rectangle's centre)
+    assert len(t.points) == 4 and win._tool is t and t.closed
+    win._tool_key("backspace")
+    assert not t.closed and len(t.points) == 4
+    click(*corners[0])
+    assert t.closed
+    points = np.array(t.points)
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert not iv.tool_active and iv.handle_count() == 0 and not iv._preview
+    # the pixels inside the outline, one voxel each -- unless the base is shown turned by an
+    # angle that is no multiple of 90 degrees (several pixels then show one voxel)
+    inside = int(poly_mask(iv._shape, points[:, 0], points[:, 1]).sum())
+    n = _roi_pixel_count(win)
+    assert 0 < n <= inside
+    if float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 == 0:
+        assert n == inside
+
+
+@pytest.mark.session
+def test_polygon_tool_on_real_mouse_events(win, qtbot, monkeypatch):
+    """The polygon tool on Qt's own mouse events on the image (Qt -> vispy -> the tool): clicks
+    add corners; a press on a corner and moves with the button held drag it -- Qt's state of the
+    buttons says which move is a drag --, a move without the button drags nothing; a click and
+    at once a press-and-drag on the corner just placed, which Qt reports as a double click, moves
+    that corner; a double click ends the polygon when its button is released."""
+    from PySide6 import QtCore, QtWidgets
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    native = iv.canvas.native
+    E, B = QtCore.QEvent.Type, QtCore.Qt.MouseButton
+    unit = 1.5 / min(iv.pixels_per_unit())                      # a pixel and a half: the events' rounding
+
+    def near(p, q):
+        return abs(p[0] - q[0]) <= unit and abs(p[1] - q[1]) <= unit
+    # the real pointer, if it moves over the image meanwhile, must not reach the tool (a move
+    # without a button lets go of a held corner): the window system's events pass the canvas by;
+    # the events sent to it here do not
+    transparent = QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents
+    native.setAttribute(transparent, True)
+    try:
+        for x, y in corners[:3]:
+            _drag(qtbot, native, [iv.canvas_xy(x, y)])          # a click
+        assert len(t.points) == 3 and all(near(p, c) for p, c in zip(t.points, corners))
+        assert iv.handle_count() == 3 and win._tool is t
+        # the second corner dragged 8 pixels left and down, in two moves
+        (x1, y1) = corners[1]
+        _drag(qtbot, native, [iv.canvas_xy(x1, y1), iv.canvas_xy(x1 - ux / 2, y1 + uy / 2),
+                              iv.canvas_xy(x1 - ux, y1 + uy)])
+        assert len(t.points) == 3 and near(t.points[1], (x1 - ux, y1 + uy)) and not t.dragging
+        QtWidgets.QApplication.sendEvent(native, _mouse(E.MouseMove, iv.canvas_xy(x1 - ux, y1 + 3 * uy)))
+        qtbot.wait(30)
+        assert near(t.points[1], (x1 - ux, y1 + uy))            # no button: nothing follows
+        # a fourth corner placed and taken at once: press, release, double-click press, moves, release
+        (x3, y3) = corners[3]
+        p, q = iv.canvas_xy(x3, y3), iv.canvas_xy(x3 + ux, y3 - uy)
+        _send_mouse(native, E.MouseButtonPress, p, B.LeftButton, B.LeftButton)
+        _send_mouse(native, E.MouseButtonRelease, p, B.LeftButton, B.NoButton)
+        _send_mouse(native, E.MouseButtonDblClick, p, B.LeftButton, B.LeftButton)
+        qtbot.wait(30)
+        _send_mouse(native, E.MouseMove, q, B.NoButton, B.LeftButton)
+        qtbot.wait(30)
+        _send_mouse(native, E.MouseButtonRelease, q, B.LeftButton, B.NoButton)
+        qtbot.wait(30)
+        assert win._tool is t and len(t.points) == 4 and near(t.points[3], (x3 + ux, y3 - uy))
+        # a double click (on the corner just moved, the last one): the polygon is applied at its release
+        for kind, button, buttons in ((E.MouseButtonPress, B.LeftButton, B.LeftButton),
+                                      (E.MouseButtonRelease, B.LeftButton, B.NoButton),
+                                      (E.MouseButtonDblClick, B.LeftButton, B.LeftButton)):
+            _send_mouse(native, kind, q, button, buttons)
+        assert win._tool is t and t.dragging                    # held until the release
+        _send_mouse(native, E.MouseButtonRelease, q, B.LeftButton, B.NoButton)
+        qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+        assert _roi_pixel_count(win) > 0 and not iv.tool_active and iv.handle_count() == 0
+    finally:
+        native.setAttribute(transparent, False)
+
+
+@pytest.mark.session
+def test_polygon_tool_follows_the_roipolygonmethod_preference(win, qtbot, monkeypatch):
+    """Edit > Preferences' roiPolygonMethod says what ends a polygon (drawROI.m:268): with
+    'roipoly' a double click closes the outline, which stays to be adjusted -- the right button
+    does nothing to a closed outline --, and Return applies it; with 'getptsNoDoubleClick' a
+    double click is two clicks and only Return ends. (The default, 'getpts', ends with the double
+    click: the tests above.)"""
+    from mrpytools.core import prefs
+    prefs.set_pref("roiPolygonMethod", "roipoly")               # (in memory: nothing is saved)
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    assert t.method == "roipoly"
+    assert "double-click or right-click closes the outline" in win.statusBar().currentMessage()
+
+    def click(x, y, double=False, button=1):
+        win._tool_pointer("press", x, y, button)
+        win._tool_pointer("release", x, y, button)
+        if double:
+            win._tool_pointer("double", x, y, button)
+            win._tool_pointer("release", x, y, button)
+    for x, y in corners[:3]:
+        click(x, y)
+    click(*corners[3], double=True)
+    assert win._tool is t and t.closed and len(t.points) == 4
+    assert win.statusBar().currentMessage().startswith("New ROI: Outline closed")
+    click(1, 1, double=True, button=2)                          # the right button, away from the outline
+    assert win._tool is t and t.closed and len(t.points) == 4
+    (x1, y1) = corners[1]
+    win._tool_pointer("press", x1, y1, 1)                       # still to be adjusted
+    win._tool_pointer("drag", x1 - ux, y1, 1)
+    win._tool_pointer("release", x1 - ux, y1, 1)
+    assert t.points[1] == (x1 - ux, float(y1)) and win._tool is t
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    n = _roi_pixel_count(win)
+    assert n > 0
+    prefs.set_pref("roiPolygonMethod", "getptsNoDoubleClick")
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch, create=False)
+    assert t.method == "getptsNoDoubleClick" and win.statusBar().currentMessage().startswith("Add: ")
+    for x, y in corners:
+        click(x, y, double=True)
+    assert win._tool is t and not t.closed and len(t.points) == 4      # no second point per double click
+    win._tool_key("escape")
+    assert win._tool is None and _roi_pixel_count(win) == n

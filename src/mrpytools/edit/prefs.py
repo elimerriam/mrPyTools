@@ -34,7 +34,14 @@ PREF_ENTRIES = [
     ("roiCorticalDepthDisplayRatio",
      "Proportion of displayed cortical depths the ROI has to be present at in order to appear on a flat map/surface.",
      ("minmax=[0 1]",)),
-    ("roiPolygonMethod", "Method used to create ROI polygons (kept for MATLAB; the tools here always use clicks)", ()),
+    ("roiPolygonMethod",
+     "What ends an ROI polygon. With every method its corners can be changed until then -- drag a corner to move "
+     "it, drag an edge to pull a new corner out of it, Backspace removes the corner under the pointer --, a "
+     "click on the first corner closes the outline, and Return applies it. getpts: a double-click where the last "
+     "corner goes, or a right-click, finishes at once. roipoly: they close the outline, which stays to be "
+     "adjusted; Return, or a double-click away from the outline, applies it. getptsNoDoubleClick: only Return "
+     "finishes. (MATLAB reads the same preference: its roipoly is its own adjustable polygon, its getpts shows no "
+     "lines.)", ()),
     ("defaultInterrogators", "A comma separated list that contains interrogators that you can use.", ()),
     ("roiCacheSize", "Size of ROI cache, usually 100.", ("minmax=[0 inf]", "incdec=[-1 1]")),
     ("baseCacheSize", "Size of base image cache.", ("minmax=[0 inf]", "incdec=[-1 1]")),

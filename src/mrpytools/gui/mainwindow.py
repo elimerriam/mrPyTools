@@ -136,6 +136,8 @@ class MainWindow(QtWidgets.QMainWindow):
     _scene_out = None
     _surface_marks = ()             # an interrogator's marks on the surface: this redraw's items
     _surface_preview = ()           # the surface ROI tool's feedback: scene items
+    _tool_prefix = ""               # the active ROI tool's status-bar text: 'Add: ' ... (_show_tool_hint)
+    _tool_hint = None               # ... and the text shown last
     _read_only = False              # opened with --read-only (the read_only property)
 
     @property
@@ -1599,8 +1601,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._readouts["third"][1].setText(f["third"])
         self._readouts["overlay"][0].setText(f["overlayLabel"])
         self._readouts["overlay"][1].setText(f["overlay"])
-        self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor if (c and c["scan"] is not None)
-                                 else QtCore.Qt.CursorShape.ArrowCursor)
+        if self._tool is None:                    # (an ROI tool shows its own: _tool_cursor)
+            self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor if (c and c["scan"] is not None)
+                                     else QtCore.Qt.CursorShape.ArrowCursor)
 
     def _surface_pointer(self, kind, vertex, button):
         """Pointer over a displayed surface: readout, interrogator click or the surface-polygon ROI tool."""
@@ -2040,8 +2043,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self._others_follow()              # (every window draws with the preferences)
 
     def _build_tool_shortcuts(self):
-        """Keys the tools use (Enter finishes, Esc cancels, Backspace removes the last point); only
-        enabled while a tool is active so they don't steal keys from the text fields."""
+        """Keys the tools use (Enter finishes, Esc cancels, Backspace removes a point: the one
+        under the pointer, else the last); only enabled while a tool is active so they don't
+        steal keys from the text fields."""
         self._tool_shortcuts = []
         for seq, name in (("Return", "enter"), ("Enter", "enter"), ("Escape", "escape"),
                           ("Backspace", "backspace"), ("Delete", "delete")):
@@ -2052,7 +2056,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     @_in_window
     def _start_tool(self, descriptor, sgn, create=False):
-        """ROI > Create/Add/Subtract > <tool>: (create: new ROI first), then wait for the mouse."""
+        """ROI > Create/Add/Subtract > <tool>: (create: new ROI first), then wait for the mouse.
+        A polygon is taken as the roiPolygonMethod preference says (drawROI.m:268; roi/tools.py,
+        "Editing": what ends it -- its corners can be moved until then with every method)."""
+        from ..core.prefs import get_pref
         from ..core.view import view_get
         if self.v is None:
             return
@@ -2084,17 +2091,46 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.warning(self, "ROI",
                                               "(drawROI) This function cannot be used when several ROIs are selected")
                 return
-        self._tool = RoiTool("surface polygon" if on_surface else descriptor, sgn)
+        method = str(get_pref("roiPolygonMethod") or "getpts") if descriptor == "polygon" else "getpts"
+        self._tool = RoiTool("surface polygon" if on_surface else descriptor, sgn, method=method)
         if on_surface:
             from ..roi.surface import MeshGraph
             surf = view_get(self.v, "baseSurface")
             self._surf_graph = MeshGraph(surf.vtcs, np.asarray(surf.tris, np.int64) - 1)
+        self._tool_scale()
         self.imageView.set_tool_active(True)
         for sc in self._tool_shortcuts:
             sc.setEnabled(True)
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)
-        self.statusBar().showMessage(("Add: " if sgn else "Subtract: ") + self._tool.hint if not create
-                                     else "New ROI: " + self._tool.hint)
+        self._tool_prefix = "New ROI: " if create else ("Add: " if sgn else "Subtract: ")
+        self._tool_hint = None
+        self._show_tool_hint()
+
+    def _show_tool_hint(self):
+        """The status bar says the ROI tool's clicks and keys -- again when they change (a
+        polygon's outline closed: roi/tools.py ``RoiTool.hint``). Point picking shows its own
+        prompt (pick_points)."""
+        t = self._tool
+        if t is None or (self._picking is not None and t is self._picking["tool"]):
+            return
+        text = self._tool_prefix + t.hint
+        if text != self._tool_hint:
+            self._tool_hint = text
+            self.statusBar().showMessage(text)
+
+    def _tool_scale(self):
+        """The corners of a polygon or line on the 2-D image can be taken hold of: the tool
+        measures its distances to them on the screen (roi/tools.py ``RoiTool.scale``), at the
+        image's size now (the window may have been resized since the last event), and keeps a
+        dragged corner on the image (``RoiTool.bounds``: the extent of its pixels in axes units,
+        0.5 to just under the last pixel's far edge -- a point at that edge itself would round to
+        the pixel beyond the image: roi/draw.py line_coords, plot/calcdist.py)."""
+        t = self._tool
+        if t is not None and t.descriptor in ("polygon", "line"):
+            t.scale = self.imageView.pixels_per_unit()
+            rows, cols = self.imageView._shape
+            t.bounds = ((0.5, 0.5, float(np.nextafter(cols + 0.5, 0)), float(np.nextafter(rows + 0.5, 0)))
+                        if rows and cols else None)
 
     def _tool_modifiers(self):
         m = QtWidgets.QApplication.keyboardModifiers()
@@ -2102,24 +2138,41 @@ class MainWindow(QtWidgets.QMainWindow):
         return bool(m & (mod.AltModifier | mod.ControlModifier)), bool(m & mod.ShiftModifier)   # Alt / Command
 
     def _tool_pointer(self, kind, x, y, button):
+        """The pointer on the 2-D image while a tool is active (gui/imageview.py ``pointer``):
+        'press', 'release', 'double' (a double click's second press), 'move' (no button held),
+        'drag' (a move with the left button held: the corner of a polygon or line that a press
+        took hold of follows it) and 'leave' (the pointer left the image)."""
         t = self._tool
         if t is None:
             return
         alt, shift = self._tool_modifiers()
+        self._tool_scale()
         if kind == "press":
             t.press(x, y, button, alt, shift)
         elif kind == "move":
-            t.move(x, y)
+            t.move(x, y, down=False)
+        elif kind == "drag":
+            t.move(x, y, down=True)
         elif kind == "release":
             t.release(x, y)
-        elif kind == "double":
-            t.double_click(x, y)
+        elif kind == "double":                    # (the right button's second press is a right press)
+            t.double_click(x, y) if button == 1 else t.press(x, y, button, alt, shift)
+        elif kind == "leave":
+            t.leave()
         self._tool_update()
 
     def _tool_key(self, name):
         if self._tool is not None:
             self._tool.key(name)
             self._tool_update()
+
+    def _tool_cursor(self):
+        """Over the 2-D image a polygon's or line's corner shows a hand -- open on it, closed while
+        a press holds something (a corner, the corner it added, an edge) --, the cross elsewhere."""
+        t = self._tool
+        cs = QtCore.Qt.CursorShape
+        self.imageView.setCursor(cs.ClosedHandCursor if t.dragging else
+                                 cs.OpenHandCursor if t.hot_corner is not None else cs.CrossCursor)
 
     def _tool_update(self):
         t = self._tool
@@ -2132,7 +2185,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._cancel_tool()
                 self.show_message("Point picking cancelled")
             else:
-                self.imageView.set_preview(t.preview(), width=3.0)
+                self.imageView.set_preview(t.preview(), width=3.0, handles=t.handles())
+                self._tool_cursor()
             return
         if t.done:
             self._finish_tool()
@@ -2145,11 +2199,15 @@ class MainWindow(QtWidgets.QMainWindow):
             paths = [shortest_path(self._surf_graph, a, b) for a, b in zip(v[:-1], v[1:])]
             self._set_surface_preview(paths, v)
         else:
-            self.imageView.set_preview(t.preview())
+            self.imageView.set_preview(t.preview(), handles=t.handles())
+            if t.descriptor in ("polygon", "line"):
+                self._tool_cursor()
+                self._show_tool_hint()
 
     def _end_tool(self):
         self._tool = None
         self.imageView.set_tool_active(False)
+        self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)   # (a corner's hand: gone with the tool)
         self._set_surface_preview()
         for sc in getattr(self, "_tool_shortcuts", []):
             sc.setEnabled(False)
@@ -2161,10 +2219,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def pick_points(self, prompt=""):
         """MATLAB's getpts on the main image, for ``mlr.ui.get_points``: a point-picking mode --
         a click adds a point (the line so far follows the pointer), a double click or Enter
-        finishes, a right/shift click adds a last point and finishes, Backspace removes the last
-        point, Esc (or any other command) cancels. Waits in a local event loop, as getpts does,
-        and returns the points as [(x, y)] in axes units of the displayed image (x = column,
-        y = row), or None if cancelled. The final line stays drawn until the next redraw
+        finishes, a right/shift click adds a last point and finishes, Backspace removes a point
+        (the one under the pointer, else the last), Esc (or any other command) cancels. The
+        clicks give getpts' points -- one per click, wherever it is --; until the picking
+        finishes a point can also be dragged, and a new one dragged out of the line, as the ROI
+        tools' line (roi/tools.py, "Editing"; after ``prompt`` the status bar says that a point
+        can be dragged and what Backspace and Esc do). Waits in a local event loop, as getpts
+        does, and returns the points as [(x, y)] in axes units of the displayed image (x =
+        column, y = row), or None if cancelled. The final line stays drawn until the next redraw
         (calcDist draws it with ``line(xi, yi, 'linewidth', 3)``)."""
         if self.v is None or not self.imageView.image.visible or self.imageView._shape == (0, 0) \
                 or L.multi_axis_mode(self.v):
@@ -2174,12 +2236,13 @@ class MainWindow(QtWidgets.QMainWindow):
         tool = RoiTool("line", 1)                 # getpts' clicks, as ROI > Create > Line uses
         self._tool = tool
         self._picking = {"tool": tool, "loop": None, "points": None}
+        self._tool_scale()
         self.imageView.set_tool_active(True)
         for sc in self._tool_shortcuts:
             sc.setEnabled(True)
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)
-        self.statusBar().showMessage(prompt or "Click to add a point, double-click to finish "
-                                     "(Backspace removes the last point, Esc cancels)")
+        self.statusBar().showMessage((prompt or "Click to add a point, double-click to finish")
+                                     + " (drag a point to move it, Backspace removes one, Esc cancels)")
         loop = QtCore.QEventLoop()
         self._picking["loop"] = loop
         try:

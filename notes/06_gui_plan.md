@@ -86,6 +86,17 @@ Reusable widgets:
   tools' polyline machinery (roi/tools.py `RoiTool('line')`: click adds, double-click/Enter
   finishes, Backspace removes, Esc cancels) in a local event loop and returns the points in
   axes units; the final line stays until the next redraw.
+* **The polygon and line tools' corners are handles** (2026-12-19, his request): until the tool
+  finishes, a click does what getpts does and a drag edits -- a dragged corner moves, a dragged
+  edge gives a new corner, Backspace removes the corner under the pointer, a click on a polygon's
+  first corner closes the outline, Return accepts. The state machine is Qt-free (roi/tools.py,
+  "Editing": it measures its pick distances on the screen with the `scale` the window gives it at
+  every event, and keeps dragged corners inside the `bounds`); gui/imageview.py gives it Qt's own
+  mouse moves -- a move with the left button held as 'drag' (Qt's state of the buttons: vispy's
+  moves carry the button of the press it saw, none for a double click's second press),
+  unrounded positions -- and draws the handles
+  (`set_preview`); the roiPolygonMethod preference says what ends a polygon (getpts / roipoly /
+  getptsNoDoubleClick).
 
 ## 4. Rendering
 

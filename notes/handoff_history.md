@@ -7,7 +7,25 @@ the decisions and how the work is done; it names this file where history is need
 sessions append their "What session N did" sections here, newest at the top of the
 sessions' part.
 
-## Status paragraphs of HANDOFF.md, newest first (to session 20 part 2)
+## Status paragraphs of HANDOFF.md, newest first (to session 21)
+
+Last updated: 2026-12-16, session 21: **a second design review, its restructurings, and the
+cross-validated pRF mode with its comparison tool** (his choice: review first, then model
+comparison). Two independent reviews (notes/09_design_review_2.md); his picks: pRF's fitting
+engine extracted (analysis/prf/pool.py), the record design for cross-validation
+(analysis/prf/signature.py, fields.py, core/provenance.py), guard-rail tests
+(tests/test_layering.py, tests/test_mlab_rule.py) with the drifted MATLAB-helper copies replaced.
+Then **pRFGUI's crossval box is the port's cross-validated mode** (rows crossvalFolds, 4, and
+crossvalFullFit, on; each scan's d.crossValidation; overlays cvR2, cvr; `matlab=True` ignores the
+box as MATLAB) and **tools/prf_compare_cv.py** compares two such analyses (voxels selected by a
+third, per-ROI dcvR2 with notes/08's tests and caveats, random effects across subjects, a dcvR2
+map) -- each step reviewed independently and fixed (docs/differences/prf.md; README). Also:
+docs/differences.md split by subsystem into docs/differences/ (his yes); this file's history in
+notes/handoff_history.md and the open items' full text in notes/open_items_detail.md (his yes:
+363 KB -> 124 KB). His session-20b re-run (2026-12-15 15:58): 102 of 102; his answer: a constant
+scaled model's r2 = 0 stays. Sandbox: 27 parts, 5002 passed. **Next for him: Open items (m)** --
+his Mac runs, then his first real model comparison on lV1/rV1. Earlier status paragraphs, every
+"What session N did" and the notes of sessions 1-10: **notes/handoff_history.md**.
 
 Last updated: 2026-12-11, session 20 part 2: **his session-20 runs read** -- the GUI tests
 **203 of 203**, the non-GUI suite 4893 of 4896 (every real-data test found its data through
@@ -236,6 +254,63 @@ that, 2026-11-30 (evening), session 11 part 3: the user's Mac runs of the menu r
 and the dialog gaps' round 1 (GUI tests, all six MATLAB scripts) and their fixes, his answers to
 questions (a)-(j) implemented, mrprint_check's part C made and passing (every printed image as
 MATLAB's to 3e-16); next the click-through.
+
+## What session 22 did (2026-12-19): the polygon and line ROI tools' corners can be edited
+
+- **His request**: "improve the ROI drawing capabilities of mrPyTools and add some functionality.
+  For example ... the ability to move the nodes around before hitting 'return' to accept the ROI
+  boundary." Built: the node editing; asked back: which further functions (HANDOFF, Development
+  candidates 0a).
+- **What MATLAB has** (drawROI.m:268-285): the roiPolygonMethod preference picks getpts (the
+  default: markers, no lines, nothing moves), roipoly (the toolbox's adjustable polygon) or
+  getptsNoDoubleClick; the port had kept the preference "for MATLAB" and always ended as getpts.
+- **The rules as built** (roi/tools.py, module docstring "Editing"): a click does what getpts
+  does, a drag edits. A press takes hold of a corner (6 screen pixels), else an edge (4), else
+  the corner it adds; dragged (5 pixels) a corner follows the pointer and an edge gives a new
+  corner; clicked, an edge and a line's point add a point at the end (the points clicked are
+  getpts' points: Calculate Distance), a polygon's corner adds nothing, its first corner closes
+  the outline. Backspace: the corner dragged, else under the pointer (the last one if in reach),
+  else the last; on a closed outline away from the corners it opens it. Esc while a press holds
+  something undoes the press. roiPolygonMethod says what else ends a polygon. A double click's
+  second press holds the corner under it, and getpts' double click ends at the release unless
+  dragged -- a click that places a corner and a press on it at once arrive as a double click.
+  A tool without a `scale` (scripts, the older tests) is the old tool: a differential fuzz
+  against the module before the change, 14.9 million events, found no difference.
+- **The window**: gui/imageview.py gives the tool Qt's own mouse moves from its event filter (a
+  move with the left button held is 'drag'; vispy's moves are rounded, throttled, and carry no
+  button after a double click), Qt's unrounded positions for presses, 'leave'; `set_preview`
+  draws the handles (one kept Markers visual), a dark surround under every tool's lines (four
+  copies a pixel off: OpenGL need not draw wide lines), above what a redraw adds (`order`).
+  gui/mainwindow.py: `_tool_scale` (the scale and the image's bounds at every event),
+  `_tool_cursor`, `_show_tool_hint`, the right button's double click as presses; `_show_coords`
+  leaves the cursor to an active tool.
+- **How it was checked**: the first version was reviewed by two independent Fable agents (the
+  state machine; the GUI side). Their findings changed the rules: a click on a line's point or
+  on an edge had taken hold instead of adding a point -- Calculate Distance would have measured
+  other segments, silently --, hence "a click does what getpts does"; a stale corner under the
+  pointer; a precondition of the GUI tests three times stricter than needed; the base's rotation
+  in the voxel count; Leave not passed on; rounded against unrounded positions. The rewrite
+  was reviewed by a third agent: Backspace where a line came back to a point, the bounds' far
+  edge rounding off the image (np.nextafter), roipoly closing after two nudges, the right
+  button's double click, keys while a click is held, a line's double click after a slipped
+  click -- fixed; the drag threshold 3 -> 5 pixels, Esc undoing a held press, a polygon's double
+  click on an edge as two clicks, Backspace right after the closing click -- taken. Left as they
+  are: getpts' shift-click on a corner applies; a corner clicked in the margin jumps to the
+  border when first dragged; a second press within 5 pixels on the corner just placed applies
+  (getpts); `double_click(None, None)` raises. The reviewers' proposed test cases were added,
+  adapted to the final rules; no mutation run after the last changes. Stress after them: 2.2
+  million random events without a broken invariant; 133,000 streams of clicks alone (hover
+  moves, jitter, missing releases, every ending) gave exactly the clicked points.
+- **In the sandbox**: tools/sandbox_gl/fakeqt.py (new, kept) -- a permissive fake PySide6 under
+  which gui/mainwindow.py imports and its tool methods run on a bare MainWindow with a real
+  offscreen ImageView; the three new GUI tests and the two changed ones were mirrored step by
+  step on nineteen image shapes, canvas sizes and aspects (scratch scripts, not kept), the
+  feedback rendered on Mesa and looked at.
+- **Tests**: tests/test_roi_tools.py 10 -> 41; tests/test_gui.py +3, three changed. Sandbox,
+  no data folder connected: twenty parts, 4564 passed, 513 skipped. Docs:
+  docs/differences/general.md (three rows), menus.md (Calculate Distance), tutorials 4 and 7
+  (Return first), Edit > Preferences' help, notes/06.
+- **Not done**: nothing ran on real Qt (Open items (n)); surfaces are as before.
 
 ## What session 21 did (2026-12-15/16): the second design review and its restructurings
 

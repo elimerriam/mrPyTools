@@ -267,12 +267,15 @@ regions: slice 9 of the stand-in's 18, where both hemispheres' regions show.
 
 **Draw.** Choose **ROI > Create > Polygon**. The dialog "Create a new ROI" asks for a name (type
 `visual`), a colour and notes. Then click the corners of a polygon around one hemisphere's
-coloured region, a voxel outside it all round, and double-click to close it (Backspace removes the
-last corner, Esc cancels). For the other hemisphere's region choose **ROI > Add > Polygon** and
-draw around it the same way. A polygon covers the voxels of the slice you drew it on; to add the
-region on other slices, go to them and use **ROI > Add > Polygon** again. Save the ROI with
-**File > ROI > Save selected ROI(s)**: it goes into `ROIs/visual.mat`. The window shows it again
-when you next open the session, and "Continuing an analysis" extends it.
+coloured region, a voxel outside it all round, and press Return to finish it (Esc cancels; with
+the default roiPolygonMethod preference a double-click on the last corner finishes it too). Until
+then its corners can be changed: drag one to move it, drag an edge to pull a new corner out of it,
+and Backspace removes the corner under the pointer (or else the last one). For the other
+hemisphere's region choose **ROI > Add > Polygon** and draw around it the same way. A polygon
+covers the voxels of the slice you drew it on; to add the region on other slices, go to them and
+use **ROI > Add > Polygon** again. Save the ROI with **File > ROI > Save selected ROI(s)**: it
+goes into `ROIs/visual.mat`. The window shows it again when you next open the session, and
+"Continuing an analysis" extends it.
 
 The example's ROI is the two polygons on slice 9: 128 voxels, 72 of them responding. On an
 anatomy as base you draw the same way, at the anatomy's finer resolution; the analysis then takes

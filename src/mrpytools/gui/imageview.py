@@ -26,6 +26,19 @@ from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 __all__ = ["ImageView", "image_aspect"]
 
+#: the ROI tools' feedback on the 2-D image (ImageView.set_preview): drawn after everything else
+#: on it (vispy draws a scene's visuals by their ``order``, 0 for the others, then as added) --
+#: the lines' dark surround, the lines, and over them the corner handles: squares, their sizes in
+#: screen pixels, RGBA
+PREVIEW_ORDER = 10
+SURROUND_COLOR = (0.0, 0.0, 0.0, 0.6)
+HANDLE_PX = 8.0
+HANDLE_HOT_PX = 11.0                       # the corner held or under the pointer
+HANDLE_FACE = (1.0, 1.0, 1.0, 1.0)
+HANDLE_HOT_FACE = (1.0, 0.8, 0.0, 1.0)
+HANDLE_INSERT_FACE = (1.0, 0.8, 0.0, 0.55)  # on the edge under the pointer: where it would give a corner
+HANDLE_EDGE = (0.0, 0.0, 0.0, 1.0)
+
 
 def image_aspect(v, base_num, slice_index, rotate):
     """refreshMLRDisplay's data aspect for volumes: returns (sx, sy) so that a pixel is drawn
@@ -59,8 +72,10 @@ class ImageView(QtWidgets.QWidget):
 
     mouse_pixel = QtCore.Signal(int, int)
     clicked = QtCore.Signal(int, int)
-    pointer = QtCore.Signal(str, float, float, int)  # ROI tools: kind ('press'|'move'|'release'|'double'),
-    #                                                 x = column, y = row (MATLAB axes units), button (1 left, 2 right)
+    pointer = QtCore.Signal(str, float, float, int)  # ROI tools: kind ('press'|'move'|'drag'|'release'|'double'|
+    #                                                 'leave': 'drag' is a move with the left button held,
+    #                                                 'leave' the pointer leaving the canvas), x = column,
+    #                                                 y = row (MATLAB axes units), button (1 left, 2 right)
     surface_pointer = QtCore.Signal(str, int, int)   # surfaces: kind ('move'|'press'), picked vertex (0-based, -1 =
     #                                                  none), button -- from the surface scene's handlers
     #                                                  (surface_handlers): a move, or a click ('press')
@@ -99,9 +114,13 @@ class ImageView(QtWidgets.QWidget):
         self._last_pixel = None
         self.tool_active = False                # an ROI tool wants pointer events
         self._preview = []
+        self._preview_style = None              # the preview lines' (colour, width)
+        self._preview_under = None              # ... and their dark surround (a Line visual, made when first shown)
+        self._handle_marks = None               # the ROI tools' corner handles (a Markers visual, made when first shown)
+        self._handles_shown = 0                 # ... and how many are on screen
         self._marks = []                        # interrogator marks (searchForVoxel's dots)
-        self.canvas.events.mouse_release.connect(lambda e: self._pointer("release", e.pos, e.button))
-        self.canvas.events.mouse_double_click.connect(lambda e: self._pointer("double", e.pos, e.button))
+        self.canvas.events.mouse_release.connect(lambda e: self._pointer("release", self._event_pos(e), e.button))
+        self.canvas.events.mouse_double_click.connect(lambda e: self._pointer("double", self._event_pos(e), e.button))
 
     @property
     def bgcolor(self) -> tuple:
@@ -114,36 +133,159 @@ class ImageView(QtWidgets.QWidget):
         x, y = self.canvas.scene.node_transform(self.image).map(pos)[:2]
         return float(x) + 0.5, float(y) + 0.5
 
+    def canvas_xy(self, x, y):
+        """MATLAB axes units of the image (x = column, y = row) -> canvas position (logical
+        pixels): where the pointer is for a tool's point (x, y)."""
+        px, py = self.canvas.scene.node_transform(self.image).imap((float(x) - 0.5, float(y) - 0.5))[:2]
+        return float(px), float(py)
+
+    def pixels_per_unit(self):
+        """The screen's (logical) pixels per axes unit of the 2-D image, across and down: what
+        the ROI tools measure the distance to a corner with (roi/tools.py ``RoiTool.scale``).
+        (1, 1) when no 2-D image is on screen."""
+        if self._shape == (0, 0) or not self.image.visible:
+            return 1.0, 1.0
+        (x0, y0), (x1, y1) = self.canvas_xy(1, 1), self.canvas_xy(2, 2)
+        sx, sy = abs(x1 - x0), abs(y1 - y0)
+        return (sx if np.isfinite(sx) and sx > 0 else 1.0, sy if np.isfinite(sy) and sy > 0 else 1.0)
+
     def _pointer(self, kind, pos, button=1):
+        """A pointer event for the ROI tool (the ``pointer`` signal): the tools' presses, releases
+        and double clicks come from vispy's canvas events, their moves from Qt's own MouseMove on
+        the canvas widget (eventFilter) -- every move, with or without a button, at Qt's unrounded
+        position and with Qt's state of the buttons."""
         if not self.tool_active or self._shape == (0, 0) or not self.image.visible:
             return
         x, y = self._axes_xy(pos)
         self.pointer.emit(kind, x, y, int(button or 1))
+
+    @staticmethod
+    def _event_pos(event):
+        """The canvas position of a vispy mouse event: Qt's own, which vispy rounds to whole
+        pixels (the moves the tools get are Qt's: a corner taken hold of would shift by the
+        rounding), else vispy's."""
+        try:
+            p = event.native.position()
+            return float(p.x()), float(p.y())
+        except AttributeError:               # (no Qt event behind it: a vispy event made by hand)
+            return event.pos
+
+    @staticmethod
+    def _move_kind(event) -> str:
+        """'drag' for Qt's mouse move ``event`` with the left button held, else 'move'. (Qt's
+        state of the buttons: the ``button`` vispy gives its move events is that of the press it
+        saw, and it sees none for the second press of a double click.)"""
+        return "drag" if event.buttons() & QtCore.Qt.MouseButton.LeftButton else "move"
 
     def set_tool_active(self, on: bool):
         self.tool_active = bool(on)
         if not on:
             self.set_preview([])
 
-    def set_preview(self, shapes, color=(1.0, 1.0, 1.0), width=1.5):
+    def _scene_pixel(self):
+        """The size of a screen pixel in the 2-D scene's units, across and down."""
+        tr = self.canvas.scene.node_transform(self.view.scene)
+        (x0, y0), (x1, y1) = tr.map((0, 0))[:2], tr.map((1, 1))[:2]
+        ux, uy = abs(float(x1) - float(x0)), abs(float(y1) - float(y0))
+        return (ux if np.isfinite(ux) else 0.0, uy if np.isfinite(uy) else 0.0)
+
+    def set_preview(self, shapes, color=(1.0, 1.0, 1.0), width=1.5, handles=None):
         """Draw ROI-tool feedback: ``shapes`` = [(points Nx2 as (x = column, y = row), closed)];
-        ``width`` in pixels (Calculate Distance draws its line 3 wide, as calcDist)."""
-        for ln in self._preview:
-            ln.parent = None
-        self._preview = []
+        ``width`` in pixels (Calculate Distance draws its line 3 wide, as calcDist). The lines
+        have a dark surround, a pixel on each side, so that they show on a bright image too.
+        ``handles`` (roi/tools.py ``RoiTool.handles``; None for none): the corners a polygon or
+        line can be taken hold of, as squares over the lines -- white, the one held or under the
+        pointer larger and yellow, and a fainter one on the edge under the pointer, where a drag
+        (a click, once the outline is closed) would give a corner. All of it is drawn over
+        everything else on the image, also over what a redraw adds while the tool is active."""
         sx, sy = self.image.transform.scale[:2]
+        lines = []
         for pts, closed in shapes:
             pts = np.asarray(pts, float)
             if len(pts) < 2:
                 continue
             if closed:
                 pts = np.vstack([pts, pts[:1]])
-            pos = np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32)
-            ln = scene.visuals.Line(pos=pos, connect="strip", color=tuple(color) + (1.0,), width=width,
-                                    parent=self.view.scene)
-            ln.set_gl_state("translucent", depth_test=False)
-            self._preview.append(ln)
+            lines.append(np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32))
+        style = (tuple(color) + (1.0,), float(width))
+        if len(lines) == len(self._preview) and style == self._preview_style:
+            for ln, pos in zip(self._preview, lines):     # (a tool's every move: the same visuals)
+                ln.set_data(pos=pos)
+        else:
+            for ln in self._preview:
+                ln.parent = None
+            self._preview = []
+            for pos in lines:
+                ln = scene.visuals.Line(pos=pos, connect="strip", color=style[0], width=width,
+                                        parent=self.view.scene)
+                ln.set_gl_state("translucent", depth_test=False)
+                ln.order = PREVIEW_ORDER + 1
+                self._preview.append(ln)
+            self._preview_style = style
+        self._set_surround(lines, width)
+        self._set_handles(handles, sx, sy)
         self.canvas.update()
+
+    def _set_surround(self, lines, width):
+        """The dark surround of set_preview's lines: their segments once more a screen pixel to
+        the left, to the right, above and below, under them -- one visual, kept (hidden when
+        there are no lines). Not one wider line: OpenGL need not draw a line wider than a pixel."""
+        under = self._preview_under
+        if not lines:
+            if under is not None:
+                under.visible = False
+            return
+        ux, uy = self._scene_pixel()
+        segments = []
+        for pos in lines:
+            ab = np.empty((2 * (len(pos) - 1), 2), np.float32)
+            ab[0::2], ab[1::2] = pos[:-1], pos[1:]
+            segments.extend(ab + np.asarray(off, np.float32)
+                            for off in ((ux, 0.0), (-ux, 0.0), (0.0, uy), (0.0, -uy)))
+        pos = np.vstack(segments)
+        if under is None:
+            under = self._preview_under = scene.visuals.Line(
+                pos=pos, connect="segments", color=SURROUND_COLOR, width=width, parent=self.view.scene)
+            under.set_gl_state("translucent", depth_test=False)
+            under.order = PREVIEW_ORDER
+        else:
+            under.set_data(pos=pos, width=width)
+        under.visible = True
+
+    def _set_handles(self, handles, sx, sy):
+        """The corner handles of set_preview (one Markers visual, kept; hidden when there are none)."""
+        mk = self._handle_marks
+        pts = None if not handles else handles.get("points")
+        if pts is None or not len(pts):
+            self._handles_shown = 0
+            if mk is not None:
+                mk.visible = False
+            return
+        pts = np.asarray(pts, float).reshape(-1, 2)
+        n = len(pts)
+        size = np.full(n, HANDLE_PX, np.float32)
+        face = np.tile(np.asarray(HANDLE_FACE, np.float32), (n, 1))
+        hot = handles.get("hot")
+        if hot is not None and 0 <= int(hot) < n:
+            size[int(hot)] = HANDLE_HOT_PX
+            face[int(hot)] = HANDLE_HOT_FACE
+        insert = handles.get("insert")
+        if insert is not None:
+            pts = np.vstack([pts, np.asarray(insert, float).reshape(1, 2)])
+            size = np.append(size, np.float32(HANDLE_PX))
+            face = np.vstack([face, np.asarray(HANDLE_INSERT_FACE, np.float32)])
+        pos = np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32)
+        if mk is None:
+            mk = self._handle_marks = scene.visuals.Markers(parent=self.view.scene)
+            mk.set_gl_state("translucent", depth_test=False)
+            mk.order = PREVIEW_ORDER + 2
+        mk.set_data(pos, size=size, face_color=face, edge_color=HANDLE_EDGE, edge_width=1.0, symbol="square")
+        mk.visible = True
+        self._handles_shown = len(pos)
+
+    def handle_count(self) -> int:
+        """The number of corner handles on screen (the fainter one on an edge counted)."""
+        return self._handles_shown
 
     # -- interrogator marks (plot/mainimage.py ImageMarks: MATLAB's plot(x,y,'.') on the main
     #    axes after a redraw) ---------------------------------------------------------------------
@@ -318,23 +460,26 @@ class ImageView(QtWidgets.QWidget):
             self.mouse_pixel.emit(*rc)
 
     def _on_move(self, event):
+        # (the readout only: the ROI tools' moves are Qt's, below -- every move vispy reports has
+        #  passed the event filter first, rounded here to whole pixels)
         self._emit_pixel(event.pos)
-        self._pointer("move", event.pos)
 
     def eventFilter(self, obj, event):  # noqa: N802
         t = event.type()
         if t == QtCore.QEvent.Type.MouseMove:
             p = event.position()
             self._emit_pixel((p.x(), p.y()))
-            self._pointer("move", (p.x(), p.y()))
+            self._pointer(self._move_kind(event), (p.x(), p.y()))
         elif t == QtCore.QEvent.Type.Leave:
             self._last_pixel = (0, 0)
             self.mouse_pixel.emit(0, 0)
+            if self.tool_active:             # nothing is under the pointer any more
+                self.pointer.emit("leave", 0.0, 0.0, 0)
         return False                         # never swallow the event
 
     def _on_press(self, event):
         if self.tool_active:
-            self._pointer("press", event.pos, event.button)
+            self._pointer("press", self._event_pos(event), event.button)
             return
         r, c = self._pixel(event.pos)
         if r:

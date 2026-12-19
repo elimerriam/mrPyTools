@@ -13,13 +13,67 @@ integers). Tools (drawROI.m):
 * ``rectangle``  two clicks (the corners), or press-drag-release.
 * ``polygon``/``line``  getpts: left click adds a point; Backspace/Delete removes the last one;
   double-click, right-click, shift-click or Enter/Return finishes (right/shift click add a final
-  point, double-click and Enter do not); Escape cancels.
+  point, double-click and Enter do not); Escape cancels. In the window the points can be moved,
+  added and removed until the tool finishes: "Editing" below.
 * ``single voxels``  left click toggles the voxel under the pointer; finish with Alt/Command-click,
   right-click or Enter (the finishing click itself is not used); Escape cancels.
 * ``contiguous``  one click; with Alt/Command held all connected regions are taken.
 * ``surface polygon``  (surfaces) click the boundary vertices; finish with a Control/Alt/Command- or
   right-click on a vertex *inside* the region (drawSurfaceROI); Backspace removes the last vertex,
   Escape cancels. Events are vertex numbers (``press_vertex``), not image positions.
+
+Editing a polygon or line before it is accepted (the port's: MATLAB's getpts has none of it, its
+roipoly a polygon that can be reshaped). It needs ``tool.scale``, the screen pixels per axes unit
+that the window sets -- distances to the corners are measured on the screen. Without one nothing
+is held, and with the default ``method`` every event means what it meant before. The rule: **a
+click does what getpts does, a drag edits** (a drag: CLICK_PX or more between the press and where
+the pointer goes with the button held -- ``move`` with ``down=True`` -- or is released).
+
+* A press takes hold of what is under it until the ``release``: a corner within PICK_PX (of two
+  at one place the later one), else an edge within EDGE_PX, else the corner it adds at the end.
+  (A ``move`` with ``down=False`` while something is held says that the button is up: its release
+  was not seen, and is made up for -- so does the next press, before its own work.)
+* Dragged, a corner follows the pointer -- also the one just added: a corner can be placed by
+  dragging --, and an edge gives a new corner at the place it was pressed, which follows the
+  pointer. A dragged corner stays inside ``tool.bounds`` (the window gives the image's extent:
+  beyond it there is no voxel, and beyond the canvas it could not be taken hold of again).
+* Clicked, an edge adds a corner at the end, at the click, as anywhere else (getpts). A line's
+  point does too: a path may come back to a point (Calculate Distance picks its points with this
+  tool). A polygon's corner adds nothing -- so the corners of a polygon cannot be clicked closer
+  than PICK_PX to one another: place the new one farther away and drag it in -- except the first
+  corner, which closes the outline (with three corners or more).
+* A closed outline (polygons): the rubber band to the pointer goes, a click on an edge (the
+  closing edge too) adds a corner there, a press away from the outline adds nothing, and Return
+  accepts. Backspace away from the corners -- and, right after the click that closed it, also on
+  the first corner -- opens it again.
+* Backspace/Delete removes the corner that is dragged, else the one under the pointer -- the
+  last one if that is in reach too (getpts' Backspace, also where a line came back to a point)
+  --, else, while the outline is drawn, the last one (getpts). A click still held is done first.
+* Escape while a press holds something undoes that press (the corner goes back to its place);
+  otherwise it cancels the tool. Return accepts, a click still held done first.
+* ``method`` (polygons; the roiPolygonMethod preference) says what else ends the drawing, as the
+  three ways drawROI.m:268-285 takes a polygon:
+
+  - ``'getpts'`` (MATLAB's default): a right-click or shift-click adds a final point (none on a
+    corner) and finishes; so does a double click (below). Once the outline is closed a right- or
+    shift-click, and a double click away from the outline (twice PICK_PX from the corners, twice
+    EDGE_PX from the edges: a near miss of a corner does not count), finish too.
+  - ``'roipoly'``: a double click (below) or a right-click (it adds no corner: roipoly's) closes
+    the outline, which stays to be adjusted -- MATLAB's roipoly keeps its polygon until a
+    double-click creates the mask --; Return, or a double click away from the outline, accepts
+    it. A closed outline takes no right-click, and a shift-click is a click.
+  - ``'getptsNoDoubleClick'``: every click is a single click and only Return finishes
+    (getptsNoDoubleClick.m:263-265).
+
+* The double click. A click that places a corner and a press on it at once -- to move the corner
+  just placed -- reach the program as a double click. So the second press of a double click
+  takes hold of the corner under it, and getpts' double click ends the selection at the release,
+  unless the corner was dragged (then it only moved); with no corner under the second press it
+  ends at the press. A line's double click always ends the selection (getpts). A polygon's ends
+  it (roipoly: closes the outline) only where getpts' would be meant to: its first click added a
+  corner at the end on free ground, was on the last corner, or closed the outline -- or there
+  was no click before it. On an older corner or on an edge, and after a drag, it is two clicks.
+  Without a ``scale`` the double click ends the selection at its press, as before.
 """
 
 from __future__ import annotations
@@ -28,7 +82,7 @@ import numpy as np
 
 from ..mlab import mround
 
-__all__ = ["RoiTool", "HINTS"]
+__all__ = ["RoiTool", "HINTS", "METHODS", "PICK_PX", "EDGE_PX", "CLICK_PX"]
 
 HINTS = {
     "rectangle": "Click the two opposite corners of the rectangle (Esc cancels)",
@@ -43,15 +97,31 @@ HINTS = {
                        "vertex inside the boundary (Backspace removes the last point, Esc cancels)",
 }
 
-_DRAG_MIN = 0.3        # axes units: a press-move-release longer than this is a drag
+#: the ways drawROI takes a polygon -- the values of the roiPolygonMethod preference (module
+#: docstring, "Editing")
+METHODS = ("getpts", "roipoly", "getptsNoDoubleClick")
+
+_DRAG_MIN = 0.3        # axes units: a press-move-release longer than this is a drag (rectangle)
+PICK_PX = 6.0          # screen pixels: a press this close to a corner takes hold of it
+EDGE_PX = 4.0          # screen pixels: a press this close to an edge takes hold of the edge
+CLICK_PX = 5.0         # screen pixels: a press and a release closer than this are a click
 
 
 class RoiTool:
-    def __init__(self, descriptor: str, sgn: int = 1):
+    def __init__(self, descriptor: str, sgn: int = 1, method: str = "getpts"):
         if descriptor not in HINTS:
             raise ValueError(f"Invalid descriptor: {descriptor}")
         self.descriptor = descriptor
         self.sgn = sgn
+        # drawROI.m:268-285: 'roipoly', 'getptsNoDoubleClick', anything else getpts -- for polygons;
+        # its line (and calcDist) always call getpts
+        self.method = method if (descriptor == "polygon" and method in METHODS) else "getpts"
+        #: screen pixels per axes unit (x, y), set by the window: with it the corners of a polygon
+        #: or line can be taken hold of (module docstring, "Editing"); None: getpts alone
+        self.scale = None
+        #: (x0, y0, x1, y1) in axes units, set by the window (the image's extent): a dragged
+        #: corner stays inside; None: anywhere
+        self.bounds = None
         self.done = False
         self.cancelled = False
         self.result: dict | None = None
@@ -60,6 +130,18 @@ class RoiTool:
         self._cursor = None
         self._press_pos = None
         self._verts: list = []            # surface polygon: clicked vertices
+        self._closed = False              # polygon: the outline is closed (being adjusted)
+        # what a press took hold of, until its release: {'k': the corner, or None for an edge not
+        # dragged yet ('edge': its first corner, 'q': the point on it); 'off': the corner's place
+        # minus the pointer's; 'press'; 'moved'; 'click': what a click does -- None, 'corner' (on
+        # a polygon's corner: nothing), 'close', 'append' --; 'ends': getpts' double click;
+        # 'undo': (the corners, closed, _last) before the press, for Escape}
+        self._drag = None
+        self._hot = None                  # under the pointer: ('node', k) | ('edge', k, point) | None
+        # what the last click did, for the double click it may be the first half of: None, or
+        # ('append' -- a corner at the end on free ground --, 'edge' -- one at the end, clicked on
+        # an edge --, 'close', 'edit' -- a drag --, or 'corner', the corner's number)
+        self._last = None
 
     @property
     def draw_descriptor(self) -> str:
@@ -72,16 +154,293 @@ class RoiTool:
         return list(self._verts)
 
     @property
+    def points(self) -> list:
+        """Polygon / line: the corners so far, [(x, y)] in axes units."""
+        return list(self._pts)
+
+    def _scale(self):
+        """``scale`` as (sx, sy) when it is a pair of positive numbers, else None."""
+        try:
+            sx, sy = (float(s) for s in self.scale)
+        except (TypeError, ValueError):
+            return None
+        return (sx, sy) if (np.isfinite(sx) and np.isfinite(sy) and sx > 0 and sy > 0) else None
+
+    @property
+    def editable(self) -> bool:
+        """The corners of this polygon / line can be taken hold of (a ``scale`` is set)."""
+        return self.descriptor in ("polygon", "line") and self._scale() is not None
+
+    @property
+    def closed(self) -> bool:
+        """Polygon: the outline is closed and being adjusted (Return accepts it)."""
+        return self._closed
+
+    @property
+    def dragging(self) -> bool:
+        """A press holds a corner or an edge (until its release)."""
+        return self._drag is not None
+
+    @property
+    def hot_corner(self):
+        """The number (0-based) of the corner held, else of the one under the pointer, or None."""
+        if self._drag is not None:
+            return self._drag["k"]
+        if self._hot is not None and self._hot[0] == "node":
+            return self._hot[1]
+        return None
+
+    @property
     def hint(self) -> str:
-        return HINTS[self.descriptor]
+        """What the status bar says: the tool's clicks and keys, for its state."""
+        d, m = self.descriptor, self.method
+        if d not in ("polygon", "line"):
+            return HINTS[d]
+        if self._closed:
+            if not self.editable:
+                accept = "Return applies it" if m == "getptsNoDoubleClick" else "Return or a double-click applies it"
+                return f"Outline closed: {accept}, Esc cancels"
+            accept = {"getpts": "Return, a right-click or a double-click away from it applies it",
+                      "roipoly": "Return or a double-click away from it applies it",
+                      "getptsNoDoubleClick": "Return applies it"}[m]
+            return (f"Outline closed: {accept}, Esc cancels; drag a corner to move it, click an edge to add one, "
+                    "Backspace removes the corner under the pointer (elsewhere it opens the outline again)")
+        if not self.editable:
+            if m == "getpts":
+                return HINTS[d]
+            end = ("double-click or right-click closes the outline, Enter applies it" if m == "roipoly"
+                   else "Enter finishes")
+            return f"Click the polygon corners; {end}, Backspace removes the last point, Esc cancels"
+        end = {"getpts": "Return, a double-click or a right-click finishes",
+               "roipoly": "a double-click or right-click closes the outline, Return applies it",
+               "getptsNoDoubleClick": "Return finishes"}[m]
+        if d == "polygon":
+            return (f"Click the polygon corners; {end}, Esc cancels; drag a corner to move it or an edge to add "
+                    "one, Backspace removes one, a click on the first corner closes the outline")
+        return (f"Click the points of the line; {end}, Esc cancels; drag a point to move it or a segment to add "
+                "one, Backspace removes one")
 
     @property
     def finished(self) -> bool:
         return self.done or self.cancelled
 
+    # -- the corners of a polygon / line: what the pointer is on ---------------------------------
+    def _px(self, a, b) -> float:
+        """The distance on the screen (pixels) between two points in axes units."""
+        sx, sy = self._scale() or (1.0, 1.0)
+        return float(np.hypot((a[0] - b[0]) * sx, (a[1] - b[1]) * sy))
+
+    def _edges(self) -> list:
+        """The outline's edges: (corner, next corner) number pairs -- a polygon's closing edge only
+        once it is closed (while it is drawn, a corner at the end is a corner on it)."""
+        n = len(self._pts)
+        edges = [(k, k + 1) for k in range(n - 1)]
+        if self._closed and n > 2:
+            edges.append((n - 1, 0))
+        return edges
+
+    def _hit(self, x, y, reach=1.0):
+        """What a press at (x, y) would take hold of: ('node', k) -- the nearest corner within
+        PICK_PX --, else ('edge', k, point) -- the nearest edge within EDGE_PX, from corner k, and
+        the point on it nearest the pointer --, else None (also when the tool is not editable).
+        ``reach``: times the two distances."""
+        scale = self._scale()
+        if scale is None or self.descriptor not in ("polygon", "line") or not self._pts:
+            return None
+        p = (x, y)
+        dist = [self._px(p, q) for q in self._pts]
+        k = len(dist) - 1 - int(np.argmin(dist[::-1]))   # the nearest: of two at one place the later (on top)
+        if dist[k] <= PICK_PX * reach:
+            return ("node", k)
+        sx, sy = scale
+        best = None
+        for a, b in self._edges():
+            (ax, ay), (bx, by) = self._pts[a], self._pts[b]
+            ux, uy = (bx - ax) * sx, (by - ay) * sy
+            len2 = ux * ux + uy * uy
+            if len2 <= 0:
+                continue                                # two corners at one place
+            t = ((x - ax) * sx * ux + (y - ay) * sy * uy) / len2
+            if not 0 < t < 1:
+                continue
+            q = (ax + t * (bx - ax), ay + t * (by - ay))
+            d = self._px(p, q)
+            if d <= EDGE_PX * reach and (best is None or d < best[0]):
+                best = (d, a, q)
+        return None if best is None else ("edge", best[1], best[2])
+
+    def _away(self, x, y) -> bool:
+        """(x, y) is well away from the outline -- beyond twice the corners' and the edges' reach
+        --, where a double click on a closed outline accepts it: a near miss of a corner, in a
+        hurry to take hold of it again, does not."""
+        return self._hit(x, y, reach=2.0) is None
+
+    def _update_hot(self):
+        c = self._cursor
+        free = c is not None and self._drag is None and not self.finished
+        self._hot = self._hit(*c) if free else None
+
+    def _inside(self, x, y):
+        """(x, y) kept inside ``bounds``."""
+        b = self.bounds
+        if b is None:
+            return (x, y)
+        return (min(max(x, b[0]), b[2]), min(max(y, b[1]), b[3]))
+
+    def _snapshot(self):
+        """The corners as they are, for Escape while a press holds something."""
+        return (list(self._pts), self._closed, self._last)
+
+    def _hold(self, k, x, y, click=None, ends=False, undo=None):
+        """A press at (x, y) takes hold of corner ``k``: dragged, it keeps its place under the
+        pointer; ``click``: what the press does if it is only a click (the class's ``_drag``);
+        ``ends``: it is a getpts double click's second press, which ends the selection unless the
+        corner is dragged; ``undo``: the corners before the press (default: as they are)."""
+        q = self._pts[k]
+        self._drag = {"k": k, "off": (q[0] - x, q[1] - y), "press": (x, y), "moved": False,
+                      "click": click, "ends": ends, "undo": undo or self._snapshot()}
+
+    def _drag_to(self, x, y):
+        g = self._drag
+        if not g["moved"] and self._px((x, y), g["press"]) >= CLICK_PX:
+            g["moved"] = True
+            if g["k"] is None:                          # an edge: the drag takes a new corner out of it
+                g["k"] = g["edge"] + 1
+                self._pts.insert(g["k"], g["q"])
+        if g["moved"]:
+            self._pts[g["k"]] = self._inside(x + g["off"][0], y + g["off"][1])
+
+    def _let_go(self) -> bool:
+        """End the hold: the release, or an event that shows the release was not seen. A drag is
+        over; a click does what its press was for. True if that finished the tool (getpts'
+        double click)."""
+        g, self._drag = self._drag, None
+        if g is None:
+            return False
+        if g["moved"]:
+            self._last = ("edit", g["k"])
+        elif g["ends"]:
+            self._finish(points=list(self._pts))
+            return True
+        elif g["click"] == "append":                    # getpts: a point at the click, at the end
+            self._pts.append(g["press"])
+            on_edge = g["k"] is None and self.descriptor == "polygon"
+            self._last = ("edge" if on_edge else "append", len(self._pts) - 1)
+        elif g["click"] == "close":
+            self._last = ("close", 0) if self._close() else ("corner", 0)
+        elif g["click"] == "corner":
+            self._last = ("corner", g["k"])
+        return False
+
+    def _close(self) -> bool:
+        """Close a polygon's outline (three corners at least); True if this closed it."""
+        if self.descriptor == "polygon" and len(self._pts) > 2 and not self._closed:
+            self._closed = True
+            return True
+        return False
+
+    def _press_outline(self, x, y, button, shift):
+        """A press of the polygon / line tools (module docstring, "Editing")."""
+        if self._let_go():                              # (something was still held: its release was not seen)
+            return
+        poly = self.descriptor == "polygon"
+        hit = self._hit(x, y)
+        on_corner = hit is not None and hit[0] == "node"
+        before = self._snapshot()
+        if self.method == "roipoly":
+            final = button != 1                         # roipoly: the right button closes; shift is nothing to it
+        else:                                           # getpts: a shift- or right-click is the final point;
+            final = (button != 1 or shift) and self.method != "getptsNoDoubleClick"   # ... NoDoubleClick: a click
+        if final:
+            self._last = None
+            if self.method == "roipoly":
+                self._close()                           # (without a new vertex)
+            else:
+                if not self._closed and not (poly and on_corner):
+                    self._pts.append((x, y))            # (a polygon's corner under the click is the final point)
+                self._finish(points=list(self._pts))
+        elif self._closed:                              # only its corners and edges take a press
+            if on_corner:
+                self._hold(hit[1], x, y, click="corner")
+            elif hit is not None:
+                self._pts.insert(hit[1] + 1, hit[2])
+                self._hold(hit[1] + 1, x, y, undo=before)
+            self._last = ("edit", None) if hit is not None else None
+        elif on_corner:                                 # a line may come back to a point; a polygon's first
+            click = "append" if not poly else "close" if hit[1] == 0 else "corner"     # corner closes it
+            self._hold(hit[1], x, y, click=click)
+        elif hit is not None:                           # an edge: dragged, a corner of it; clicked, one at the end
+            q = hit[2]
+            self._drag = {"k": None, "edge": hit[1], "q": q, "off": (q[0] - x, q[1] - y), "press": (x, y),
+                          "moved": False, "click": "append", "ends": False, "undo": before}
+        else:                                           # a new corner at the end (getpts)
+            self._pts.append((x, y))
+            self._last = ("append", len(self._pts) - 1)
+            if self.editable:
+                self._hold(len(self._pts) - 1, x, y, undo=before)
+        self._update_hot()
+
+    def _under_pointer(self):
+        """The corner Backspace takes: the one under the pointer -- while the outline is drawn the
+        last one if it is in reach too (getpts' Backspace; where a line came back to a point, the
+        point just added) --, or None."""
+        c = self._cursor
+        hit = self._hit(*c) if c is not None else None
+        if hit is None or hit[0] != "node":
+            return None
+        last = len(self._pts) - 1
+        if not self._closed and self._px(c, self._pts[last]) <= PICK_PX:
+            return last
+        return hit[1]
+
+    def _remove_corner(self):
+        """Backspace / Delete (module docstring, "Editing")."""
+        g, self._drag = self._drag, None
+        k = None
+        if g is not None:
+            if g["moved"] or g["ends"]:                 # the corner dragged (or held by a double click's
+                k = g["k"]                              # second press: its click is not done)
+            else:
+                self._drag = g
+                self._let_go()                          # a click still held: done first, as its release does
+        if k is None:
+            k = self._under_pointer()
+            if k == 0 and self._closed and self._last == ("close", 0):
+                k = None                                # on the first corner, right after the click that
+        if k is not None:                               # closed the outline: that click is undone
+            del self._pts[k]
+        elif self._closed:
+            self._closed = False                        # away from the corners: the outline opens again
+        elif self._pts:
+            del self._pts[-1]                           # getpts: the last one
+        if len(self._pts) < 3:
+            self._closed = False
+        self._last = None
+        self._update_hot()
+
     # -- events -----------------------------------------------------------------------------
-    def move(self, x, y):
-        self._cursor = (float(x), float(y))
+    def move(self, x, y, down=None):
+        """The pointer moved to (x, y). ``down``: whether the left button is held -- False lets go
+        of what a press holds (its release was not seen); True, or None (not known), and a held
+        corner follows the pointer."""
+        x, y = float(x), float(y)
+        self._cursor = (x, y)
+        if self.finished:
+            return
+        if self._drag is not None:
+            if down is not False:
+                self._drag_to(x, y)
+                return
+            if self._let_go():
+                return
+        self._update_hot()
+
+    def leave(self):
+        """The pointer left the image: nothing is under it any more (what a press holds stays held)."""
+        if self.finished or self._drag is not None:
+            return
+        self._cursor = None
+        self._hot = None
 
     def press(self, x, y, button: int = 1, alt: bool = False, shift: bool = False):
         if self.finished:
@@ -98,11 +457,7 @@ class RoiTool:
             else:
                 self._finish(region=[self._pts[0], (x, y)])
         elif d in ("polygon", "line"):
-            if button != 1 or shift:
-                self._pts.append((x, y))               # right/shift click: a final point
-                self._finish(points=list(self._pts))
-            else:
-                self._pts.append((x, y))
+            self._press_outline(x, y, button, shift)
         elif d == "single voxels":
             if button != 1 or alt:
                 self._finish(selected=list(self._sel))  # the finishing click is not used
@@ -127,10 +482,19 @@ class RoiTool:
             self._finish(vertices=list(self._verts))
 
     def release(self, x, y):
-        """Press-drag-release completes a rectangle."""
-        if self.finished or self.descriptor != "rectangle" or not self._pts or self._press_pos is None:
+        """The button's release: lets go of what a polygon's / line's press holds (a drag is over, a
+        click does what the press was for); press-drag-release completes a rectangle."""
+        if self.finished:
             return
         x, y = float(x), float(y)
+        if self._drag is not None:
+            self._drag_to(x, y)
+            self._cursor = (x, y)
+            if not self._let_go():
+                self._update_hot()
+            return
+        if self.descriptor != "rectangle" or not self._pts or self._press_pos is None:
+            return
         p0 = self._pts[0]
         # only a drag that started at the first corner (the press that created it)
         if np.hypot(self._press_pos[0] - p0[0], self._press_pos[1] - p0[1]) < 1e-9 and \
@@ -138,35 +502,80 @@ class RoiTool:
             self._finish(region=[p0, (x, y)])
 
     def double_click(self, x, y):
-        if self.finished:
+        """The second press of a double click (Qt sends it in place of a press; the first click
+        came as a ``press`` and a ``release``). Module docstring, "The double click"."""
+        if self.finished or self.descriptor not in ("polygon", "line"):
             return
-        if self.descriptor in ("polygon", "line"):
-            self._finish(points=list(self._pts))        # the first click of the double-click added the point
+        x, y = float(x), float(y)
+        if self.method == "getptsNoDoubleClick":
+            self.press(x, y)                            # two single clicks
+            return
+        if self._let_go():                              # (the release of the click before was not seen)
+            return
+        last, self._last = self._last, None             # what the first click of this double click did
+        did = None if last is None else last[0]
+        self._cursor = (x, y)
+        hit = self._hit(x, y)
+        corner = hit[1] if hit is not None and hit[0] == "node" else None
+        # getpts' double click, whose first click added the final point: a line's always; a
+        # polygon's when that click added a corner at the end on free ground, was on the last
+        # corner or closed the outline (or there was none) -- on an older corner or an edge, and
+        # after a drag, it is two clicks
+        final = (self.descriptor == "line" or did in (None, "append", "close")
+                 or last == ("corner", len(self._pts) - 1))
+        ends = False
+        if self._closed and did != "close":             # a closed outline: accepted away from it
+            if self._away(x, y):
+                self._finish(points=list(self._pts))
+                return
+        elif self.method == "roipoly":
+            if final:
+                self._close()                           # (the first click added the last corner)
+        elif final:                                     # getpts: the selection ends -- at the release, unless
+            if corner is None:                          # the corner under the press is dragged
+                self._finish(points=list(self._pts))
+                return
+            ends = True
+        if corner is not None:                          # the corner under the press is held
+            self._hold(corner, x, y, click="corner", ends=ends)
+        self._update_hot()
 
     def key(self, name: str):
         n = name.lower()
         if self.finished:
             return
         if n == "escape":
-            self.cancelled = True
+            if self._drag is not None:                  # the press that holds something is undone
+                (self._pts, self._closed, self._last), self._drag = self._drag["undo"], None
+                self._pts = list(self._pts)
+                self._update_hot()
+            else:
+                self.cancelled = True
+                self._hot = None
         elif n in ("enter", "return"):
             if self.descriptor in ("polygon", "line"):
+                if self._drag is not None and not self._drag["moved"] and self._let_go():
+                    return                              # (a click still held is done first: it ended the tool)
                 self._finish(points=list(self._pts))
             elif self.descriptor == "single voxels":
                 self._finish(selected=list(self._sel))
         elif n in ("backspace", "delete"):
             if self.descriptor in ("polygon", "line") and self._pts:
-                self._pts.pop()
+                self._remove_corner()
             elif self.descriptor == "surface polygon" and self._verts:
                 self._verts.pop()
 
     def _finish(self, **result):
         self.result = result
         self.done = True
+        self._drag = self._hot = None
 
     # -- feedback ---------------------------------------------------------------------------
     def preview(self):
-        """Shapes to draw while the tool is active: [(points Nx2 (x, y), closed)]."""
+        """Shapes to draw while the tool is active: [(points Nx2 (x, y), closed)]. A polygon or
+        line runs on to the pointer where a click would add a corner at its end -- not on a
+        polygon's corner (a click there adds none), not while a press holds something, nor once
+        the outline is closed."""
         out = []
         c = self._cursor
         d = self.descriptor
@@ -174,9 +583,27 @@ class RoiTool:
             (x1, y1), (x2, y2) = self._pts[0], c
             out.append((np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], float), True))
         elif d in ("polygon", "line") and self._pts:
-            pts = list(self._pts) + ([c] if c is not None and not self.finished else [])
+            on_corner = d == "polygon" and self._hot is not None and self._hot[0] == "node"
+            band = (c is not None and not self.finished and not self._closed
+                    and self._drag is None and not on_corner)
+            pts = list(self._pts) + ([c] if band else [])
             out.append((np.array(pts, float), d == "polygon" and len(pts) > 2))
         elif d == "single voxels":
             for (x, y) in self._sel:                    # the voxel outlines of drawROI ('w' squares)
                 out.append((np.array([[x - .5, y - .5], [x + .5, y - .5], [x + .5, y + .5], [x - .5, y + .5]]), True))
         return out
+
+    def handles(self):
+        """The corners to draw as handles while a polygon or line can be edited: ``{'points': N x 2
+        (x, y), 'hot': the number of the corner held or under the pointer (or None), 'insert':
+        the point of the edge held or under the pointer where a drag (a click, once the outline
+        is closed) would add a corner (or None)}``; None when there is nothing to take hold of
+        (no ``scale``, another tool, finished)."""
+        if not self.editable or self.finished or not self._pts:
+            return None
+        g, insert = self._drag, None
+        if g is not None:
+            insert = g["q"] if g["k"] is None else None
+        elif self._hot is not None and self._hot[0] == "edge":
+            insert = self._hot[2]
+        return {"points": np.array(self._pts, float), "hot": self.hot_corner, "insert": insert}

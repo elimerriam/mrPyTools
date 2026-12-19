@@ -148,6 +148,914 @@ def test_surface_polygon_tool():
     assert not t.vertices
 
 
+# ----------------------------------------------------------------------------------------------
+# editing a polygon / line before it is accepted (roi/tools.py, "Editing": a click does what
+# getpts does, a drag edits)
+# ----------------------------------------------------------------------------------------------
+def _editable(descriptor="polygon", method="getpts", scale=(10.0, 10.0)):
+    """A tool as the window runs it: with the screen's pixels per axes unit (10: a corner is
+    taken within 0.6 units of it, an edge within 0.4; 0.5 units make a drag)."""
+    t = RoiTool(descriptor, 1, method=method)
+    t.scale = scale
+    return t
+
+
+def _click(t, x, y, **kw):
+    t.press(x, y, **kw)
+    t.release(x, y)
+
+
+def _drag(t, start, *path):
+    """A press at ``start``, moves with the button held along ``path``, the release at its end."""
+    t.press(*start)
+    for p in path:
+        t.move(*p, down=True)
+    t.release(*path[-1])
+
+
+def _double(t, x, y, x2=None, y2=None):
+    """A double click as Qt sends it: press, release, the second press ('double'), release."""
+    t.press(x, y)
+    t.release(x, y)
+    x2, y2 = (x if x2 is None else x2), (y if y2 is None else y2)
+    t.double_click(x2, y2)
+    t.release(x2, y2)
+
+
+TRIANGLE = [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0)]
+
+
+def _triangle(t):
+    for p in TRIANGLE:
+        _click(t, *p)
+    return t
+
+
+def _closed_triangle(method="getpts"):
+    t = _triangle(_editable(method=method))
+    _click(t, 10, 10)
+    assert t.closed and t.points == TRIANGLE
+    return t
+
+
+def test_a_tool_without_scale_is_getpts_alone():
+    """No scale (a script's tool): a press on a corner adds another point, nothing is held, a
+    double click ends at its press; a scale that is no pair of positive numbers is none."""
+    t = RoiTool("polygon", 1)
+    assert not t.editable and t.handles() is None and t.hint == HINTS["polygon"]
+    t.press(10, 10); t.press(10, 10); t.move(20, 20, down=True)
+    assert t.points == [(10.0, 10.0), (10.0, 10.0)] and not t.dragging and t.hot_corner is None
+    assert t.handles() is None                          # ... with points too
+    (pts, closed), = t.preview()
+    assert pts.shape == (3, 2)                          # the rubber band, whatever is under the pointer
+    t.release(20, 20); t.leave()
+    assert t.points == [(10.0, 10.0), (10.0, 10.0)]
+    for bad in (None, (0.0, 10.0), (10.0, 0.0), (10.0,), (10.0, -1.0), 10.0, "ab", (1.0, 2.0, 3.0),
+                (np.nan, 1.0), (1.0, np.nan), (np.inf, 1.0), (1.0, np.inf)):
+        t = RoiTool("polygon", 1)
+        t.scale = bad
+        assert not t.editable and t.hint == HINTS["polygon"]
+        t.press(10, 10); t.press(10, 10); t.release(10, 10)
+        assert len(t.points) == 2 and not t.dragging
+        t.double_click(10, 10)
+        assert t.done and len(t.result["points"]) == 2
+    for d in ("polygon", "line"):                       # the old double click, whatever came before it
+        t = RoiTool(d, 1)
+        t.double_click(3, 3)
+        assert t.done and t.result["points"] == []
+        t = RoiTool(d, 1)
+        t.press(1, 1); t.press(2, 2); t.key("backspace"); t.double_click(2, 2)
+        assert t.done and t.result["points"] == [(1.0, 1.0)]
+    t = RoiTool("rectangle", 1)
+    t.scale = (10.0, 10.0)                              # only polygons and lines have corners to hold
+    t.press(10, 10); t.move(10.1, 10.1)
+    assert not t.editable and t.handles() is None and t.hot_corner is None and not t.dragging
+    assert RoiTool("line", 1).hint == HINTS["line"]
+    for d in ("rectangle", "single voxels", "contiguous", "surface polygon"):
+        t = RoiTool(d, 1)
+        t.scale = (10.0, 10.0)
+        t.double_click(3, 3); t.leave()                 # a double click is the polygon's and the line's
+        assert not t.finished and not t.dragging
+
+
+def test_a_dragged_corner_follows_the_pointer():
+    from mrpytools.roi.tools import CLICK_PX, EDGE_PX, PICK_PX
+    assert (PICK_PX, EDGE_PX, CLICK_PX) == (6.0, 4.0, 5.0)
+    t = _triangle(_editable())
+    assert t.points == TRIANGLE and not t.dragging
+    t.move(30.3, 10.2)                                  # 3.6 pixels from corner 2: on it
+    assert t.hot_corner == 1 and t.handles()["hot"] == 1 and t.handles()["insert"] is None
+    (pts, closed), = t.preview()
+    assert pts.tolist() == [[10, 10], [30, 10], [30, 30]] and closed      # no rubber band on a corner
+    t.press(30.3, 10.2)
+    assert t.dragging and t.hot_corner == 1 and t.points == TRIANGLE      # held, nothing added
+    t.move(35.3, 12.2, down=True)
+    assert t.points[1] == pytest.approx((35.0, 12.0))   # it keeps its place under the pointer
+    assert t.hot_corner == 1 and len(t.preview()[0][0]) == 3
+    t.move(36.3, 13.2)                                  # (a move that does not say: it follows)
+    assert t.points[1] == pytest.approx((36.0, 13.0))
+    t.release(40.3, 20.2)
+    assert not t.dragging and t.points[1] == pytest.approx((40.0, 20.0)) and not t.finished
+    assert t.hot_corner == 1                            # the corner let go is under the pointer:
+    t.key("backspace")                                  # Backspace takes it, not the last one
+    assert t.points == [(10.0, 10.0), (30.0, 30.0)]
+    t.move(50, 50, down=True)                           # nothing is held any more
+    assert t.points == [(10.0, 10.0), (30.0, 30.0)] and t.hot_corner is None
+    (pts, closed), = t.preview()
+    assert pts.shape == (3, 2) and pts[-1].tolist() == [50, 50]           # the rubber band is back
+    t.key("x")                                          # (a key that is no tool's: nothing)
+    assert t.points == [(10.0, 10.0), (30.0, 30.0)] and not t.finished
+    t.key("return")
+    assert t.done and t.result["points"] == [(10.0, 10.0), (30.0, 30.0)]
+    t.move(60, 60)
+    (pts, closed), = t.preview()
+    assert len(pts) == 2                                # finished: no rubber band
+
+
+def test_a_click_moves_nothing_and_a_corner_can_be_placed_by_dragging():
+    """What is held starts to move CLICK_PX from the press: the pointer's jitter during a click
+    moves nothing. The corner a press adds is held too."""
+    t = _editable()
+    t.press(10, 10)
+    assert t.dragging and t.hot_corner == 0
+    t.move(10.4, 10.2, down=True)                       # 4.5 pixels
+    t.release(10.4, 10.2)
+    assert t.points == [(10.0, 10.0)] and not t.dragging
+    _drag(t, (30, 10), (32, 14), (33, 15))              # a new corner, placed by dragging
+    assert t.points == [(10.0, 10.0), (33.0, 15.0)]
+    t.press(50, 50); t.release(50.6, 50)                # a release 6 pixels away, no move between
+    assert t.points[2] == (50.6, 50.0)
+    t.press(70, 70); t.release(70.4, 70)                # ... 4 pixels away: a click
+    assert t.points[3] == (70.0, 70.0)
+    # the three distances count up to and including their limit (a pixel per unit here)
+    t = _editable(scale=(1.0, 1.0))
+    _click(t, 10, 10); _click(t, 40, 10)
+    t.move(10, 16)
+    assert t.hot_corner == 0                            # 6 pixels: on the corner
+    t.move(10, 16.01)
+    assert t.hot_corner is None
+    t.move(25, 14)
+    assert t.handles()["insert"] == (25.0, 10.0)        # 4 pixels: on the edge
+    t.move(25, 14.01)
+    assert t.handles()["insert"] is None
+    t.press(40, 10); t.move(44.99, 10, down=True)
+    assert t.points[1] == (40.0, 10.0)
+    t.move(45, 10, down=True)                           # 5 pixels: a drag
+    assert t.points[1] == (45.0, 10.0)
+
+
+def test_a_move_without_the_button_makes_up_for_a_release_not_seen():
+    """The button came up outside the window: the first move that says it is up lets go, as the
+    release would have; so does the next press, before it does its own work."""
+    t = _triangle(_editable())
+    t.press(30, 30)
+    t.move(40, 40, down=True)
+    assert t.dragging and t.points[2] == (40.0, 40.0)
+    t.move(60, 60, down=False)
+    assert not t.dragging and t.points[2] == (40.0, 40.0)
+    t.move(70, 70, down=True)
+    assert t.points[2] == (40.0, 40.0)
+    t.release(70, 70)                                   # a late release: nothing
+    assert t.points == [(10.0, 10.0), (30.0, 10.0), (40.0, 40.0)] and not t.closed
+    t.press(60, 10)                                     # a press while one is held starts afresh
+    t.press(80, 10)
+    t.move(81, 15, down=True)
+    assert t.points[3:] == [(60.0, 10.0), (81.0, 15.0)]
+    # a click whose release was not seen is still the click: on the first corner it closes ...
+    t = _triangle(_editable())
+    t.press(10, 10)
+    t.move(50, 50, down=False)
+    assert t.closed and not t.dragging
+    # ... and on an edge it adds its corner at the end
+    t = _triangle(_editable())
+    t.press(20, 10.2)
+    assert len(t.points) == 3
+    t.press(50, 50)
+    assert t.points[3:] == [(20.0, 10.2), (50.0, 50.0)]
+
+
+def test_a_dragged_edge_gives_a_corner_and_a_clicked_edge_one_at_the_end():
+    t = _triangle(_editable())
+    t.move(20, 10.3)                                    # 3 pixels from the edge between corners 1 and 2
+    h = t.handles()
+    assert h["hot"] is None and h["insert"] == pytest.approx((20.0, 10.0))
+    (pts, closed), = t.preview()
+    assert pts.shape == (4, 2) and pts[-1].tolist() == [20, 10.3]         # a click here adds at the end
+    t.move(20, 10.5)                                    # 5 pixels: off the edge
+    assert t.handles()["insert"] is None
+    t.press(20, 10.3)                                   # the edge is held; nothing is added yet
+    assert t.dragging and t.hot_corner is None and t.points == TRIANGLE
+    assert t.handles()["insert"] == pytest.approx((20.0, 10.0)) and len(t.preview()[0][0]) == 3
+    t.move(20, 10.6, down=True)                         # 3 pixels: not a drag yet
+    assert t.points == TRIANGLE
+    t.move(20, 5.3, down=True)                          # dragged: a corner of the edge follows
+    assert t.points == [(10.0, 10.0), pytest.approx((20.0, 5.0)), (30.0, 10.0), (30.0, 30.0)]
+    assert t.hot_corner == 1 and t.handles()["insert"] is None
+    t.release(22, 4.3)
+    assert t.points[1] == pytest.approx((22.0, 4.0)) and len(t.points) == 4 and not t.dragging
+    # clicked, the edge adds its corner at the end, where it was clicked: getpts' point
+    t = _triangle(_editable())
+    _click(t, 20, 10.3)
+    assert t.points == TRIANGLE + [(20.0, 10.3)]
+    # the nearer of two edges in reach; beyond an edge's ends its line is not the edge
+    t = _editable()
+    for p in ((10, 10), (30, 10), (10, 11)):            # a sharp corner at (30, 10)
+        _click(t, *p)
+    t.move(15, 10.36)                                   # 3.6 pixels from the first edge, 3.9 from the second
+    assert t._hot[:2] == ("edge", 0)
+    t.move(15, 10.38)                                   # 3.8 and 3.7 pixels
+    assert t._hot[:2] == ("edge", 1)
+    t = _editable()
+    _click(t, 10, 10); _click(t, 30, 10)
+    for x in (0, 40):
+        t.move(x, 10)
+        assert t.handles()["insert"] is None and t.hot_corner is None
+    # two corners at one place: the edge between them has no length, and is not an edge to hold;
+    # a press there takes the later of the two
+    t.press(50, 50); t.release(30, 10)                  # dragged exactly onto the second corner
+    assert t.points[1] == t.points[2] == (30.0, 10.0)
+    t.move(60, 60)
+    assert t.handles()["insert"] is None
+    t.move(30, 10)
+    assert t.hot_corner == 2
+    _drag(t, (30, 10), (35, 15))
+    assert t.points == [(10.0, 10.0), (30.0, 10.0), (35.0, 15.0)]
+
+
+def test_backspace_removes_the_corner_under_the_pointer_else_the_last():
+    t = _triangle(_editable())
+    _click(t, 10, 30)
+    t.move(30, 10)
+    t.key("backspace")                                  # corner 2, under the pointer
+    assert t.points == [(10.0, 10.0), (30.0, 30.0), (10.0, 30.0)]
+    assert t.hot_corner is None and t.handles()["hot"] is None            # (found afresh: none there now)
+    t.key("delete")                                     # ... so the last one (getpts)
+    assert t.points == [(10.0, 10.0), (30.0, 30.0)]
+    t.press(30, 30)                                     # a corner that is dragged
+    t.move(35, 35, down=True)
+    t.key("backspace")
+    assert t.points == [(10.0, 10.0)] and not t.dragging
+    t.release(35, 35)
+    assert t.points == [(10.0, 10.0)]
+    t.move(10, 10)
+    t.key("backspace"); t.key("backspace")              # none left: nothing to remove
+    assert t.points == [] and t.handles() is None and not t.finished
+    # the last corner, when it is in reach of the pointer too (getpts' Backspace)
+    t = _editable(scale=(1.0, 1.0))
+    for p in ((10, 10), (30, 10), (30, 30), (12, 10)):
+        _click(t, *p)
+    t.move(10.5, 10)                                    # 0.5 pixels from the first, 1.5 from the last
+    assert t.hot_corner == 0
+    t.key("backspace")
+    assert t.points == [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0)]
+    # a click still held (its release not seen yet) is done first, then Backspace does its work:
+    # on an edge the corner the click adds goes again; on an older corner that corner goes; on
+    # the first corner the outline closes and opens again
+    t = _triangle(_editable())
+    t.press(20, 10.2)
+    t.key("backspace")
+    assert t.points == TRIANGLE and not t.dragging
+    t.release(20, 10.2)                                 # (the click is done already)
+    assert t.points == TRIANGLE
+    t.press(30, 10)
+    t.key("backspace")
+    assert t.points == [(10.0, 10.0), (30.0, 30.0)]
+    t = _triangle(_editable())
+    t.press(10, 10)
+    t.key("backspace")
+    assert t.points == TRIANGLE and not t.closed and not t.dragging
+
+
+def test_a_click_on_the_first_corner_closes_the_outline():
+    t = _editable()
+    _click(t, 10, 10); _click(t, 30, 10)
+    _click(t, 10, 10)                                   # two corners: nothing to close
+    assert not t.closed and t.points == [(10.0, 10.0), (30.0, 10.0)]
+    _click(t, 30, 30)
+    _drag(t, (10, 10), (12, 14))                        # the first corner dragged: not a click
+    assert not t.closed and t.points[0] == (12.0, 14.0)
+    _click(t, 30, 10)                                   # a click on another corner: nothing at all
+    assert not t.closed and len(t.points) == 3
+    assert t.hint.startswith("Click the polygon corners; Return, a double-click or a right-click finishes")
+    assert "a click on the first corner closes the outline" in t.hint
+    _click(t, 12, 14)
+    assert t.closed and not t.finished
+    assert t.hint.startswith("Outline closed: Return, a right-click or a double-click away from it applies it")
+    t.key("backspace")                                  # right after the click that closed it (the pointer
+    assert not t.closed and len(t.points) == 3          # still on the first corner): open again
+    _click(t, 12, 14)
+    assert t.closed
+    t.move(50, 50)
+    (pts, closed), = t.preview()
+    assert pts.tolist() == [[12, 14], [30, 10], [30, 30]] and closed      # no rubber band any more
+    t.move(30, 10)                                      # over a corner, then a click away from the outline:
+    _click(t, 50, 50)
+    assert len(t.points) == 3 and t.closed              # nothing is added,
+    assert t.hot_corner is None                         # and nothing is under the pointer there
+    t.move(21, 22)                                      # a closed outline's edges take a corner at a click:
+    assert t.handles()["insert"] == pytest.approx((21.0, 22.0))           # the closing edge,
+    _click(t, 21, 22)
+    assert t.points[3] == pytest.approx((21.0, 22.0)) and len(t.points) == 4 and t.closed
+    _click(t, 30, 20.2)                                 # ... and the others
+    assert t.points[2] == pytest.approx((30.0, 20.2)) and len(t.points) == 5
+    t.move(30, 10)
+    t.key("backspace")                                  # the corner under the pointer: still closed
+    assert len(t.points) == 4 and t.closed
+    t.move(12, 14)                                      # (no longer right after the closing click:
+    t.key("backspace")                                  #  the first corner goes like any other)
+    assert len(t.points) == 3 and t.closed and t.points[0] == (30.0, 20.2)
+    t.move(50, 50)
+    t.key("backspace")                                  # away from the corners: the outline opens again
+    assert len(t.points) == 3 and not t.closed and t.hint.startswith("Click the polygon corners")
+    _click(t, 60, 60)
+    assert len(t.points) == 4 and t.points[-1] == (60.0, 60.0)
+    _click(t, 30, 20.2)                                 # closed once more; with two corners left it opens
+    assert t.closed
+    for p in ((60, 60), (21, 22)):
+        t.move(*p)
+        t.key("backspace")
+    assert len(t.points) == 2 and not t.closed
+    t.key("enter")
+    assert t.done and len(t.result["points"]) == 2
+
+
+@pytest.mark.parametrize("method", ["getpts", "roipoly", "getptsNoDoubleClick"])
+def test_a_closed_outline_is_adjusted_by_dragging(method):
+    """Closed, a corner still follows a drag, and the corner a press on an edge adds follows too."""
+    t = _closed_triangle(method)
+    _drag(t, (30, 10), (33, 8))
+    assert t.points == [(10.0, 10.0), (33.0, 8.0), (30.0, 30.0)] and t.closed and not t.finished
+    t = _closed_triangle(method)
+    t.press(20, 10.1)
+    assert len(t.points) == 4 and t.dragging and t.hot_corner == 1
+    t.move(20, 5.1, down=True)
+    assert t.points == [(10.0, 10.0), pytest.approx((20.0, 5.0)), (30.0, 10.0), (30.0, 30.0)]
+    t.release(21, 4.1)
+    assert t.points[1] == pytest.approx((21.0, 4.0)) and t.closed and len(t.points) == 4
+    _drag(t, (20, 20), (15, 25))                        # the closing edge: the corner goes to the end
+    assert t.points[4] == pytest.approx((15.0, 25.0)) and len(t.points) == 5 and t.points[0] == (10.0, 10.0)
+
+
+def test_getpts_ends_as_before():
+    """roiPolygonMethod 'getpts' (MATLAB's default): a right-click or shift-click adds a final
+    point and finishes, a double click finishes -- with the corners edited too."""
+    t = _triangle(_editable())
+    t.press(10, 30, button=2)                           # a final point
+    assert t.done and t.result["points"] == TRIANGLE + [(10.0, 30.0)]
+    t = _triangle(_editable())
+    t.press(30, 30.2, shift=True)                       # on a corner: it is the final point
+    assert t.done and t.result["points"] == TRIANGLE
+    t = _triangle(_editable())
+    t.press(20, 10.1, button=2)                         # on an edge: a point at the click, at the end
+    assert t.done and t.result["points"] == TRIANGLE + [(20.0, 10.1)]
+    # closed: a right- or shift-click applies the outline as it is -- wherever it is --; so does a
+    # double click away from it, at its press
+    for where in ((50, 50), (30, 30), (20, 10)):
+        for how in ("right", "shift"):
+            t = _closed_triangle()
+            t.press(*where, button=2 if how == "right" else 1, shift=how == "shift")
+            assert t.done and t.result["points"] == TRIANGLE
+    t = _closed_triangle()
+    t.press(50, 50); t.release(50, 50); t.double_click(50, 50)
+    assert t.done and t.result["points"] == TRIANGLE
+    # 'away': more than twice the reach of a corner (12 pixels) and of an edge (8): a double click
+    # that just misses one applies nothing, nor does one on a corner or an edge
+    for p, more in (((30, 31.1), 0), ((20, 9.3), 0), ((30, 30), 0), ((20, 10), 1)):
+        t = _closed_triangle()
+        _double(t, *p)
+        assert not t.finished and t.closed and len(t.points) == 3 + more
+    for p in ((31.3, 30), (20, 9.1)):                   # 13 pixels from a corner, 9 from an edge
+        t = _closed_triangle()
+        t.press(*p); t.release(*p); t.double_click(*p)
+        assert t.done and t.result["points"] == TRIANGLE
+    t = RoiTool("polygon", 1, method="nonsense")        # drawROI's else branch
+    assert t.method == "getpts"
+    assert RoiTool("line", 1, method="roipoly").method == "getpts"        # its line always calls getpts
+
+
+def test_a_double_click_ends_at_its_release_unless_the_corner_is_dragged():
+    """A click that places a corner and a press on it at once come from Qt as a double click:
+    with getpts the corner under the second press is held, and the selection ends at the release
+    unless the corner was dragged. (Without a scale the double click ends at its press:
+    test_polygon_getpts_semantics.)"""
+    t = _triangle(_editable())
+    t.press(10, 30); t.release(10, 30); t.double_click(10, 30)
+    assert t.dragging and t.hot_corner == 3 and not t.finished            # held ...
+    t.release(10, 30)
+    assert t.done and t.result["points"] == TRIANGLE + [(10.0, 30.0)]     # ... the release ends
+    t.move(50, 50, down=True); t.press(1, 1); t.key("backspace")          # ignored once finished
+    assert len(t.result["points"]) == 4 and t.points == t.result["points"] and t.handles() is None
+    t = _triangle(_editable())
+    t.press(10, 30); t.release(10, 30)                  # a corner placed ...
+    t.double_click(10.1, 30)                            # ... and taken at once
+    t.move(5.1, 35, down=True)
+    t.release(5.1, 35)
+    assert not t.finished and not t.dragging and t.points[3] == pytest.approx((5.0, 35.0))
+    t.press(50, 50); t.release(50, 50)                  # a double click with 4 pixels of jitter: the end
+    t.double_click(50, 50); t.move(50.4, 50, down=True); t.release(50.4, 50)
+    assert t.done and t.result["points"][-1] == (50.0, 50.0) and len(t.result["points"]) == 5
+    # the second release not seen: the next move without the button ends the selection ...
+    t = _triangle(_editable())
+    t.press(10, 30); t.release(10, 30); t.double_click(10, 30)
+    t.move(40, 40, down=False)
+    assert t.done and len(t.result["points"]) == 4
+    # ... or the next press, which adds nothing and holds nothing
+    t = _triangle(_editable())
+    t.press(10, 30); t.release(10, 30); t.double_click(10, 30)
+    t.press(50, 50)
+    assert t.done and t.points == t.result["points"] == TRIANGLE + [(10.0, 30.0)]
+    assert not t.dragging and t.hot_corner is None
+    # dragged, then the release not seen: only moved
+    t = _triangle(_editable())
+    t.press(10, 30); t.release(10, 30); t.double_click(10, 30)
+    t.move(5, 35, down=True); t.move(40, 40, down=False)
+    assert not t.finished and t.points[3] == (5.0, 35.0)
+    # Backspace takes the corner the second press holds: nothing ends
+    t = _triangle(_editable())
+    t.press(10, 30); t.release(10, 30); t.double_click(10, 30)
+    t.key("backspace"); t.release(10, 30)
+    assert not t.finished and t.points == TRIANGLE
+    # a second press that is on no corner (the pointer went on 7 pixels): the end, at the press
+    t = _triangle(_editable())
+    t.press(10, 30); t.release(10, 30); t.double_click(10.7, 30)
+    assert t.done and len(t.result["points"]) == 4
+    # a second press while the first click is still held does that click first
+    t = _triangle(_editable())
+    t.press(10, 30)
+    t.double_click(10, 30)
+    assert t.points == TRIANGLE + [(10.0, 30.0)] and t.dragging and not t.finished
+    t.release(10, 30)
+    assert t.done and len(t.result["points"]) == 4
+
+
+def test_a_polygons_double_click_ends_only_where_getpts_would_be_meant_to():
+    """Its first click added a corner at the end on free ground, was on the last corner, or
+    closed the outline (or there was none): the end. On an older corner or an edge, and after a
+    drag, the double click is two clicks."""
+    t = _triangle(_editable())
+    _double(t, 30, 30)                                  # the last corner
+    assert t.done and t.result["points"] == TRIANGLE
+    t = _editable()
+    _click(t, 10, 10)
+    _double(t, 10, 10)                                  # (one corner: the first is the last)
+    assert t.done and t.result["points"] == [(10.0, 10.0)]
+    t = _triangle(_editable())
+    t.press(10, 10); t.release(10, 10)                  # the first corner: closed ...
+    assert t.closed
+    t.double_click(10, 10)
+    assert not t.finished
+    t.release(10, 10)                                   # ... and ended
+    assert t.done and t.result["points"] == TRIANGLE
+    t = _triangle(_editable())
+    _double(t, 30, 10)                                  # an older corner: two clicks on it
+    assert not t.finished and not t.closed and t.points == TRIANGLE
+    t.press(30, 10); t.release(30, 10); t.double_click(30, 10)            # ... the second can drag it
+    t.move(35, 5, down=True); t.release(35, 5)
+    assert not t.finished and t.points[1] == (35.0, 5.0)
+    t = _editable()
+    _click(t, 10, 10); _click(t, 30, 10)
+    _double(t, 10, 10)                                  # the first of two corners: nothing to close
+    assert not t.finished and not t.closed and len(t.points) == 2
+    t = _triangle(_editable())
+    _double(t, 20, 10.2)                                # an edge: the click's corner at the end, no more
+    assert not t.finished and t.points == TRIANGLE + [(20.0, 10.2)]
+    t = _triangle(_editable())
+    t.press(10, 30); t.move(10.6, 30, down=True); t.release(10.6, 30)     # a corner placed by a 6-pixel drag
+    t.double_click(10.6, 30); t.release(10.6, 30)       # and pressed again at once: not getpts' double click
+    assert not t.finished and t.points == TRIANGLE + [(10.6, 30.0)]
+    t = _triangle(_editable())
+    _click(t, 10, 30)
+    t.press(30, 10); t.move(30.6, 10, down=True); t.release(30.6, 10)     # an older corner nudged ...
+    t.double_click(30.6, 10); t.move(31.2, 10, down=True); t.release(31.2, 10)   # ... twice
+    assert not t.finished and t.points[1] == pytest.approx((31.2, 10.0)) and len(t.points) == 4
+    t = _triangle(_editable())
+    _click(t, 10, 30)
+    t.press(30, 10); t.release(30, 10)                  # an older corner, then a second press off it
+    t.double_click(30.65, 10); t.release(30.65, 10)
+    assert not t.finished and len(t.points) == 4 and t.hot_corner is None
+    (pts, closed), = t.preview()
+    assert pts[-1].tolist() == [30.65, 10.0]            # (the rubber band runs to the second press)
+    # whatever was done before it, a click on free ground is the double click's first click
+    t = _triangle(_editable())
+    _drag(t, (30, 30), (32, 32))
+    _double(t, 50, 50)
+    assert t.done and t.result["points"][-1] == (50.0, 50.0) and len(t.result["points"]) == 4
+    t = _triangle(_editable())
+    _click(t, 30, 10)
+    _double(t, 50, 50)
+    assert t.done and len(t.result["points"]) == 4
+    # Backspace forgets what the last click did: the double press that follows ends, as getpts'
+    t = _triangle(_editable())
+    _click(t, 10, 30)
+    _click(t, 30, 10)
+    t.move(60, 60)
+    t.key("backspace")
+    t.double_click(60, 60)
+    assert t.done and t.result["points"] == TRIANGLE
+
+
+def test_roipoly_closes_the_outline_and_waits():
+    """roiPolygonMethod 'roipoly': a double click or a right-click closes the outline, which stays
+    to be adjusted; Return, or a double click away from the outline, accepts it."""
+    t = _triangle(_editable(method="roipoly"))
+    assert "a double-click or right-click closes the outline, Return applies it" in t.hint
+    t.press(10, 30); t.release(10, 30); t.double_click(10, 30)
+    assert t.closed and not t.finished and len(t.points) == 4
+    assert t.hint.startswith("Outline closed: Return or a double-click away from it applies it")
+    assert t.dragging                                   # the corner under the second press is held
+    t.move(5, 35, down=True)
+    t.release(5, 35)
+    assert t.points[3] == (5.0, 35.0) and t.closed and not t.finished
+    _double(t, 30, 30)                                  # a double click on a corner
+    assert not t.finished and len(t.points) == 4
+    _double(t, 20, 10.1)                                # ... on an edge: a corner there
+    assert not t.finished and len(t.points) == 5 and t.points[1] == pytest.approx((20.0, 10.0))
+    _double(t, 30, 31.1)                                # ... 11 pixels from a corner: a near miss
+    assert not t.finished and len(t.points) == 5
+    t.press(60, 60); t.release(60, 60); t.double_click(60, 60)            # away from the outline
+    assert t.done and len(t.result["points"]) == 5
+    # the double click closes where getpts' would end: not on an older corner, not on an edge
+    # (two clicks), not after a drag -- two quick nudges of a corner close nothing
+    t = _triangle(_editable(method="roipoly"))
+    _click(t, 10, 30)
+    _double(t, 30, 10)
+    _double(t, 20, 10.2)
+    t.press(10, 30); t.move(10.6, 30, down=True); t.release(10.6, 30)
+    t.double_click(10.6, 30); t.release(10.6, 30)
+    assert not t.closed and not t.finished and len(t.points) == 5
+    _double(t, 20, 10.2)                                # the last corner (the edge's click added it): closed
+    assert t.closed and len(t.points) == 5
+    # a right-click closes without a new corner (roipoly's); closed, the right button does
+    # nothing -- also not its double click, which the window passes as presses --; a shift-click
+    # is a click
+    t = _triangle(_editable(method="roipoly"))
+    t.press(10, 30, shift=True); t.release(10, 30)
+    assert not t.closed and len(t.points) == 4
+    t.press(60, 60, button=2)
+    assert t.closed and not t.finished and len(t.points) == 4 and not t.dragging
+    for p in ((60, 60), (30, 30), (20, 10)):
+        t.press(*p, button=2); t.release(*p); t.press(*p, button=2); t.release(*p)
+    assert not t.finished and len(t.points) == 4 and not t.dragging
+    t.key("return")
+    assert t.done and len(t.result["points"]) == 4
+    # fewer than three corners: nothing to close
+    t = _editable(method="roipoly")
+    _click(t, 10, 10)
+    _double(t, 30, 10)
+    t.press(60, 60, button=2)
+    assert not t.closed and not t.finished and t.points == [(10.0, 10.0), (30.0, 10.0)]
+    _double(t, 30, 30)                                  # the third: closed
+    assert t.closed and len(t.points) == 3
+    # a click on the first corner closes; a double press that follows it at once does not accept
+    # -- wherever it lands
+    t = _triangle(_editable(method="roipoly"))
+    t.press(10, 10); t.release(10, 10)
+    assert t.closed
+    t.double_click(60, 60); t.release(60, 60)
+    assert t.closed and not t.finished
+    t.press(60, 60); t.release(60, 60); t.double_click(60, 60)            # a double click of its own does
+    assert t.done
+    # without a scale: closing and accepting work, nothing is held
+    t = RoiTool("polygon", 1, method="roipoly")
+    for p in TRIANGLE:
+        t.press(*p)
+    t.double_click(30, 30)
+    assert t.closed and not t.finished and not t.dragging
+    assert t.hint == "Outline closed: Return or a double-click applies it, Esc cancels"
+    t.press(50, 50)
+    assert len(t.points) == 3
+    t.double_click(50, 50)
+    assert t.done and len(t.result["points"]) == 3
+
+
+def test_getptsnodoubleclick_ends_with_return_only():
+    """roiPolygonMethod 'getptsNoDoubleClick': every click is a single click
+    (getptsNoDoubleClick.m:263-265), Return ends."""
+    t = _triangle(_editable(method="getptsNoDoubleClick"))
+    assert t.hint.startswith("Click the polygon corners; Return finishes, Esc cancels")
+    t.press(10, 30); t.release(10, 30); t.double_click(10, 30)
+    assert t.dragging and t.hot_corner == 3             # the second press is a press: on the corner,
+    t.move(12, 32, down=True); t.release(12, 32)        # which it can drag
+    assert not t.finished and t.points == TRIANGLE + [(12.0, 32.0)]       # (no second point)
+    t.press(50, 50, button=2); t.release(50, 50)
+    t.press(60, 40, shift=True); t.release(60, 40)
+    assert not t.finished and t.points[-2:] == [(50.0, 50.0), (60.0, 40.0)]
+    _click(t, 10, 10)                                   # the first corner: closed, as with every method
+    assert t.closed and t.hint.startswith("Outline closed: Return applies it, Esc cancels")
+    _double(t, 80, 80)
+    t.press(80, 80, button=2)
+    assert not t.finished
+    t.key("return")
+    assert t.done and len(t.result["points"]) == 6
+    t = RoiTool("polygon", 1, method="getptsNoDoubleClick")           # no scale: MATLAB's two points
+    t.press(10, 10); t.double_click(10, 10)
+    assert t.points == [(10.0, 10.0), (10.0, 10.0)] and not t.finished
+    assert t.hint == "Click the polygon corners; Enter finishes, Backspace removes the last point, Esc cancels"
+
+
+def test_a_line_takes_every_click_as_getpts_and_its_drags_edit():
+    """The line tool, which also picks Calculate Distance's points: a click adds a point at the
+    click wherever it is -- on a point (a path may come back to one) and on a segment too --, so
+    the points clicked are getpts' points; a drag moves a point or takes a new one out of a
+    segment."""
+    t = _editable("line")
+    assert t.hint.startswith("Click the points of the line; Return, a double-click or a right-click finishes")
+    assert "drag a point to move it or a segment to add one" in t.hint
+    clicks = [(10, 10), (30, 10), (30, 30), (10, 10), (20, 10), (30.2, 29.9)]    # back to the start, on a
+    for p in clicks:                                                             # segment, near a point
+        _click(t, *p)
+    assert t.points == [(float(x), float(y)) for x, y in clicks] and not t.closed
+    t.move(30, 10)                                      # on a point: the line still runs on to the pointer
+    (pts, closed), = t.preview()
+    assert pts.shape == (7, 2) and not closed and t.hot_corner is not None
+    t = _editable("line")
+    for p in TRIANGLE:
+        _click(t, *p)
+    _drag(t, (20, 10.2), (20, 15.2))                    # a point taken out of the first segment
+    assert t.points == [(10.0, 10.0), pytest.approx((20.0, 15.0)), (30.0, 10.0), (30.0, 30.0)]
+    _drag(t, (30, 30), (35, 35))                        # a point moved
+    assert t.points[3] == (35.0, 35.0) and len(t.points) == 4
+    t.press(10, 10, button=2)                           # a right-click on a point: the final point
+    assert t.done and t.result["points"][-1] == (10.0, 10.0) and len(t.result["points"]) == 5
+    # Backspace where the path came back to a point takes the point just added (getpts: the last)
+    t = _editable("line", scale=(2.5, 2.5))
+    for p in ((10, 10), (30, 10), (30, 30), (10, 10)):
+        _click(t, *p)
+    t.key("backspace")
+    assert t.points == TRIANGLE
+    # Return while a click is still held adds its point first; Backspace then takes it again
+    for d in ("line", "polygon"):
+        t = _triangle(_editable(d))
+        t.press(20, 10)                                 # (on a segment / an edge)
+        t.key("return")
+        assert t.done and t.result["points"] == TRIANGLE + [(20.0, 10.0)]
+    t = _triangle(_editable("line"))
+    t.press(10, 10)                                     # on the first point
+    t.key("backspace")
+    assert t.points == TRIANGLE and not t.dragging
+    # a line's double click ends the selection wherever it is (getpts): at its release
+    t = _triangle(_editable("line"))
+    t.press(60, 60); t.release(60, 60); t.double_click(60, 60)
+    assert not t.finished
+    t.release(60, 60)
+    assert t.done and t.result["points"] == TRIANGLE + [(60.0, 60.0)]
+    t = _triangle(_editable("line"))
+    _double(t, 30, 10)                                  # on an older point
+    assert t.done and t.result["points"] == TRIANGLE + [(30.0, 10.0)]
+    t = _triangle(_editable("line"))
+    _double(t, 20, 10)                                  # on a segment
+    assert t.done and t.result["points"] == TRIANGLE + [(20.0, 10.0)]
+    t = _triangle(_editable("line"))
+    t.press(50, 50); t.release(50.6, 50)                # its first click slipped 6 pixels (the point dragged)
+    t.double_click(50.6, 50); t.release(50.6, 50)
+    assert t.done and t.result["points"] == TRIANGLE + [(50.6, 50.0)]
+    # a star measured from one point (2.5 pixels per unit): six points, as getpts gives
+    t = _editable("line", scale=(2.5, 2.5))
+    for p in ((100, 100), (160, 100), (100, 100), (100, 160), (100, 100)):
+        _click(t, *p)
+    _double(t, 40, 100)
+    assert t.done and t.result["points"] == [(100.0, 100.0), (160.0, 100.0), (100.0, 100.0), (100.0, 160.0),
+                                             (100.0, 100.0), (40.0, 100.0)]
+
+
+@pytest.mark.parametrize("descriptor", ["line", "polygon"])
+@pytest.mark.parametrize("end", ["none", "double", "right"])
+def test_clicks_alone_give_the_points_getpts_gives(descriptor, end):
+    """Whatever is under them, clicks alone (no drag, no key; the pointer moving in between) end
+    with the points clicked, in their order -- for a line every one of them, for a polygon those
+    not on a corner (a click on the first corner closes the outline: its test). ``end``: the last
+    click is a double click on free ground, or a right-click."""
+    rng = np.random.default_rng(7)
+    for _ in range(150):
+        sx, sy = (float(v) for v in rng.choice([0.7, 2.5, 10.0], 2))
+        t = _editable(descriptor, scale=(sx, sy))
+        want = []
+        for _ in range(int(rng.integers(1, 12))):
+            if want and rng.random() < 0.5:             # near a point clicked before, or on a segment
+                k = int(rng.integers(len(want)))
+                a, b = want[k], want[(k + 1) % len(want)]
+                f = rng.choice([0.0, 0.0, 0.3, 0.5])
+                x, y = a[0] + f * (b[0] - a[0]) + rng.normal(0, 0.3), a[1] + f * (b[1] - a[1]) + rng.normal(0, 0.3)
+            else:
+                x, y = rng.uniform(0, 60, 2)
+            x, y = float(x), float(y)
+            on_corner = any(np.hypot((x - q[0]) * sx, (y - q[1]) * sy) <= 6.0 for q in want)
+            t.move(x, y, down=False)
+            _click(t, x, y)
+            if t.closed:
+                break
+            if descriptor == "line" or not on_corner:
+                want.append((x, y))
+        if t.closed:
+            continue
+        assert t.points == want and not t.dragging and not t.finished
+        if end == "double":
+            _double(t, 200.0, 200.0)
+            assert t.done and t.result["points"] == want + [(200.0, 200.0)]
+        elif end == "right":
+            t.press(200.0, 200.0, button=2)
+            assert t.done and t.result["points"] == want + [(200.0, 200.0)]
+
+
+def test_corners_are_picked_by_their_distance_on_the_screen():
+    """An image drawn 10 pixels per unit across and 1 down: 2 units across are 20 pixels (off the
+    corner), 2 units down are 2 pixels (on it)."""
+    t = _editable(scale=(10.0, 1.0))
+    _click(t, 10, 10)
+    t.move(12, 10)
+    assert t.hot_corner is None
+    t.move(10, 12)
+    assert t.hot_corner == 0
+    t.move(10, 17)
+    assert t.hot_corner is None
+    _click(t, 30, 30)
+    t.move(20, 23)                                      # the edge passes (20, 20): 3 pixels below it
+    assert t.handles()["insert"] is not None
+    # a press 5 pixels from a corner takes it; 7 pixels from it, it adds one
+    t = _editable()
+    _click(t, 10, 10)
+    _drag(t, (10.5, 10), (10.5, 10.9))                  # held: dragged, not added
+    assert t.points == [pytest.approx((10.0, 10.9))]
+    _click(t, 10.7, 10.9)
+    assert len(t.points) == 2
+    t = _editable(scale=(1.0, 1.0))                     # the nearest of two corners both in reach
+    _click(t, 10, 10); _click(t, 20, 10)
+    t.move(15.5, 10.5)                                  # 5.5 and 4.5 pixels
+    assert t.hot_corner == 1
+    t.move(14.5, 10.5)
+    assert t.hot_corner == 0
+
+
+def test_a_dragged_corner_stays_inside_the_bounds():
+    """The window gives the image's extent: a corner dragged past it stops at it (outside the
+    canvas it could not be taken hold of again); a click outside is where it was clicked."""
+    t = _editable()
+    t.bounds = (5.5, 2.5, 40.5, 30.5)
+    _click(t, 10, 10); _click(t, 30, 10)
+    _drag(t, (30, 10), (60, -20))
+    assert t.points[1] == (40.5, 2.5)
+    _drag(t, (10, 10), (0, 20))
+    assert t.points[0] == (5.5, 20.0)
+    _drag(t, (23, 11.25), (23, 99))                     # a corner out of the edge as well
+    assert t.points[1] == pytest.approx((23.0, 30.5)) and len(t.points) == 3
+    _click(t, 50, 50)
+    assert t.points[-1] == (50.0, 50.0)
+    _drag(t, (60, 60), (61, 70))                        # a new corner placed by dragging
+    assert t.points[-1] == (40.5, 30.5)
+
+
+def test_the_pointer_leaving_the_image_is_on_nothing():
+    t = _triangle(_editable())
+    _click(t, 10, 30)
+    t.move(30, 10)
+    assert t.hot_corner == 1
+    t.leave()
+    assert t.hot_corner is None and t.handles()["hot"] is None
+    (pts, closed), = t.preview()
+    assert pts.shape == (4, 2)                          # no rubber band to where it left
+    t.key("backspace")                                  # the last corner, not the one it was on
+    assert t.points == TRIANGLE
+    t.press(30, 30); t.move(35, 35, down=True)
+    t.leave()                                           # (a held corner stays held, the pointer where it is)
+    assert t.dragging
+    t.release(36, 36)
+    assert t.points[2] == (36.0, 36.0)
+    t = _triangle(_editable())
+    _click(t, 10, 30)
+    t.press(30, 30); t.move(30.1, 30.1, down=True)
+    t.leave()
+    t.key("backspace")                                  # a click still held is done, then the corner
+    assert t.points == [(10.0, 10.0), (30.0, 10.0), (10.0, 30.0)]         # under the pointer goes
+    (pts, closed), = t.preview()
+    assert len(pts) == 4                                # ... and the rubber band runs to the pointer
+    t = RoiTool("rectangle", 1)
+    t.press(2, 3); t.move(5, 6); t.leave()
+    assert t.preview() == [] and not t.finished
+    t.press(5, 6)
+    assert t.done
+
+
+def test_escape_undoes_a_press_that_holds_else_cancels():
+    """Esc while a press holds something puts things back as they were before the press -- a
+    dragged corner at its place, the corner of an edge or the one the press added gone --; with
+    nothing held it cancels the tool."""
+    t = _triangle(_editable())
+    t.press(30, 30)
+    t.move(35, 35, down=True)
+    t.key("escape")
+    assert not t.finished and not t.dragging and t.points == TRIANGLE
+    t.release(35, 35)                                   # (the release finds nothing held)
+    assert t.points == TRIANGLE
+    t.press(20, 10.2); t.move(20, 5, down=True)         # a corner dragged out of an edge
+    assert len(t.points) == 4
+    t.key("escape")
+    assert t.points == TRIANGLE and not t.dragging
+    t.press(50, 50); t.move(55, 55, down=True)          # the corner a press added
+    t.key("escape")
+    assert t.points == TRIANGLE
+    t.press(10, 10)                                     # a click on the first corner, not released yet
+    t.key("escape")
+    t.release(10, 10)
+    assert not t.closed and t.points == TRIANGLE
+    t = _closed_triangle()
+    t.press(20, 10.1); t.move(20, 5, down=True)         # closed: the corner a press on an edge added
+    assert len(t.points) == 4
+    t.key("escape")
+    assert t.points == TRIANGLE and t.closed and not t.finished
+    t.key("escape")
+    assert t.cancelled and not t.dragging and t.handles() is None and t.result is None
+    t = _triangle(_editable())                          # Return with a corner dragged: where it is
+    t.press(30, 30); t.move(35, 35, down=True)
+    t.key("enter")
+    assert t.done and not t.dragging and t.handles() is None
+    t.move(50, 50, down=True); t.double_click(30, 30); t.leave(); t.key("escape")
+    assert t.result["points"] == TRIANGLE[:2] + [(35.0, 35.0)] and not t.dragging and t.hot_corner is None
+    assert not t.cancelled
+
+
+@pytest.mark.parametrize("descriptor,method", [("polygon", "getpts"), ("polygon", "roipoly"),
+                                               ("polygon", "getptsNoDoubleClick"), ("line", "getpts")])
+def test_random_events_keep_the_tool_sound(descriptor, method):
+    """Random presses, moves, releases, double presses and keys -- near the corners and edges
+    and away from them, with and without the button's state, releases missing: nothing raises,
+    and after every event the tool's state holds together."""
+    rng = np.random.default_rng(11)
+    for trial in range(150):
+        t = _editable(descriptor, method, scale=tuple(rng.choice([0.4, 3.0, 10.0, 40.0], 2)))
+        if trial % 3 == 0:
+            t.bounds = (0.5, 2.5, 60.5, 58.5)
+        frozen = None
+        for _ in range(60):
+            if t._pts and rng.random() < 0.6:
+                q = t._pts[int(rng.integers(len(t._pts)))]
+                x, y = q[0] + rng.normal(0, 0.5), q[1] + rng.normal(0, 0.5)
+            else:
+                x, y = rng.uniform(-5, 65, 2)
+            what = rng.choice(["press", "press", "move", "move", "release", "release", "double", "key", "leave"])
+            if what == "press":
+                t.press(x, y, button=int(rng.choice([1, 1, 1, 2])), shift=bool(rng.random() < 0.1))
+            elif what == "move":
+                t.move(x, y, down=[True, False, None][int(rng.integers(3))])
+            elif what == "release":
+                t.release(x, y)
+            elif what == "double":
+                t.double_click(x, y)
+            elif what == "leave":
+                t.leave()
+            else:
+                t.key(str(rng.choice(["backspace", "backspace", "delete", "enter", "escape", "escape", "x"])))
+            n = len(t._pts)
+            assert all(isinstance(c, float) and np.isfinite(c) for q in t._pts for c in q)
+            assert not t.closed or (descriptor == "polygon" and n >= 3)
+            assert t.hot_corner is None or 0 <= t.hot_corner < n
+            g = t._drag
+            if g is not None and g["k"] is None:        # an edge held, not dragged yet: an edge of the open outline
+                assert 0 <= g["edge"] < n - 1 and not t.closed and not g["moved"]
+            assert isinstance(t.hint, str) and t.hint.startswith("Outline closed") == t.closed
+            h = t.handles()
+            assert (h is None) == (t.finished or not n)
+            if h is not None:
+                assert h["points"].shape == (n, 2) and h["hot"] == t.hot_corner
+                assert (h["insert"] is not None) == ((g is not None and g["k"] is None)
+                                                     or (g is None and t._hot is not None and t._hot[0] == "edge"))
+            if n:
+                (pts, closed), = t.preview()
+                on_corner = descriptor == "polygon" and t._hot is not None and t._hot[0] == "node"
+                band = (t._cursor is not None and not t.finished and not t.closed and g is None and not on_corner)
+                assert len(pts) == n + band and np.all(np.isfinite(pts))
+                assert closed == (descriptor == "polygon" and len(pts) > 2)
+            else:
+                assert t.preview() == []
+            if not t.finished and g is None and t._cursor is not None:
+                assert t._hot == t._hit(*t._cursor)     # what is under the pointer is never stale
+            if t.finished:
+                assert not t.dragging and t.hot_corner is None
+                state = (t.done, t.cancelled, list(t._pts), None if t.result is None else list(t.result["points"]))
+                assert frozen is None or state == frozen
+                frozen = state
+                assert not t.done or t.result["points"] == t._pts
+
+
+def test_edited_polygon_drives_draw_roi(rv):  # noqa: F811
+    """What the window passes to draw_roi after the corners were moved: the polygon as it stands."""
+    v = rv
+    ops.new_roi(v)
+    t = _editable(scale=(40.0, 40.0))
+    for p in ((1.5, 1.5), (2.5, 1.5), (2.5, 2.5), (1.5, 2.5)):
+        _click(t, *p)                                   # around pixel (row 2, column 2)
+    _drag(t, (2.5, 2.5), (4.5, 3.5))                    # ... its corner pulled out to (4.5, 3.5)
+    t.key("return")
+    assert draw.draw_roi(v, t.descriptor, t.sgn, **t.result)
+    edited = vox(v)
+    ops.new_roi(v)
+    plain = RoiTool("polygon", 1)
+    for p in ((1.5, 1.5), (2.5, 1.5), (4.5, 3.5), (1.5, 2.5)):
+        plain.press(*p)
+    plain.key("return")
+    draw.draw_roi(v, plain.descriptor, plain.sgn, **plain.result)
+    assert edited == vox(v) and (2, 2, 2) in edited and len(edited) > 1
+
+
 def test_flat_mask_space_rounds_the_xform_as_matlab(monkeypatch):
     """getNewSpaceOverlay.m:30-31 rounds the base-to-scan xform to the 7th decimal with MATLAB's
     round, halves away from zero: translations of 2.5e-7, 0.5e-7 and -4.5e-7 become 3e-7, 1e-7

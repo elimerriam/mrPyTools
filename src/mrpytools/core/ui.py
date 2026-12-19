@@ -701,10 +701,11 @@ class UserInterface:
 
     def get_points(self, view, prompt="", *, default=None):
         """MATLAB's ``getpts`` on the view's main image: the points the user clicks -- a click adds
-        a point, a double click ends (adding no further point), Backspace removes the last one,
-        Esc cancels -- as an n x 2 array of axes coordinates (x = column, y = row of the
-        displayed image, pixel centres at integers), or None if cancelled. Without a GUI
-        ``default``."""
+        a point, a double click ends (adding no further point), Backspace removes the last one
+        (in the window: the one under the pointer first, and a point can be dragged until the
+        picking ends -- roi/tools.py, "Editing"), Esc cancels -- as an n x 2 array of axes
+        coordinates (x = column, y = row of the displayed image, pixel centres at integers), or
+        None if cancelled. Without a GUI ``default``."""
         self._record("get_points", prompt, default=default)
         if default is None:
             return None

@@ -12,23 +12,27 @@ notes/08_prf_model_comparison.md (pRF model comparison), notes/01–04 (specs ex
 MATLAB source), docs/gui_mockup.html (interactive replica of the MATLAB window), and
 notes/handoff_history.md (what each session did: this file's history).
 
-Last updated: 2026-12-16, session 21: **a second design review, its restructurings, and the
-cross-validated pRF mode with its comparison tool** (his choice: review first, then model
-comparison). Two independent reviews (notes/09_design_review_2.md); his picks: pRF's fitting
-engine extracted (analysis/prf/pool.py), the record design for cross-validation
-(analysis/prf/signature.py, fields.py, core/provenance.py), guard-rail tests
-(tests/test_layering.py, tests/test_mlab_rule.py) with the drifted MATLAB-helper copies replaced.
-Then **pRFGUI's crossval box is the port's cross-validated mode** (rows crossvalFolds, 4, and
-crossvalFullFit, on; each scan's d.crossValidation; overlays cvR2, cvr; `matlab=True` ignores the
-box as MATLAB) and **tools/prf_compare_cv.py** compares two such analyses (voxels selected by a
-third, per-ROI dcvR2 with notes/08's tests and caveats, random effects across subjects, a dcvR2
-map) -- each step reviewed independently and fixed (docs/differences/prf.md; README). Also:
-docs/differences.md split by subsystem into docs/differences/ (his yes); this file's history in
-notes/handoff_history.md and the open items' full text in notes/open_items_detail.md (his yes:
-363 KB -> 124 KB). His session-20b re-run (2026-12-15 15:58): 102 of 102; his answer: a constant
-scaled model's r2 = 0 stays. Sandbox: 27 parts, 5002 passed. **Next for him: Open items (m)** --
-his Mac runs, then his first real model comparison on lV1/rV1. Earlier status paragraphs, every
-"What session N did" and the notes of sessions 1-10: **notes/handoff_history.md**.
+Last updated: 2026-12-19, session 22: **the polygon and line ROI tools' corners can be edited
+until the ROI is accepted** (his request: "the ability to move the nodes around before hitting
+'return' to accept the ROI boundary"). On the 2-D image (volume slices, flat maps) a click does
+what getpts does and a drag edits: a dragged corner moves, a dragged edge gives a new corner,
+Backspace removes the corner under the pointer, a click on a polygon's first corner closes the
+outline (Backspace opens it again), Esc during a drag puts the corner back, Return accepts. The
+outline has square handles and a dark surround; Calculate Distance's points can be dragged too
+(its clicks stay getpts' points); **the roiPolygonMethod preference, until now kept for MATLAB
+alone, says what ends a polygon** (getpts, the default: as before; roipoly: a double click closes
+the outline, Return applies; getptsNoDoubleClick: only Return). The state machine is Qt-free
+(roi/tools.py, "Editing"; tests/test_roi_tools.py), gui/imageview.py gives it Qt's own mouse
+moves and draws the handles; three independent reviews (two of the first version, one of its
+rewrite), their bugs fixed (what was left as it is: notes/handoff_history.md, "What session 22
+did"); docs/differences/general.md (the drawROI rows), tutorials 4 and 7, Edit > Preferences'
+help. Sandbox: twenty parts, 4564 passed, 513 skipped (no data folder
+connected), and the window's tool code under a fake Qt (tools/sandbox_gl/fakeqt.py, new) --
+**the GUI itself has not run: next for him, Open items (n)** (the GUI tests on his Mac, a
+click-through, and which further ROI-drawing functions he wants: Development candidates 0a).
+Still open from session 21: Open items (m), his cross-validated model comparison. Earlier status
+paragraphs, every "What session N did" and the notes of sessions 1-10:
+**notes/handoff_history.md**.
 
 ## Start here (a fresh session)
 
@@ -102,6 +106,7 @@ his Mac runs, then his first real model comparison on lV1/rV1. Earlier status pa
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-19 (session 22, the ROI tools' editable corners): all twenty parts pass, **4564 passed**, 513 skipped -- **no data folder connected** (only the repository and the MATLAB sources of mrTools: the skips are the data sets', scipy's, PySide6's, the four missing references' and the opt-in ones'; the change touches no code that reads the data). fsync slow again: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py; the parts one after the other (a-d in parallel with another part ran past the limit twice, alone 45 s).
    On 2026-12-16 (session 21, the end: the second design review's restructurings, the cross-validated pRF mode and tools/prf_compare_cv.py): all pass, 27 parts, **5002 passed**, 39 skipped (the same reasons as the next line's), all 32 references compared, = manifest -- prf2 now takes ~112 s and prf4 ~110 s (the CV tests): split them if they near the limit. Earlier the same day, after the restructurings: all pass with **all five data sets connected**, as 27 parts (the 26 above, `al` counted apart): 4968 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle, three glmv2plots cases MATLAB failed), 0 deselected (2.5 GB free: the 1.2 GB copy ran); all 32 MATLAB / AFNI references present compared, = manifest. Runner used: two parts per shell call, each with its own TMPDIR, logs outside it (a 20-line script in that session's outputs folder; `PYTEST_ADDOPTS=-rs`, not `-rs -q`: with the script's own -q, pytest drops its summary line).
    On 2026-12-10/11 (session 20, the public-repository scrub): all pass with **all five data sets connected**, as the 26 parts above: 4858 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle), 1 deselected (the 1.2 GB copy: 0.85 GB free); all 32 MATLAB / AFNI references present compared, = manifest. fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
    On 2026-12-09 (session 19, tutorials 6-7 and the pRF fixes): all twenty parts pass, 4463 passed, 422 skipped (the 7T retinotopy session connected: prffit, prf, hrflib and afniprf6 compared; the other data folders not). fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
@@ -174,7 +179,7 @@ his Mac runs, then his first real model comparison on lV1/rV1. Earlier status pa
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView, mrInit | done, validated (phase1_check: every probe matches) |
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | done, validated (phase2_check: 14 renders, 0 pixels beyond tolerance) |
 | 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. With session 8's menus, plot windows and 3-D windows, the 72 tests of tests/test_gui.py pass on the work Mac (2026-11-27). Session 9: the main window's 3-D views on the scene renderer (gui/sceneview.py, also under the viewers and the 3D Viewer) and the plugin panel; tests/test_gui.py had 97 tests, all passing on the work Mac (2026-11-28). Session 10 (GLM_v2): 114 tests, all passing on the work Mac (2026-11-29). Session 11 (the menu round: New Window, File > Print..., the graph windows' File menu, Edit Stimfile, View in mlrVol, the ROI menu's and File/Edit items' dialogs; then the dialog gaps' round 1: Concatenate's projectOutMeanVector, makeFlat's 3-D viewer): 159 tests -- his run of 2026-11-30 after the Interrogate Overlay fix (d921b97): 155 passed, the other 4 were the tests' assumptions (fixed in 9360da3; his re-run the same afternoon passed them: his pytest cache lists no GUI failure); **the check by hand of sessions 8 to 11 is pending** (Open items 1, 2 and 4) |
-| 4 — ROIs | written and in daily GUI use; Qt-free parts tested; ROI > Convert (cortical depth, coordinates), ROI > Show > Set Group, File > ROI > Load from volume directory / Import (session 11: roimenu_check and filemenu_check pass, 2026-11-29/30); phase4_check **never run** |
+| 4 — ROIs | written and in daily GUI use; Qt-free parts tested; ROI > Convert (cortical depth, coordinates), ROI > Show > Set Group, File > ROI > Load from volume directory / Import (session 11: roimenu_check and filemenu_check pass, 2026-11-29/30); phase4_check **never run**. **Since session 22 (2026-12-19) the polygon and line tools' corners are handles until the ROI is accepted** (drag a corner, drag an edge for a new one, Backspace, the first corner closes, Return accepts; roiPolygonMethod says what ends a polygon; roi/tools.py "Editing", docs/differences/general.md): sandbox tests pass, **his GUI tests and click-through pending** (Open items (n)) |
 | 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8: GUI tests pass, check by hand pending); several surfaces drawn together, with transparency, and surface contours on volume slices (session 9); makeFlat's 3-D viewer (mrFlatViewer for a start point and radius, session 11 part 2; flatviewer_check passes, 2026-11-30); phase5_check **never run** |
 | 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries (its projectOutMeanVector filter and projectionAnal since session 11 part 2; projection_check passes, 2026-11-30, the warped case bit for bit since warpAffine3's edge move), motion compensation (~1e-13); GLM_v2's glmAnalysis (session 10: Analysis > GLM analysis (v2) -- double-gamma, boxcar and deconvolution HRFs, OLS, T and F tests, FDR/FWE; Recompute; validated end to end against MATLAB, glmv2_check 2026-11-29); Apply MotionComp Transforms (session 10); background with Cancel for corAnal, event-related, GLM, GLM_v2, timeSeriesStats, spike detection, Apply MotionComp Transforms |
 | interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot; GLM_v2's glmPlot, roisConfidenceInterval, roiBaseOverlayPlot, findMaxRoi, getMaxRoiHrf, roiHistogram, computeTemporalSNR, computeImageSNR, getOverlayFromGlmAnalysis, dummy (session 10; validated against MATLAB 2026-11-29: glmv2_check section F, glmv2plots_check); projectOutMeanVectorPlot (session 11 part 2) |
@@ -201,6 +206,30 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
 
 **Runs on his Mac** (venv active, in the repository's folder):
 
+- (n) **Session 22 -- the ROI polygon and line tools' editable corners** (2026-12-19;
+  docs/differences/general.md, the three drawROI rows from "drawROI 'polygon' and 'line' take
+  their points with getpts"; the rules: roi/tools.py's module docstring, "Editing"). None of it
+  has run in a real window. First the GUI tests (three new ones at the end of the file -- on the
+  tool through the window, on Qt's own mouse events, on the preference --; the two Calculate
+  Distance tests and the rectangle test changed: a release after each double click or before
+  Esc; don't move the mouse over the window during the run), then the others:
+  ```
+  python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui22.xml
+  ```
+  ```
+  python -m pytest -m "not gui" -rs --junitxml=validation/out/session22.xml
+  ```
+  Then the click-through, in a window opened `--read-only` on any session (an ROI lives in the
+  view: nothing is written unless he saves it): the fifteen steps in
+  notes/open_items_detail.md, item (n) -- ROI > Create > Polygon, the handles and their feel
+  (6 pixels to take a corner, 4 an edge, 5 make a drag), the first corner, Backspace, Esc during
+  a drag, Return; a double click; ROI > Create > Line and Plots > Calculate Distance; a flat map
+  with a bright overlay; Edit > Preferences' roiPolygonMethod. **Check first what his
+  ~/.mrDefaults.mat says for roiPolygonMethod** (Edit > Preferences shows it): the tool now
+  follows it, so with 'roipoly' or 'getptsNoDoubleClick' set for MATLAB a double click no longer
+  finishes a polygon here. **His calls, open to veto** (below). **Then: which further
+  ROI-drawing functions he wants** (he asked to "improve the ROI drawing capabilities ... and add
+  some functionality", naming the node moving as an example: Development candidates 0a).
 - (m) **Session 21** -- the second design review's restructurings and the cross-validated pRF
   mode with its comparison tool (notes/09; docs/differences/prf.md, "Cross-validation: crossval is
   the port's cross-validated mode"; README, "pRF model comparison: comparing two cross-validated
@@ -287,7 +316,22 @@ writes, the real sessions only with `--read-only`):
 | 0 (4) | mrAlign (`python -m mrpytools.align` on copies in a new folder) |
 | 1, 2, 4 | the menu round (17 steps), GLM_v2 (8 steps), sessions 8-9 (26 steps) |
 
-**His calls, open to veto** (each listed where it was made): session 21's (notes/09: pRF's
+**His calls, open to veto** (each listed where it was made): **session 22's** (the ROI tools'
+editing, made by the main session: (1) a click does what getpts does and a drag edits -- so an
+edge takes a new corner by a drag, not by a click, while the outline is drawn (a click there adds
+at the end, as before), and by a click once it is closed; (2) a polygon's corners cannot be
+clicked closer than 6 screen pixels to one another (a click there takes the corner: drag a new
+one in); (3) a click on the first corner closes the outline, Backspace away from the corners
+opens it; (4) roiPolygonMethod decides what ends a polygon, as in MATLAB -- his MATLAB setting
+applies here; (5) getpts' double click ends at the release unless the corner under it is
+dragged, and a polygon's only where its first click put a corner on free ground, was on the last
+corner or closed the outline; (6) Backspace takes the corner under the pointer before the last
+one; (7) Esc while a press holds something undoes that press instead of cancelling; (8) the
+line tool and Calculate Distance's picking are editable too, their clicks unchanged; (9) dragged
+corners stay on the image; (10) the look: white outline with a dark surround -- on every tool's
+feedback and Calculate Distance's line --, white square handles, yellow for the one held or
+under the pointer; a cross cursor during every tool, a hand on a corner; (11) the thresholds 6 /
+4 / 5 pixels); session 21's (notes/09: pRF's
 provenance records per scan in d, flat, warn-only; the record's field names; the cross-validated
 mode's design -- the full fit on by default, cvR2's range [-1 1] with clip [0 1], explicit folds as
 a matrix and flat lists refused, a followed plan written into the params, crossval ignored with
@@ -416,6 +460,28 @@ manifest).
 
 ### Development candidates (roughly in the order they'd pay off)
 
+0a. **ROI drawing: what next** (his request of 2026-12-19: "improve the ROI drawing capabilities
+   ... and add some functionality"; the node moving he named is built, session 22 -- ask him
+   which of these, after his click-through of Open items (n)). On the same state machine
+   (roi/tools.py; each small): the whole polygon dragged (a drag inside a closed outline) and
+   arrow keys nudging the corner under the pointer; a freehand (lasso) tool whose trace becomes
+   an editable outline; the pixels the outline would take shown as it is edited (a translucent
+   fill) with their count in the status bar; an ellipse / circle tool, the rectangle with
+   handles. Larger: **zoom and pan of the 2-D image** (the wheel, a drag with Space) -- there
+   is none (as in mrLoadRet), on a flat map a screen pixel is half an image pixel and a
+   polygon's corners cannot be clicked closer than 6 pixels; a brush / eraser of a chosen radius;
+   the surface polygon's vertices dragged (its paths recomputed; a drag turns the surface now, so
+   it needs a modifier or its own mode) and a path preview to the vertex under the pointer; an
+   existing ROI's outline on the slice opened again as a polygon; borders shared between ROIs
+   (an option to leave out voxels other ROIs hold, or corners snapping to another ROI's outline:
+   V1 / V2 / V3); a polygon interpolated between two slices; more than one level of Undo
+   (MATLAB's is one). Left from the session's reviews, small: the 5-pixel drag threshold on a
+   trackpad is a guess (Qt's own is 10; his feel decides); a corner clicked in the margin beside
+   the image jumps to its border when first dragged; getpts' shift-click on a corner applies
+   the polygon (drawing programs use shift-drag); `double_click(None, None)` raises where the
+   old tool ignored its arguments; no mutation run of tests/test_roi_tools.py after the last
+   rule changes; the GUI tests cover the Leave wiring and the right button only through
+   `_tool_pointer`.
 0. **pRF (v2): more speed, then model comparison** (session 13's review ranked these after what
    it did). **Session 21 (2026-12-16) built the model comparison's tools**: the cross-validated
    mode (pRFGUI's crossval box) and tools/prf_compare_cv.py -- next: his runs on real data (Open
@@ -1184,7 +1250,15 @@ recorded ones.
   reaches the GPU. `timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_render.py` is the
   smoke test. It checks rendering and a drawer's logic, not Qt (widgets, events, focus, styles):
   those run only on the Mac. Agents in session 9 also built throwaway fake-PySide6 harnesses for
-  the panel's logic (/tmp; not kept).
+  the panel's logic (/tmp; not kept). **Since session 22 one is kept: tools/sandbox_gl/fakeqt.py**
+  -- a permissive fake PySide6 (every Qt name a dummy class, working signals) under which
+  gui/mainwindow.py imports and its methods run on a bare `MainWindow.__new__(MainWindow)` with a
+  real offscreen ImageView; tools/sandbox_gl/example_roi_tool.py drives the polygon tool that
+  way (`timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_roi_tool.py out.png` also
+  saves the canvas: the outline with its handles). Mirroring a new GUI test's steps and
+  assertions in such a script, on several image shapes and canvas sizes, caught wrong
+  assumptions of the tests before his run (one xvfb-run at a time: two in parallel failed, and a
+  large canvas makes every `canvas.update()` slow on Mesa).
 - Tests must not assume a path stored in a session is missing (a surface's coordMap.path exists
   on the Mac but not in the sandbox) or depend on which preferences file is present.
 - `copy.copy` on a MatStruct shares the field dict (it uses __slots__): use `.copy(deep=False)`.

@@ -7,6 +7,73 @@ its commands and its click-through checklist. The data are named by their roles 
 placeholders (`<example session>`, ...): the real paths are in HANDOFF.local.md (not in
 git). New items are written into HANDOFF.md; finished ones may be moved here.
 
+## Item (n): session 22, the ROI polygon and line tools' editable corners (2026-12-19)
+
+Nothing of it has run in a real window: the sandbox ran the Qt-free state machine
+(tests/test_roi_tools.py), the window's tool code under a fake Qt with a real offscreen image
+view (tools/sandbox_gl/fakeqt.py, example_roi_tool.py), and the new GUI tests' steps mirrored
+that way on nineteen image shapes and canvas sizes.
+
+(a) The GUI tests, the whole file (venv active, in the repository's folder; keep the mouse off
+the window meanwhile):
+```
+python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui22.xml
+```
+New: test_polygon_corners_are_edited_before_the_polygon_is_accepted (the tool through the
+window: handles, cursors, the status bar, Backspace, the first corner, Return, the ROI's voxels),
+test_polygon_tool_on_real_mouse_events (Qt's own events on the canvas: clicks, a drag, a double
+click that drags, a double click that ends), test_polygon_tool_follows_the_roipolygonmethod_preference.
+Changed: test_calculate_distance_picks_points_on_the_flat and
+test_calculate_distance_busy_cursor_covers_the_computation_only (a release after the double
+click, which now ends the picking; a guard timer so that they cannot wait for ever),
+test_draw_roi_rectangle_polygon_and_undo (a release before Esc). The three new ones stop with
+"the image is too small on the screen for this test" if the tseries volume is shown smaller than
+12 pixels per fifth of its width or height: widen the window's default then.
+
+(b) The other tests:
+```
+python -m pytest -m "not gui" -rs --junitxml=validation/out/session22.xml
+```
+
+(c) The click-through, in a window opened read-only (`python -m mrpytools.gui <example session>
+--read-only`: an ROI lives in the view, nothing is written unless it is saved):
+1. A volume base, an overlay shown. **ROI > Create > Polygon**, a name; click five or six
+   corners: a white outline with a dark edge, a white square on each corner, the outline running
+   on to the pointer; the status bar says the clicks and keys.
+2. The pointer on a corner: the square grows and turns yellow, the cursor is a hand, the outline
+   no longer runs to the pointer. Drag it; let go.
+3. The pointer on an edge: a fainter yellow square. Drag from there: a new corner comes out of
+   the edge. A click on an edge instead adds a corner at the end (the outline shows it before
+   the click), as a click anywhere does.
+4. Backspace with the pointer on a corner removes that corner; away from the corners, the last.
+5. Esc while a corner is dragged puts it back; Esc with nothing held cancels the drawing.
+6. A click on the first corner: the outline closes and stays (the status bar says so). Clicks
+   away from it add nothing, a click on an edge adds a corner, corners still drag. Backspace
+   away from the corners opens it again.
+7. Return: the ROI takes the pixels inside. **ROI > Undo** takes them back.
+8. Again, ending with a double click where the last corner goes: the polygon is applied (with
+   roiPolygonMethod 'getpts'). And: place a corner and at once press on it again and drag -- it
+   only moves. A double click on an older corner or on an edge applies nothing.
+9. A right-click adds a last corner and applies; a corner dragged past the image's border stops
+   at it.
+10. The feel of the distances with his mouse and with the trackpad: 6 pixels to take a corner, 4
+    an edge, 5 make a drag (roi/tools.py PICK_PX, EDGE_PX, CLICK_PX). A polygon's corners cannot
+    be clicked closer than 6 pixels to one another: press farther away and drag the new one in.
+11. A flat map with a bright overlay: the outline shows on it; the same gestures.
+12. The window resized in the middle of a drawing: the corners are still taken where they are
+    drawn.
+13. **Edit > Preferences**, roiPolygonMethod (its help text): 'roipoly' -- a double click closes
+    the outline, Return or a double click away from it applies --; 'getptsNoDoubleClick' -- only
+    Return applies. The preference is saved into ~/.mrDefaults.mat, which MATLAB reads too: put
+    it back to what it was.
+14. **ROI > Create > Line**: every click a point, also back on an older point; a point dragged;
+    a point dragged out of a segment; a double click ends. **Plots > Calculate Distance** on a
+    flat: the same picking, the distances as before; the status bar's prompt names the keys.
+15. A surface base: the polygon tool as before (vertices, the click inside to finish).
+
+(d) What to tell: anything that feels wrong in (c) -- the calls made without him are listed in
+HANDOFF.md, "His calls, open to veto" --, and which of Development candidates 0a he wants next.
+
 ## Awaiting the user (as of the end of session 21)
 
 
