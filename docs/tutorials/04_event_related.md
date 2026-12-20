@@ -385,9 +385,10 @@ name (type `visual`), a colour and notes. Then click the corners of the region o
 press Return to finish the polygon (Esc cancels; with the default roiPolygonMethod preference a
 double-click on the last corner finishes it too). Until then its corners can be changed: drag one
 to move it, drag an edge to pull a new corner out of it, and Backspace removes the corner under
-the pointer (or else the last one). A small region is easier to outline on a larger image: the
-mouse wheel, a pinch on the trackpad and **View > Zoom In** zoom in, also while a polygon is
-being drawn; a two-finger scroll, or a drag with Space held, moves the zoomed image, and
+the pointer (or else the last one). A small region is easier to outline on a larger image: a
+pinch on the trackpad, the wheel of a mouse and **View > Zoom In** zoom in, also while a polygon
+is being drawn (a Magic Mouse scrolls as a trackpad does: hold Command to zoom with it); a
+two-finger scroll, or a drag with Space held, moves the zoomed image, and
 **View > Zoom to Fit** shows all of it again. A polygon covers the voxels of the slice you drew
 it on: to add the same region on other slices, go to the next slice and use
 **ROI > Add > Polygon**. (**ROI > Create > Rectangle** and the other tools work the same way.)

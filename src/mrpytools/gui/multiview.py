@@ -21,6 +21,7 @@ from vispy.visuals.transforms import STTransform  # noqa: E402
 
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
+from .cameras import ImageCamera  # noqa: E402
 from .multiaxis import PANEL_LAYOUT  # noqa: E402
 from .sceneview import SceneDrawer, _Canvas  # noqa: E402
 
@@ -72,9 +73,7 @@ class MultiView(QtWidgets.QWidget):
             for key, (r, c) in PANEL_LAYOUT.items():
                 self._views[key] = self._grid.add_view(row=r, col=c)
             for k in (1, 2, 3):
-                cam = scene.PanZoomCamera(aspect=1, flip=(False, True, False))
-                cam.interactive = False
-                self._views[k].camera = cam
+                self._views[k].camera = ImageCamera()    # (not interactive; no key resets it: gui/cameras.py)
         else:
             self._views["3d"] = self._grid.add_view(row=0, col=0)
         # the 3-D panel: its own camera, interactive only where the scene's camera is (rotate3d

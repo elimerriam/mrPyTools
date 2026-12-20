@@ -385,6 +385,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView.clicked.connect(self._mouse_clicked)
         self.imageView.pointer.connect(self._tool_pointer)
         self.imageView.view_changed.connect(self._view_changed)
+        self.imageView.scroll_unused.connect(lambda: self.show_message(
+            "Zoom: a pinch, a scroll with Command held, or View > Zoom In (a scroll moves the zoomed image)", 5000))
         self.imageView.surface_pointer.connect(self._surface_pointer)
         self.imageView.multi_pixel.connect(self._multi_moved)
         self.imageView.multi_clicked.connect(self._multi_clicked)
@@ -1092,8 +1094,13 @@ class MainWindow(QtWidgets.QMainWindow):
         """Space pressed or released (the application's key filter). Held while the pointer is
         over this window's 2-D image, it makes a drag with the left button move the zoomed image
         (gui/imageview.py ``set_pan_key``): the key is used up (True) -- not while a text is
-        typed, a dialog is up, another window is the active one or nothing can be zoomed, where
-        Space stays what it is."""
+        typed, a dialog or a popup is up, another window is the active one or nothing can be
+        zoomed, where Space stays what it is; nor a key that was pressed elsewhere and is still
+        held when the pointer comes over the image (its repeats: whoever got the press gets
+        them). The state waits for the key's release, seen here whatever has the keyboard; a
+        release that never arrives (a menu's own loop took it) leaves the hand over the image
+        until Space is tapped once -- that press counts as held, its release ends it -- or the
+        window is left (changeEvent)."""
         image = self.imageView
         if event.type() == QtCore.QEvent.Type.KeyRelease:
             if not image.pan_key or event.isAutoRepeat():
@@ -1102,11 +1109,14 @@ class MainWindow(QtWidgets.QMainWindow):
             return True
         if image.pan_key:                         # (held: its repeats)
             return True
+        if event.isAutoRepeat():
+            return False
         fw = QtWidgets.QApplication.focusWidget()
         typing = isinstance(fw, (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
                                  QtWidgets.QAbstractSpinBox))
         if (typing or event.modifiers() or not self.isActiveWindow()
                 or QtWidgets.QApplication.activeModalWidget() is not None
+                or QtWidgets.QApplication.activePopupWidget() is not None
                 or not image.can_zoom() or not image.pointer_inside()):
             return False
         image.set_pan_key(True)
@@ -1562,12 +1572,15 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             aspect = image_aspect(self.v, base_num, out.sliceIndex, out.rotate)
             from ..core.prefs import get_pref
-            # (the zoom stays while the same base is shown in the same orientation)
+            # (the zoom stays while the same base is shown in the same orientation: its number and
+            #  its name -- a base removed gives its number to the next)
             self.imageView.show_image(out.img, out.roi, aspect, labels=bool(view_get(self.v, "labelROIs")),
                                       roi_names=view_get(self.v, "roiNames"),
                                       line_width=float(get_pref("roiContourWidth") or 1),
                                       contours=out.get("surfaceContours"),
-                                      view_key=(_first(base_num, -1), int(out.sliceIndex)))
+                                      view_key=(_first(base_num, -1), str(view_get(self.v, "baseName", base_num)),
+                                                int(out.sliceIndex)))
+            self._zoom_said = self.imageView.zoom       # (another image is shown fitted, without a word)
             if marks is not None:
                 self.imageView.set_marks(marks)
         # the colour bar MATLAB's figure ends up showing (render/display.py)

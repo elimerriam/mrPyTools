@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from mrpytools.gui.viewport import (FIT_MARGIN, ZOOM_AT_LEAST, ZOOM_FEWEST_PIXELS, ZOOM_STEP, Viewport)
+from mrpytools.gui.viewport import FIT_MARGIN, ZOOM_FEWEST_PIXELS, ZOOM_STEP, Viewport
 
 # (rows, columns), the pixels' aspect (sx, sy), the canvas' (width, height)
 GEOMETRIES = [((60, 80), (1.0, 1.0), (480, 360)), ((168, 54), (1.0, 1.0), (892, 670)),
@@ -61,6 +61,7 @@ def test_fitted_is_what_set_range_showed(shape, aspect, canvas):
 
 def test_no_canvas_yet():
     v = Viewport()
+    assert v.zoom == 1.0 and not v.fit() and v.zoom_max() == 1.0    # (nothing shown yet)
     assert v.show((60, 80)) and v.rect() is None and v.unit() is None and v.scene_xy((1, 1)) is None
     assert v.room() == (0.0, 0.0) and not v.pan(5, 5)
     assert v.zoom_by(2.0, (10, 10)) and v.zoom == 2.0 and v.center == (40.0, 30.0)   # about the middle
@@ -78,10 +79,9 @@ def test_zoom_keeps_the_point_under_the_pointer(shape, aspect, canvas):
     pos = (0.4 * canvas[0], 0.45 * canvas[1])
     assert v.zoom_by(ZOOM_STEP, pos) and v.zoom == ZOOM_STEP
     assert v.unit() == pytest.approx(v.fit_unit() / ZOOM_STEP)
-    while not all(not s for s in spans(v)) and v.zoom_by(ZOOM_STEP, pos):
+    while any(spans(v)) and v.zoom_by(ZOOM_STEP, pos):
         pass
-    if any(spans(v)):
-        pytest.skip("this image cannot be moved both ways at its largest zoom")
+    assert not any(spans(v))                                        # (smaller than the image both ways)
     for _ in range(3):
         before = v.scene_xy(pos)
         if not v.zoom_by(ZOOM_STEP, pos):
@@ -95,16 +95,14 @@ def test_zoom_keeps_the_point_under_the_pointer(shape, aspect, canvas):
 
 
 def test_zoom_limits_and_steps():
-    v = viewport((60, 80))
-    assert v.zoom_max() == max(ZOOM_AT_LEAST, 60 / ZOOM_FEWEST_PIXELS) == 7.5
-    assert viewport((16, 300)).zoom_max() == ZOOM_AT_LEAST          # never less than that
-    assert viewport((361, 400)).zoom_max() == 361 / ZOOM_FEWEST_PIXELS
+    assert (ZOOM_FEWEST_PIXELS, ZOOM_STEP) == (8, 1.25)             # (what the documentation says)
+    v = viewport((60, 80))                                          # on a canvas of 480 x 360: the height fits
+    assert v.zoom_max() == pytest.approx(60.2 / 8)                  # ... 60 pixels and the margins; 8 are left
     n = 0
     while v.zoom_by(ZOOM_STEP):
         n += 1
-    assert v.zoom == 7.5 and n == 10 and not v.zoom_by(1.01)        # 1.25 ** 9 < 7.5 < 1.25 ** 10
-    r = v.rect()
-    assert min(r[2] / 1.0, r[3] / 1.0) == pytest.approx(60.2 / 7.5)     # 8 pixels of the smaller side
+    assert v.zoom == v.zoom_max() and n == 10 and not v.zoom_by(1.01)    # 1.25 ** 9 < 7.525 < 1.25 ** 10
+    assert v.rect()[2:] == pytest.approx((8.0 * 480 / 360, 8.0))
     assert v.fit() and v.zoom == 1.0 and not v.fit()
     # a notch in and a notch out is the fitted image, exactly (and whatever the rounding)
     assert v.zoom_by(ZOOM_STEP) and v.zoom_by(1 / ZOOM_STEP) and v.zoom == 1.0
@@ -113,6 +111,95 @@ def test_zoom_limits_and_steps():
     for bad in (0, -2, float("nan"), float("inf")):
         assert not v.zoom_by(bad) and v.zoom == 1.0
     assert v.zoom_by(1e6) and v.zoom == v.zoom_max() and v.zoom_by(1e-6) and v.zoom == 1.0
+
+
+@pytest.mark.parametrize("shape, aspect, canvas", GEOMETRIES + [
+    ((30, 600), (1.0, 1.0), (892, 670)), ((600, 30), (1.0, 1.0), (892, 670)), ((54, 204), (2.4, 1.0), (892, 670)),
+    ((204, 54), (0.6, 1.0), (892, 670)), ((80, 60), (1.0, 1.0), (360, 480)), ((6, 300), (1.0, 1.0), (480, 360))])
+def test_the_closest_view_shows_eight_pixels_along_the_canvas_smaller_side(shape, aspect, canvas):
+    """Whatever the image's shape and its pixels' aspect: as many across or down, more the other
+    way -- so every image with more pixels than that can be moved both ways there."""
+    v = viewport(shape, aspect, canvas)
+    assert v.zoom_by(1e9) and v.zoom == v.zoom_max() > 1
+    x, y, vw, vh = v.rect()
+    across, down = vw / aspect[0], vh / aspect[1]                   # the image's pixels in view
+    assert min(across, down) == pytest.approx(8.0) and sound(v)
+    for k, n in ((0, shape[1]), (1, shape[0])):
+        assert (v.room()[k] > 0) == (n > (across, down)[k])
+
+
+def test_zoom_limit_follows_the_canvas_proportions():
+    assert viewport((80, 60), canvas=(360, 480)).zoom_max() == pytest.approx(60.2 / 8)     # columns the smaller side
+    assert viewport((60, 80), canvas=(200, 1000)).zoom_max() == pytest.approx(80.2 / 8)    # the width fits there
+    assert viewport((60, 80), canvas=(960, 720)).zoom_max() == pytest.approx(60.2 / 8)     # not the canvas' size
+    assert viewport((361, 400), canvas=(892, 670)).zoom_max() == pytest.approx(361.2 / 8)
+    # an image of fewer pixels than that both ways cannot be zoomed (the blank shown without a base)
+    for shape in ((2, 2), (7, 7), (1, 1), (5, 7)):
+        v = viewport(shape, canvas=(360, 360))
+        assert v.zoom_max() == 1.0 and not v.zoom_by(2.0) and v.zoom == 1.0
+    assert viewport((8, 8)).zoom_max() == pytest.approx(8.2 / 8)    # (its margins are in the fitted view)
+    assert viewport((5, 300), canvas=(360, 360)).zoom_max() == pytest.approx(300.2 / 8)    # a strip: along it
+    # without a canvas: by the image's smaller side
+    v = Viewport()
+    v.show((60, 80))
+    assert v.zoom_max() == 7.5
+    v.show((300, 16))
+    assert v.zoom_max() == 2.0
+    v.show((4, 4))
+    assert v.zoom_max() == 1.0
+    # a canvas of other proportions takes a zoom beyond its limit back
+    v = viewport((60, 80), canvas=(200, 1000))
+    v.zoom_by(1e9, (10, 10))
+    assert v.zoom == pytest.approx(80.2 / 8)
+    v.resize((480, 360))
+    assert v.zoom == v.zoom_max() == pytest.approx(60.2 / 8) and sound(v)
+
+
+def test_no_size_along_one_side_is_no_size():
+    v = viewport((60, 80))
+    v.zoom_by(2.0)
+    for size in ((1, 300), (300, 1), (0, 0)):
+        v.resize(size)
+        assert v.rect() is None and v.unit() is None and v.room() == (0.0, 0.0)
+        assert not v.pan(5, 5) and v.zoom == 2.0                    # zoomed, but nothing to move on
+    v.resize((300, 2))
+    assert v.rect() is not None
+
+
+def test_fit_from_a_moved_view_is_the_fitted_view():
+    v = viewport((60, 80), canvas=(500, 300))
+    fitted = v.rect()
+    assert v.zoom_by(5.0, (20, 30)) and v.pan(-300, -200) and v.rect() != fitted
+    assert v.fit() and v.rect() == pytest.approx(fitted, abs=1e-9)
+    assert v.center == pytest.approx((40.0, 30.0), abs=1e-9)
+
+
+def test_bad_numbers_leave_a_zoomed_view():
+    v = viewport((60, 80))
+    v.zoom_by(3.0, (100, 100))
+    zoom, centre = v.zoom, v.center
+    for bad in (0, -2, float("nan"), float("inf"), float("-inf")):
+        assert not v.zoom_by(bad) and not v.zoom_by(bad, (10, 10))
+        assert (v.zoom, v.center) == (zoom, centre)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert not v.pan(bad, 0) and not v.pan(3, bad) and v.center == centre
+    assert v.zoom_by(1.5, (float("nan"), 10)) and v.center == pytest.approx(centre)    # (about the middle then)
+    assert all(np.isfinite(v.rect()))
+    v.show((60, 80), (float("nan"), -1.0))                          # an aspect that is none: square pixels
+    assert v.aspect == (1.0, 1.0) and v.extent == (80.0, 60.0)
+
+
+def test_a_small_step_from_the_fitted_view_is_a_step():
+    v = viewport((60, 80))
+    assert v.zoom_by(1.0005) and v.zoom == 1.0005                   # (a pinch's small magnification)
+
+
+def test_a_view_just_wider_than_the_image_keeps_its_margins():
+    v = viewport((60, 80), canvas=(480, 360))
+    v.zoom_by(v.rect()[2] / 80.1)                # the view 80.1 wide: the image is 80, with its margins 80.2
+    assert v.rect()[2] == pytest.approx(80.1)
+    assert v.pan(-1000, 0)                       # as far as the margin: the view's right edge at 80.1
+    assert v.rect()[0] + v.rect()[2] == pytest.approx(80 + FIT_MARGIN)
 
 
 def test_zoom_about_the_middle():

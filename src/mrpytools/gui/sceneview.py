@@ -96,6 +96,7 @@ from vispy.visuals.transforms import MatrixTransform  # noqa: E402
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from ..core.ui import report_error  # noqa: E402
+from .cameras import TurnCamera  # noqa: E402
 from ..plot.scene3d import (MATLAB_FIGURE_COLOR, Camera, Hit, ImagePlane, Lines,  # noqa: E402
                             Mesh, Points, axis_signs, camera_from_turntable, dispatch_camera,
                             dispatch_click, dispatch_key, dispatch_move, draw_states,
@@ -467,7 +468,7 @@ class SceneDrawer:
                  parent=None):
         self.canvas = canvas
         self.view = view
-        self.cam = vscene.TurntableCamera(fov=0, azimuth=0.0, elevation=0.0)
+        self.cam = TurnCamera(fov=0, azimuth=0.0, elevation=0.0)    # (no key resets it: gui/cameras.py)
         self.view.camera = self.cam
         self.handle = None
         self.spec = None                     # the scene drawn

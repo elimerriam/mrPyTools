@@ -22,7 +22,9 @@ zooms about the pointer, a trackpad's (or Magic Mouse's) scroll moves the image 
 with Command held, a pinch zooms; a drag with the middle button, or with the left one while
 Space is held (the window tells: :meth:`ImageView.set_pan_key`), moves it. Everything that maps
 the pointer to the image -- the readout, clicks, the ROI tools -- goes through the canvas'
-transform, so it follows; ``view_changed`` tells the window.
+transform, so it follows; after a zoom or a move the readout and an ROI tool are told what is
+under the pointer now, as by a move of the mouse, and ``view_changed`` tells the window. The
+camera is ImageView's alone to set (gui/cameras.py ImageCamera: no mouse, no key changes it).
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from vispy.visuals.transforms import STTransform  # noqa: E402
 
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
+from .cameras import ImageCamera  # noqa: E402
 from .viewport import ZOOM_PER_SCROLL_PIXEL, ZOOM_STEP, Viewport  # noqa: E402
 
 __all__ = ["ImageView", "image_aspect"]
@@ -95,7 +98,11 @@ class ImageView(QtWidgets.QWidget):
     #                                                  (surface_handlers): a move, or a click ('press')
     multi_pixel = QtCore.Signal(int, int, int)      # multi-axis display: (slice_index, row, col)
     multi_clicked = QtCore.Signal(int, int, int)
-    view_changed = QtCore.Signal(float)             # the 2-D image was zoomed or moved: its zoom (1 = fitted)
+    view_changed = QtCore.Signal(float)             # the 2-D image was zoomed or moved by the user, or the
+    #                                                 canvas resized: its zoom (1 = fitted). Not sent when
+    #                                                 show_image shows another image, fitted
+    scroll_unused = QtCore.Signal()                 # a trackpad's scroll came while the whole image is shown:
+    #                                                 nothing to move (once a scroll; the window says how to zoom)
 
     def __init__(self, bgcolor=(0.702, 0.702, 0.702), parent=None):
         super().__init__(parent)
@@ -109,13 +116,15 @@ class ImageView(QtWidgets.QWidget):
         lay.addLayout(self.stack)
         self.stack.addWidget(self.canvas.native)
         self.view = self.canvas.central_widget.add_view()
-        self.cam2d = scene.PanZoomCamera(aspect=1, flip=(False, True, False))
-        self.cam2d.interactive = False          # (the camera's own mouse handling off: the zoom and
-        self.view.camera = self.cam2d           #  pan here set its rect -- _apply_view)
+        self.cam2d = ImageCamera()              # (no mouse or key handling of its own: the zoom and
+        self.view.camera = self.cam2d           #  pan here set its rectangle -- _apply_view)
         self.viewport = Viewport()              # the 2-D image's zoom and place (gui/viewport.py)
         self._pan = None                        # a drag that moves the image: (last position, button)
+        self._used = set()                      # the buttons whose press was used up for it: their releases are too
         self._pan_key = False                   # Space is held: a left drag moves the image
-        self._inside = False                    # the pointer is over the canvas
+        self._inside = False                    # the pointer is over the canvas,
+        self._last_pos = None                   # ... its last position there
+        self._scroll_said = False               # scroll_unused was sent for the scroll under way
         self.image = scene.visuals.Image(np.zeros((2, 2, 3), np.float32), interpolation="nearest",
                                          clim=(0, 1), parent=self.view.scene)
         self.image.transform = STTransform(scale=(1, 1, 1))
@@ -135,6 +144,7 @@ class ImageView(QtWidgets.QWidget):
         self._preview = []
         self._preview_style = None              # the preview lines' (colour, width)
         self._preview_under = None              # ... and their dark surround (a Line visual, made when first shown)
+        self._surround = ([], 1.5)              # ... the lines it lies beside and their width (_set_surround)
         self._handle_marks = None               # the ROI tools' corner handles (a Markers visual, made when first shown)
         self._handles_shown = 0                 # ... and how many are on screen
         self._marks = []                        # interrogator marks (searchForVoxel's dots)
@@ -165,7 +175,8 @@ class ImageView(QtWidgets.QWidget):
 
     def _apply_view(self):
         """Give the camera the viewport's rectangle (fitted: the image in the middle, as
-        ``set_range(x=(0, w), y=(0, h), margin=0)`` showed it before it could be zoomed)."""
+        ``set_range(x=(0, w), y=(0, h), margin=0)`` showed it before it could be zoomed), and lay
+        out again what is measured in screen pixels: the dark surround of an ROI tool's lines."""
         if not self.can_zoom():
             return
         self.viewport.resize(self.canvas.size)
@@ -175,6 +186,8 @@ class ImageView(QtWidgets.QWidget):
             self.cam2d.set_range(x=(0, w), y=(0, h), margin=0)
         else:
             self.cam2d.rect = rect
+        if self._surround[0]:                            # (a screen pixel is another piece of the scene now)
+            self._set_surround(*self._surround)
         self.canvas.update()
 
     def _on_resize(self, event=None):
@@ -182,26 +195,48 @@ class ImageView(QtWidgets.QWidget):
             self._apply_view()
             self.view_changed.emit(self.zoom)            # (a screen pixel is another piece of the image now)
 
-    def _view_done(self, changed) -> bool:
+    def _view_done(self, changed, buttons=None) -> bool:
+        """After a zoom or a move that changed the view: the camera, the listeners, and what is
+        under the pointer now (_refresh_pointer; ``buttons``: the event's)."""
         if changed:
+            self._scroll_said = False
             self._apply_view()
             self.view_changed.emit(self.zoom)
+            self._refresh_pointer(buttons)
         return bool(changed)
 
-    def zoom_at(self, factor, pos=None) -> bool:
+    def _refresh_pointer(self, buttons=None):
+        """Another piece of the image is under a pointer that did not move: the readout and an
+        ROI tool are told, as by a move of the mouse (``buttons``: the buttons held, by the event
+        that changed the view; None: by the application)."""
+        pos = self._last_pos
+        if pos is None or not self._inside:
+            return
+        self._emit_pixel(pos)
+        if buttons is None:
+            buttons = QtWidgets.QApplication.mouseButtons()
+        self._pointer(self._move_kind(buttons), pos)
+
+    def zoom_at(self, factor, pos=None, buttons=None) -> bool:
         """Zoom the 2-D image by ``factor`` (> 1: in) -- between the fitted image and
         :meth:`zoom_max` -- keeping the image's point under canvas position ``pos`` where it is
         (None: the middle of the view). True if the view changed."""
-        return self.can_zoom() and self._view_done(self.viewport.zoom_by(factor, pos))
+        return self.can_zoom() and self._view_done(self.viewport.zoom_by(factor, pos), buttons)
 
     def zoom_fit(self) -> bool:
-        """Show the whole image again. True if the view changed."""
-        return self.can_zoom() and self._view_done(self.viewport.fit())
+        """Show the whole image again. True if the view changed. (The camera is given the fitted
+        rectangle in any case: the menu's way back, whatever the camera shows.)"""
+        if not self.can_zoom():
+            return False
+        if self._view_done(self.viewport.fit()):
+            return True
+        self._apply_view()
+        return False
 
-    def pan_by(self, dx, dy) -> bool:
+    def pan_by(self, dx, dy, buttons=None) -> bool:
         """Move the zoomed image by (dx, dy) screen pixels (to the right, down), as far as it
         goes. True if the view changed."""
-        return self.can_zoom() and self._view_done(self.viewport.pan(dx, dy))
+        return self.can_zoom() and self._view_done(self.viewport.pan(dx, dy), buttons)
 
     @property
     def pan_key(self) -> bool:
@@ -242,33 +277,37 @@ class ImageView(QtWidgets.QWidget):
         too -- its Cocoa plugin's scrollWheel.) True: the event is used up."""
         p = event.position()
         pos = (float(p.x()), float(p.y()))
-        pixels, angle = event.pixelDelta(), event.angleDelta()
-        if event.phase() != QtCore.Qt.ScrollPhase.NoScrollPhase:
-            if pixels.isNull():                          # (no pixels given: Qt's 8ths of a degree,
-                dx, dy = angle.x() / 2.0, angle.y() / 2.0    # two a pixel where it derives one from the other)
-            else:
-                dx, dy = float(pixels.x()), float(pixels.y())
-            if event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier:
-                changed = self.zoom_at(float(np.exp(ZOOM_PER_SCROLL_PIXEL * dy)), pos)
-            else:
-                changed = self.pan_by(dx, dy)
+        self._inside, self._last_pos = True, pos
+        pixels, angle, phases = event.pixelDelta(), event.angleDelta(), QtCore.Qt.ScrollPhase
+        phase = event.phase()
+        if phase == phases.NoScrollPhase:
+            notches = min(max(angle.y() / 120.0, -40.0), 40.0)
+            self.zoom_at(ZOOM_STEP ** notches, pos, event.buttons())
+            return True
+        if pixels.isNull():                              # (no pixels given: Qt's 8ths of a degree,
+            dx, dy = angle.x() / 2.0, angle.y() / 2.0    #  two a pixel where it derives one from the other)
         else:
-            changed = self.zoom_at(ZOOM_STEP ** (angle.y() / 120.0), pos)
-        if changed:                                      # another piece of the image is under the pointer
-            self._emit_pixel(pos)
-            self._pointer(self._move_kind(event), pos)
+            dx, dy = float(pixels.x()), float(pixels.y())
+        if event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier:
+            self.zoom_at(float(np.exp(ZOOM_PER_SCROLL_PIXEL * min(max(dy, -2000.0), 2000.0))), pos, event.buttons())
+        elif not self.pan_by(dx, dy, event.buttons()) and self.zoom == 1.0 and (dx or dy) \
+                and not self._scroll_said:
+            self._scroll_said = True                     # nothing to move: the window says how to zoom,
+            self.scroll_unused.emit()                    # once a scroll
+        if phase == phases.ScrollEnd:
+            self._scroll_said = False
         return True
 
     def _gesture(self, event) -> bool:
         """Qt's native gesture on the 2-D image: a pinch zooms about the pointer. (The event's own
-        position is wrong -- QTBUG-59595, as vispy's backend notes: the global one is mapped.)"""
+        position is the window's -- QTBUG-59595, as vispy's backend notes: the global one is
+        mapped. It has no buttons: the application's are asked, for a tool that holds a corner.)"""
         if event.gestureType() != QtCore.Qt.NativeGestureType.ZoomNativeGesture:
             return False
-        p = self.canvas.native.mapFromGlobal(event.globalPosition().toPoint())
-        pos = (float(p.x()), float(p.y()))
-        if self.zoom_at(1.0 + float(event.value()), pos):
-            self._emit_pixel(pos)
-            self._pointer("move", pos)
+        p = self.canvas.native.mapFromGlobal(event.globalPosition())
+        self._inside, self._last_pos = True, (float(p.x()), float(p.y()))
+        self.zoom_at(1.0 + float(event.value()), self._last_pos)
+        event.accept()                                   # (not accepted, Qt offers a gesture to every parent in turn)
         return True
 
     # -- ROI tools ---------------------------------------------------------------------------
@@ -314,12 +353,13 @@ class ImageView(QtWidgets.QWidget):
         except AttributeError:               # (no Qt event behind it: a vispy event made by hand)
             return event.pos
 
-    @staticmethod
-    def _move_kind(event) -> str:
-        """'drag' for Qt's mouse move ``event`` with the left button held, else 'move'. (Qt's
-        state of the buttons: the ``button`` vispy gives its move events is that of the press it
-        saw, and it sees none for the second press of a double click.)"""
-        return "drag" if event.buttons() & QtCore.Qt.MouseButton.LeftButton else "move"
+    def _move_kind(self, buttons) -> str:
+        """'drag' for a move with the left button among the ``buttons`` held -- unless it is held
+        to move the image --, else 'move'. (Qt's state of the buttons: the ``button`` vispy gives
+        its move events is that of the press it saw, and it sees none for the second press of a
+        double click.)"""
+        left = QtCore.Qt.MouseButton.LeftButton
+        return "drag" if (buttons & left) and left not in self._used else "move"
 
     def set_tool_active(self, on: bool):
         self.tool_active = bool(on)
@@ -375,6 +415,7 @@ class ImageView(QtWidgets.QWidget):
         the left, to the right, above and below, under them -- one visual, kept (hidden when
         there are no lines). Not one wider line: OpenGL need not draw a line wider than a pixel."""
         under = self._preview_under
+        self._surround = (lines, width)                  # (laid out again when the view changes: _apply_view)
         if not lines:
             if under is not None:
                 under.visible = False
@@ -463,7 +504,8 @@ class ImageView(QtWidgets.QWidget):
         self.image.visible = True
 
     def _away(self, page):
-        """Show ``page`` (the surface or multi-axis display): the 2-D image is not on screen."""
+        """Show ``page`` (the surface or multi-axis display): the 2-D image is not on screen. (Its
+        zoom and place are kept: the same base shown as a single image again is as it was left.)"""
         self.stack.setCurrentWidget(page)
         self.image.visible = False
         self._shape = (0, 0)
@@ -544,9 +586,9 @@ class ImageView(QtWidgets.QWidget):
         column, y = row), rgb)] -- the surface contours of a volume slice (refresh_display's
         ``surfaceContours``), drawn first, with line's default width -- then the ROI lines of
         ``rois`` (render/rois.py) ``line_width`` wide, and their names if ``labels``. The zoom
-        and the place of the view stay while ``view_key`` (the window gives the base and the
-        slice orientation), the image's size and its aspect are the same; otherwise the whole
-        image is shown."""
+        and the place of the view stay while ``view_key`` (the window gives the base's number
+        and name and the slice orientation), the image's size and its aspect are the same;
+        otherwise the whole image is shown (without ``view_changed``: the caller knows)."""
         from ..render.surfcontours import CONTOUR_LINE_WIDTH
         from .surfpick import polyline_batches
         self._single()
@@ -620,17 +662,19 @@ class ImageView(QtWidgets.QWidget):
         if t == kinds.MouseMove:
             p = event.position()
             pos = (float(p.x()), float(p.y()))
-            self._inside = True
+            self._inside, self._last_pos = True, pos
+            buttons = event.buttons()
+            self._used = {b for b in self._used if buttons & b}      # (a release may not have been seen)
             if self._pan is not None:
                 last, button = self._pan
-                if event.buttons() & button:            # (still held: its release may not be seen)
+                if button in self._used:
                     self._pan = (pos, button)
-                    self.pan_by(pos[0] - last[0], pos[1] - last[1])
+                    self.pan_by(pos[0] - last[0], pos[1] - last[1], buttons)
                     return True
                 self._pan = None
                 self._pan_cursor()
             self._emit_pixel(pos)
-            self._pointer(self._move_kind(event), pos)
+            self._pointer(self._move_kind(buttons), pos)
         elif t == kinds.Leave:
             self._inside = False
             self._last_pixel = (0, 0)
@@ -640,15 +684,20 @@ class ImageView(QtWidgets.QWidget):
         elif t == kinds.Enter:
             self._inside = True
         elif t in (kinds.MouseButtonPress, kinds.MouseButtonDblClick):
-            if self._pans(event.button()):
-                p = event.position()
-                self._pan = ((float(p.x()), float(p.y())), event.button())
-                self._pan_cursor()
+            p = event.position()
+            self._inside, self._last_pos = True, (float(p.x()), float(p.y()))
+            if self._pans(event.button()):   # (a second such button while the image is moved: used up too)
+                self._used.add(event.button())
+                if self._pan is None:
+                    self._pan = (self._last_pos, event.button())
+                    self._pan_cursor()
                 return True
         elif t == kinds.MouseButtonRelease:
-            if self._pan is not None and event.button() == self._pan[1]:
-                self._pan = None
-                self._pan_cursor()
+            if event.button() in self._used:
+                self._used.discard(event.button())
+                if self._pan is not None and event.button() == self._pan[1]:
+                    self._pan = None
+                    self._pan_cursor()
                 return True
         elif t == kinds.Wheel:
             if self.can_zoom():

@@ -16,14 +16,12 @@ from __future__ import annotations
 
 import math
 
-__all__ = ["Viewport", "ZOOM_STEP", "ZOOM_FEWEST_PIXELS", "ZOOM_AT_LEAST", "ZOOM_PER_SCROLL_PIXEL", "FIT_MARGIN"]
+__all__ = ["Viewport", "ZOOM_STEP", "ZOOM_FEWEST_PIXELS", "ZOOM_PER_SCROLL_PIXEL", "FIT_MARGIN"]
 
 #: what a notch of the mouse wheel (and View > Zoom In) zooms by
 ZOOM_STEP = 1.25
-#: the largest zoom shows ZOOM_FEWEST_PIXELS image pixels across the image's smaller side, and is
-#: never less than ZOOM_AT_LEAST times the fitted image
+#: the closest view shows ZOOM_FEWEST_PIXELS image pixels along the canvas' smaller side
 ZOOM_FEWEST_PIXELS = 8
-ZOOM_AT_LEAST = 4.0
 #: a pixel of a trackpad's scroll with Command held zooms by exp(ZOOM_PER_SCROLL_PIXEL)
 ZOOM_PER_SCROLL_PIXEL = 0.005
 #: the border around the fitted image, in the scene's units: what vispy's ``set_range(margin=0)``
@@ -34,17 +32,19 @@ FIT_MARGIN = 0.1
 class Viewport:
     """The part of a 2-D image shown on a canvas.
 
-    ``zoom``: how many times larger than fitted the image is shown (1: the whole image, with
-    FIT_MARGIN around it, as large as the canvas takes it); ``center``: the scene's point at the
-    middle of the canvas -- kept where the canvas shows no more of the background than it has to
-    (an axis along which the whole image is in view has the image's middle there). Both belong
-    to the image :meth:`show` was told about and stay until it is told about another."""
+    ``zoom``: how many times larger than fitted the image is shown -- from 1 (the whole image,
+    with FIT_MARGIN around it, as large as the canvas takes it) to :meth:`zoom_max`; ``center``:
+    the scene's point at the middle of the canvas -- kept where the canvas shows no more of the
+    background than it has to (an axis along which the whole image is in view has the image's
+    middle there). Both belong to the image :meth:`show` was told about and stay until it is
+    told about another."""
 
     def __init__(self):
         self.zoom = 1.0
         self.center = (1.0, 1.0)
         self.extent = (2.0, 2.0)            # the image in the scene: (width, height)
-        self.shape = (0, 0)                 # ... and in pixels: (rows, columns)
+        self.shape = (0, 0)                 # ... in pixels: (rows, columns)
+        self.aspect = (1.0, 1.0)            # ... and a pixel's (width, height) in the scene
         self.canvas = (0.0, 0.0)            # the canvas: (width, height) in screen pixels
         self.key = None                     # what zoom and centre belong to (show)
 
@@ -55,23 +55,30 @@ class Viewport:
         what is shown: the base and its orientation), the shape and the aspect are what they
         were; otherwise the whole image is shown again -- True."""
         h, w = int(shape[0]), int(shape[1])
-        sx, sy = float(aspect[0]), float(aspect[1])
-        self.shape, self.extent = (h, w), (w * sx, h * sy)
+        sx, sy = (float(a) if math.isfinite(float(a)) and float(a) > 0 else 1.0 for a in aspect[:2])
+        self.shape, self.aspect, self.extent = (h, w), (sx, sy), (w * sx, h * sy)
         ident = (key, (h, w), (sx, sy))
         if ident == self.key:
-            self._clamp()
             return False
         self.key, self.zoom, self.center = ident, 1.0, (self.extent[0] / 2, self.extent[1] / 2)
         return True
 
     def resize(self, size):
-        """The canvas is ``size`` (width, height) screen pixels: the zoom and the centre stay."""
+        """The canvas is ``size`` (width, height) screen pixels: the zoom and the centre stay, as
+        far as the new canvas' limits allow."""
         self.canvas = (float(size[0]), float(size[1]))
         self._clamp()
 
     def zoom_max(self) -> float:
-        """The largest zoom."""
-        return max(ZOOM_AT_LEAST, min(self.shape) / ZOOM_FEWEST_PIXELS)
+        """The largest zoom: the closest view shows ZOOM_FEWEST_PIXELS image pixels along the
+        canvas' smaller side -- as many across or down, more the other way. 1 for an image that
+        has fewer both ways: it cannot be zoomed. (A matter of the canvas' proportions, not of
+        its size; while the canvas has none: of the image's smaller side.)"""
+        fit = self.fit_unit()
+        if fit is None:
+            return max(1.0, min(self.shape) / ZOOM_FEWEST_PIXELS)
+        pixels = fit * min(self.canvas[0] / self.aspect[0], self.canvas[1] / self.aspect[1])
+        return max(1.0, pixels / ZOOM_FEWEST_PIXELS)
 
     def fit_unit(self):
         """The scene's units per screen pixel with the whole image fitted -- the image with
@@ -113,12 +120,13 @@ class Viewport:
         return tuple(max(0.0, (self.extent[k] + 2 * FIT_MARGIN) / unit - self.canvas[k]) for k in (0, 1))
 
     def _clamp(self):
-        """Move the centre back to where the canvas shows no more of the background than it has
-        to: along an axis the view spans, the image's middle; else as far as the image's edge
-        (and FIT_MARGIN)."""
-        unit = self.unit()
-        if unit is None:
+        """Keep the zoom within its limits and move the centre back to where the canvas shows no
+        more of the background than it has to: along an axis the view spans, the image's middle;
+        else as far as the image's edge (and FIT_MARGIN)."""
+        if self.fit_unit() is None:
             return
+        self.zoom = min(max(self.zoom, 1.0), self.zoom_max())
+        unit = self.unit()
         m, c = FIT_MARGIN, []
         for k in (0, 1):
             size, view = self.extent[k], self.canvas[k] * unit
@@ -137,11 +145,13 @@ class Viewport:
         if not math.isfinite(factor) or factor <= 0:
             return False
         z0 = self.zoom
-        z1 = min(max(z0 * factor, 1.0), self.zoom_max())
+        z1 = min(z0 * factor, self.zoom_max())
         if z1 < 1.0 + 1e-9:
             z1 = 1.0                                     # (fitted is fitted, whatever the steps' rounding)
         if z1 == z0:
             return False
+        if pos is not None and not (math.isfinite(float(pos[0])) and math.isfinite(float(pos[1]))):
+            pos = None
         at = None if pos is None else self.scene_xy(pos)
         cx, cy = self.center
         px, py = (cx, cy) if at is None else at
@@ -162,9 +172,10 @@ class Viewport:
         """Move the image by (dx, dy) screen pixels, to the right and down, as far as it goes.
         True if it moved."""
         unit = self.unit()
-        if unit is None or self.zoom == 1.0:
+        dx, dy = float(dx), float(dy)
+        if unit is None or self.zoom == 1.0 or not (math.isfinite(dx) and math.isfinite(dy)):
             return False
         before = self.center
-        self.center = (before[0] - float(dx) * unit, before[1] - float(dy) * unit)
+        self.center = (before[0] - dx * unit, before[1] - dy * unit)
         self._clamp()
         return self.center != before

@@ -100,22 +100,32 @@ Reusable widgets:
   getptsNoDoubleClick).
 * **The 2-D image zooms and moves** (2026-12-19, his request; mrLoadRet's window has neither).
   What is shown is a gui/viewport.py `Viewport` -- Qt-free: the image's extent, the canvas' size,
-  a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave) and a centre kept where no
-  more background shows than has to; tests/test_viewport.py. gui/imageview.py is its shell: the
-  camera stays non-interactive and is given the viewport's rectangle; Qt's events are read in the
-  canvas' event filter, before vispy -- a wheel's notch zooms about the pointer, a scroll that
-  comes with a phase (a trackpad's, a Magic Mouse's) moves the image and zooms it with Command, a
-  pinch (ZoomNativeGesture) zooms, a drag with the middle button or with Space held moves it; the
-  presses, moves and releases of such a drag are used up there, so neither vispy nor an ROI tool
-  sees them. **Not told apart by pixelDelta**: Qt's Cocoa plugin gives a classic wheel's notch a
-  distance in pixels too (scrollWheel: in qnsview_mouse.mm); the scroll phase is what a classic
-  wheel lacks. Space is seen by the window's application-wide key filter (`_pan_key_event`: only
-  while the pointer is over the image, the window active, no text being typed, no dialog up).
-  The zoom and place stay while `show_image`'s `view_key` (base number, slice orientation), the
-  image's shape and its aspect are the same. `view_changed` tells the window, which gives an
-  active ROI tool its new `scale` and redraws its feedback (the dark surround is laid out in
-  screen pixels). View > Zoom In / Zoom Out / Zoom to Fit (Ctrl+=, Ctrl+-, Ctrl+0: Command on
-  the Mac). The surface and the multi-axis pages have views of their own and are unchanged.
+  a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave; the closest view shows 8 image
+  pixels along the canvas' smaller side) and a centre kept where no more background shows than
+  has to; tests/test_viewport.py. gui/imageview.py is its shell and the camera's only writer
+  (`_apply_view` gives it the viewport's rectangle and lays the tools' dark surround out again,
+  which is measured in screen pixels); Qt's events are read in the canvas' event filter, before
+  vispy -- a wheel's notch zooms about the pointer, a scroll that comes with a phase (a
+  trackpad's, a Magic Mouse's) moves the image and zooms it with Command, a pinch
+  (ZoomNativeGesture) zooms, a drag with the middle button or with Space held moves it; the
+  presses, moves and releases of such a drag are used up there (every button whose press was
+  used up has its release used up too), so neither vispy nor an ROI tool sees them. **Not told
+  apart by pixelDelta**: Qt's Cocoa plugin gives a classic wheel's notch a distance in pixels too
+  (scrollWheel: in qnsview_mouse.mm); the scroll phase is what a classic wheel lacks. After a
+  zoom or a move the readout and an ROI tool are told what is under the pointer now, as by a
+  move (`_refresh_pointer`: with the buttons the event says are held -- a gesture has none: the
+  application's). Space is seen by the window's application-wide key filter (`_pan_key_event`:
+  only while the pointer is over the image, the window active, no text being typed, no dialog or
+  popup up; its hold ends with the key's release or when the window is left). The zoom and
+  place stay while `show_image`'s `view_key` (base number and name, slice orientation), the
+  image's shape and its aspect are the same -- a surface or the multi-axis page in between
+  changes nothing. `view_changed` (the user's zooms and moves, and resizes; not a redraw that
+  fits another image) tells the window, which gives an active ROI tool its new `scale`. View >
+  Zoom In / Zoom Out / Zoom to Fit (Ctrl+= and Ctrl++, Ctrl+-, Ctrl+0: Command on the Mac).
+* **No key changes a camera** (gui/cameras.py, 2026-12-19, found by the zoom's review): every
+  vispy camera resets itself when Backspace reaches its canvas (`BaseCamera.viewbox_key_event`,
+  whatever `interactive` says; a PanZoomCamera to the rectangle (0, 0, 1, 1)). The 2-D image's
+  camera, the multi-axis panels' and the 3-D renderer's are subclasses that ignore keys.
 
 ## 4. Rendering
 
