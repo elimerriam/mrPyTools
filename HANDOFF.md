@@ -54,8 +54,10 @@ bar's right end (F hides the tint); (d) **... > Brush**: the voxels painted, [ a
 brush's size -- Subtract's brush is the eraser; (e) on a surface **M picks up the polygon's
 boundary point nearest the pointer and a click puts it down** (not a drag: a drag turns the
 surface); (f) **ROI > Draw Around Other ROIs**: drawing leaves out the voxels the other ROIs
-shown hold. **None of parts 2 and 3 has run on real Qt: Open items (n)** -- his GUI run, the
-click-through, and his word on the calls made without him.
+shown hold. **His Mac ran it all on 2026-12-20** (f83a5af, which he pushed): the GUI tests 216
+of 216, none skipped -- the one that sends the keys through Qt's shortcuts among them --, the
+others 5176 with 31 skipped, none failed. **Open: the click-through by hand and his word on the
+calls made without him (Open items (n)).**
 Still open from session 21: Open items (m), his cross-validated model comparison. Earlier status
 paragraphs, every "What session N did" and the notes of sessions 1-10:
 **notes/handoff_history.md**.
@@ -235,22 +237,15 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
 **Runs on his Mac** (venv active, in the repository's folder):
 
 - (n) **Session 22 -- the ROI tools' editable corners, zoom and pan, six drawing features**
-  (2026-12-19). **The editable corners' runs are done**: on his Mac, commit 10da99b, the same day
-  -- the GUI tests 206 of 206 (validation/out/gui22.xml), the others 5075 passed, 31 skipped, 0
-  failed (session22.xml). **Zoom and pan and the six drawing features have not run in a real
-  window** (docs/differences/general.md: the row "mrLoadRet's window always shows the whole
-  image" and the drawROI rows; notes/06_gui_plan.md). First the GUI tests -- ten new ones in
-  tests/test_gui.py: three on zoom and pan, seven on the drawing features (one of them sends
-  the keys through Qt's shortcuts and skips itself unless the window is the active one: leave
-  the window in front for it); don't move the mouse over the window during the run --, then the
-  others (tests/test_viewport.py and tests/test_roi_drawing_edges.py are new):
-  ```
-  python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui24.xml
-  ```
-  ```
-  python -m pytest -m "not gui" -rs --junitxml=validation/out/session24.xml
-  ```
-  Then by hand, in a window opened `--read-only` on any session, what no test can show: the
+  (2026-12-19/20; docs/differences/general.md: the row "mrLoadRet's window always shows the
+  whole image" and the drawROI rows; notes/06_gui_plan.md). **The test runs on his Mac are done
+  and passed**: commit 10da99b -- the GUI tests 206 of 206 (validation/out/gui22.xml), the
+  others 5075 passed, 31 skipped (session22.xml); commit f83a5af (2026-12-20) -- the GUI tests
+  216 of 216, none skipped: the ten new ones among them, also the one that sends the keys
+  through Qt's shortcuts (gui24.xml); the others 5176 tests, none failed, 31 skipped
+  (session24.xml: the four missing MATLAB references, MATLAB-side failures, the opt-in ones,
+  matplotlib, /dev/full). **What is left is by hand.**
+  In a window opened `--read-only` on any session, what no test can show: the
   steps in notes/open_items_detail.md, item (n) -- (z1)-(z9), zoom and pan with his devices (a
   pinch and a two-finger scroll on the trackpad, Command + scroll, a mouse wheel if he has one
   and which way it should zoom with his "natural scrolling" setting, Space + drag, the middle

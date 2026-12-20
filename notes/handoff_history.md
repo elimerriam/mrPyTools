@@ -429,7 +429,11 @@ MATLAB's to 3e-16); next the click-through.
 - **The whole sandbox suite** on the features' commit (7f32beb, before the reviews' fixes), no
   data folder connected, in a clone without validation/out: twenty parts, 4406 passed, 741
   skipped, none failed. After the fixes: the ROI tests, the repository-rule tests and part
-  `tut` again.
+  `tut` again; then the whole suite once more in the repository (4665 passed, 513 skipped).
+- **His runs** (2026-12-20, f83a5af, pushed by him): the GUI tests 216 of 216, none skipped --
+  so the test that sends real key presses through Qt's shortcut map ran: with View > Arrow Keys
+  on, an arrow key moves the tool's corner and the slice stays; a focused text field keeps its
+  keys --; the others 5176 tests, none failed, 31 skipped.
 
 ## What session 21 did (2026-12-15/16): the second design review and its restructurings
 

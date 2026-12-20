@@ -121,7 +121,9 @@ this click-through (a window opened read-only on any session, a volume slice or 
 ### The six drawing features (the same session, commits 49ff204 to 7f32beb)
 
 The tests are the two commands above with `gui24.xml` and `session24.xml` (run them once for
-everything: zoom and pan and these). New GUI tests:
+everything: zoom and pan and these). **Done, 2026-12-20, commit f83a5af: gui24.xml 216 of 216,
+none skipped (the keys' test ran); session24.xml 5176 tests, none failed, 31 skipped.** New GUI
+tests:
 test_closed_polygon_is_dragged_whole_and_nudged_with_the_arrow_keys,
 test_roi_tool_tints_the_pixels_it_would_take_and_counts_them,
 test_freehand_tool_traces_an_outline_that_becomes_a_polygon, test_brush_paints_and_erases_voxels,
