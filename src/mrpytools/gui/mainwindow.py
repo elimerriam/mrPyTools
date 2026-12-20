@@ -2453,9 +2453,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _fill_color(self):
         """The colour the current ROI is drawn in (render/rois.py roi_display): the
-        selectedROIColor preference -- white unless it is set --, or the ROI's own colour when
-        that preference is 'none'. (A new ROI's own colour is black: a tint that only darkens
-        does not show on a dark image.)"""
+        selectedROIColor preference -- yellow unless it is set otherwise (mrGetPref's default:
+        the first of color2RGB's names) --, or the ROI's own colour when that preference is
+        'none'. (A new ROI's own colour is black: a tint that only darkens does not show on a
+        dark image.)"""
         from ..core.mlrutil import color2rgb
         from ..core.prefs import get_pref
         from ..core.view import view_get

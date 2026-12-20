@@ -350,7 +350,7 @@ writes, the real sessions only with `--read-only`):
 outline is drawn a press inside it still adds a corner; (d2) the arrow keys move by one screen
 pixel, ten with Shift, and are the tool's from the outline's first corner on (View > Arrow Keys
 has them otherwise; not while a text field has the keyboard); (d3) the tint: the colour the
-current ROI is drawn in (white unless the selectedROIColor preference says otherwise) at 35 %,
+current ROI is drawn in (the selectedROIColor preference: yellow by default) at 35 %,
 only what Return would apply (not the rubber band), F to hide it, the count in a label at the
 status bar's right end; (d4)
 Freehand: a point every 2 screen pixels, thinned to within 1.5 pixels, then a polygon like any
