@@ -239,9 +239,11 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
   -- the GUI tests 206 of 206 (validation/out/gui22.xml), the others 5075 passed, 31 skipped, 0
   failed (session22.xml). **Zoom and pan and the six drawing features have not run in a real
   window** (docs/differences/general.md: the row "mrLoadRet's window always shows the whole
-  image" and the drawROI rows; notes/06_gui_plan.md). First the GUI tests -- nine new ones in
-  tests/test_gui.py: three on zoom and pan, six on the drawing features; don't move the mouse
-  over the window during the run --, then the others (tests/test_viewport.py is new):
+  image" and the drawROI rows; notes/06_gui_plan.md). First the GUI tests -- ten new ones in
+  tests/test_gui.py: three on zoom and pan, seven on the drawing features (one of them sends
+  the keys through Qt's shortcuts and skips itself unless the window is the active one: leave
+  the window in front for it); don't move the mouse over the window during the run --, then the
+  others (tests/test_viewport.py and tests/test_roi_drawing_edges.py are new):
   ```
   python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui24.xml
   ```

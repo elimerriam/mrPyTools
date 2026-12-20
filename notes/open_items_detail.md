@@ -125,7 +125,11 @@ everything: zoom and pan and these). New GUI tests:
 test_closed_polygon_is_dragged_whole_and_nudged_with_the_arrow_keys,
 test_roi_tool_tints_the_pixels_it_would_take_and_counts_them,
 test_freehand_tool_traces_an_outline_that_becomes_a_polygon, test_brush_paints_and_erases_voxels,
-test_draw_around_other_rois, test_surface_polygon_point_is_picked_up_with_m_and_put_down. By hand
+test_draw_around_other_rois, test_surface_polygon_point_is_picked_up_with_m_and_put_down,
+test_roi_tool_keys_through_qts_shortcuts (the arrow keys and the tools' letters the way Qt takes
+them, with View > Arrow Keys on and with a text field focused: it skips itself when the test
+window is not the active window -- a skip there says the keys were not tested, not that they
+work). The GUI run should count 216 tests. By hand
 (a window opened read-only; a volume slice or a flat map unless a surface is named):
 
 - (d1) **ROI > Create > Polygon**, a few corners, a click on the first one: the outline is
