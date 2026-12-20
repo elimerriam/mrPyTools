@@ -8939,6 +8939,57 @@ def test_draw_around_other_rois(win, qtbot, monkeypatch):
     assert voxels(third) & voxels(first) and voxels(third) >= voxels(second)
 
 
+@pytest.mark.session
+def test_surface_polygon_point_is_picked_up_with_m_and_put_down(win, qtbot, monkeypatch):
+    """The polygon tool on a surface: M picks up the boundary point nearest the pointer -- it goes
+    with the pointer, the paths to its neighbours with it --, a click puts it down (no new
+    point), Esc puts a carried point back; the tool's clicks are otherwise as before."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.surfpick import PREVIEW_TAG
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))   # (see the ROI test)
+    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: d)
+    drawer = _show_surface(win, qtbot)
+    iv = win.imageView
+    w, h = iv.surface.canvas.size
+    a, b, c, far = (iv.pick_surface_vertex(p) for p in ((w / 2, h / 2), (w / 2 + 40, h / 2),
+                                                        (w / 2 + 40, h / 2 + 40), (w / 2 - 30, h / 2 + 30)))
+    assert min(a, b, c, far) >= 0 and len({a, b, c, far}) == 4, "four places on the surface, 30-40 pixels apart"
+    win._start_tool("polygon", 1, create=True)
+    t = win._tool
+    assert t is not None and t.descriptor == "surface polygon"
+    for v in (a, b, c):
+        win._surface_pointer("press", v, 1)
+    assert t.vertices == [a, b, c]
+    keys = {sc.key().toString(): sc for sc in win._tool_shortcuts}
+    assert keys["M"].isEnabled()
+    win._surface_pointer("move", b, 1)                          # the pointer on the second point
+    assert t.vertices == [a, b, c] and t.held_vertex is None
+    keys["M"].activated.emit()                                  # M: it is picked up
+    assert t.held_vertex == 1 and win.statusBar().currentMessage().startswith("New ROI: Point picked up")
+    win._surface_pointer("move", far, 1)                        # and goes with the pointer
+    assert t.vertices == [a, far, c]
+    vt = np.asarray(view_get(win.v, "baseSurface").vtcs, dtype=float)
+
+    def dots():
+        found = [d for d in drawer._drawn if getattr(d.item, "tag", "") == PREVIEW_TAG + ":vertices"]
+        return np.asarray(found[0].item.points, dtype=float) if found else np.zeros((0, 3))
+    qtbot.waitUntil(lambda: len(dots()) == 3 and np.allclose(dots()[1], vt[far]), timeout=5000)
+    win._surface_pointer("press", far, 1)                       # a click puts it down: no fourth point
+    assert t.vertices == [a, far, c] and t.held_vertex is None and win._tool is t
+    assert win.statusBar().currentMessage().startswith("New ROI: Click each boundary vertex")
+    win._surface_pointer("move", c, 1)                          # the third point picked up, carried,
+    keys["M"].activated.emit()                                  # and put back with Esc
+    assert t.held_vertex == 2
+    win._surface_pointer("move", b, 1)
+    assert t.vertices == [a, far, b]
+    win._tool_key("escape")
+    assert t.vertices == [a, far, c] and t.held_vertex is None and win._tool is t
+    win._tool_key("escape")                                     # nothing carried: the tool is cancelled
+    assert win._tool is None
+    qtbot.waitUntil(lambda: len(dots()) == 0, timeout=5000)
+
+
 # ----------------------------------------------------------------------------------------------
 # zoom and pan of the 2-D image (gui/imageview.py, "zoom and pan"; the arithmetic: gui/viewport.py,
 # tests/test_viewport.py). The events are made here and sent to the canvas: the tests show how the

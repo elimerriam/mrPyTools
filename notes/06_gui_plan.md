@@ -127,6 +127,16 @@ Reusable widgets:
   (`held_by_other_rois`: viewGet visibleROIs without the current ROI, in the base's voxels as
   the display places them); `other_rois_mask` is the same test on the image's pixels, for the
   tint. The window finds that mask once a redraw (`_others_now`; `_draw` forgets it).
+* **The surface polygon's points can be moved** (2026-12-19, his choice: "corner dragging on
+  surfaces"). Not by a drag: a press on the 3-D view is vispy's camera's (it turns the surface),
+  and what is under a press is only known after a pick; taking the press away from the camera
+  would need a press / drag / release protocol in the scene framework (plot/scene3d.py handlers,
+  gui/sceneview.py handle_event, core/ui.py SceneHandle). Instead a point is **picked up with M**
+  (the one nearest the vertex under the pointer), goes with the hover (`RoiTool.hover_vertex`,
+  from the scene's on_move) and is put down by the next click -- the clicks' meaning is
+  untouched, the surface can be turned while a point is carried, and nothing in the framework
+  changed. The window keeps the paths (`_surf_paths`) and limits a carried point's searches
+  (SURFACE_HOVER_LIMIT). If a true drag is wanted later: the framework's protocol is the work.
 * **The 2-D image zooms and moves** (2026-12-19, his request; mrLoadRet's window has neither).
   What is shown is a gui/viewport.py `Viewport` -- Qt-free: the image's extent, the canvas' size,
   a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave; the closest view shows 8 image

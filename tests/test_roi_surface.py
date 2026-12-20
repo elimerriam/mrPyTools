@@ -62,6 +62,16 @@ def test_graph_and_shortest_path():
     p = shortest_path(g, vid(0, 0), vid(3, 3))                                           # the diagonal is shorter
     assert p == [vid(k, k) for k in range(4)]
     assert shortest_path(MeshGraph(np.array([[0., 0, 0], [1, 0, 0], [5, 5, 5]]), np.array([[0, 1, 1]])), 0, 2) == []
+    # limit: the search gives up once that many vertices are settled -- a path is the same or none
+    far = shortest_path(g, vid(0, 0), vid(6, 6))
+    assert far == [vid(k, k) for k in range(7)]
+    assert shortest_path(g, vid(0, 0), vid(6, 6), limit=N * N) == far
+    assert shortest_path(g, vid(0, 0), vid(6, 6), limit=10) == []
+    assert shortest_path(g, vid(1, 1), vid(1, 3), limit=10) == [vid(1, 1), vid(1, 2), vid(1, 3)]
+    assert shortest_path(g, vid(2, 2), vid(2, 2), limit=0) == [vid(2, 2)]
+    for limit in range(1, N * N + 1):
+        p = shortest_path(g, vid(0, 0), vid(3, 4), limit=limit)
+        assert p in ([], shortest_path(g, vid(0, 0), vid(3, 4)))
 
 
 def test_polygon_vertices_fill_and_boundary(monkeypatch):

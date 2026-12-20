@@ -1758,6 +1758,61 @@ def test_random_events_keep_the_freehand_and_brush_tools_sound(descriptor):
                     assert list(t.result) == ["selected" if descriptor == "brush" else "points"]
 
 
+def test_a_surface_boundary_vertex_is_picked_up_and_put_down():
+    """The polygon tool on a surface: a boundary vertex picked up (the window's M key says which)
+    goes with the pointer until a click puts it down; Esc puts it back, Backspace removes it; the
+    tool's clicks are otherwise what they were."""
+    t = RoiTool("surface polygon", 1)
+    assert "M picks up the point nearest the pointer" in t.hint and t.hint == HINTS["surface polygon"]
+    assert t.held_vertex is None and t.hover is None
+    for v in (5, 9, 12):
+        t.press_vertex(v)
+    assert not t.hover_vertex(30) and t.hover == 30 and t.vertices == [5, 9, 12]     # nothing carried: nothing moves
+    assert not t.pick_up(3) and not t.pick_up(-1)
+    assert t.pick_up(1) and t.held_vertex == 1 and t.vertices == [5, 30, 12]          # it comes to the pointer
+    assert t.hint.startswith("Point picked up: click where it goes")
+    assert not t.pick_up(0)                                                           # one at a time
+    assert t.hover_vertex(31) and t.vertices == [5, 31, 12] and not t.hover_vertex(31)
+    assert not t.hover_vertex(-1) and t.vertices == [5, 31, 12] and t.hover is None   # off the surface: it waits
+    t.press_vertex(40, alt=True)                                                      # put down, whatever the keys:
+    assert t.vertices == [5, 40, 12] and t.held_vertex is None and not t.finished     # no vertex added, no ending
+    assert t.hint == HINTS["surface polygon"]
+    # Esc puts the vertex carried back -- and cancels only with none carried
+    t.hover_vertex(41)
+    assert t.pick_up(2) and t.vertices == [5, 40, 41]
+    t.hover_vertex(42)
+    t.key("escape")
+    assert t.vertices == [5, 40, 12] and t.held_vertex is None and not t.finished
+    # Backspace removes the vertex carried, else the last one
+    assert t.pick_up(0) and t.vertices == [42, 40, 12]
+    t.key("backspace")
+    assert t.vertices == [40, 12] and t.held_vertex is None
+    t.key("backspace")
+    assert t.vertices == [40]
+    t.key("escape")
+    assert t.cancelled
+    # picked up before the pointer was on the surface: it stays where it is until the pointer comes
+    t = RoiTool("surface polygon", 1)
+    t.press_vertex(5)
+    t.press_vertex(9)
+    assert t.pick_up(0) and t.vertices == [5, 9]
+    assert t.hover_vertex(7) and t.vertices == [7, 9]
+    t.press_vertex(7)
+    t.press_vertex(20)
+    t.press_vertex(3, alt=True)                                                       # the ending click, as before
+    assert t.done and t.result == {"vertices": [7, 9, 20, 3]} and not t.pick_up(0) and not t.hover_vertex(1)
+    # an ending while a vertex is carried cannot be: Return is the image tools'
+    t = RoiTool("surface polygon", 1)
+    t.press_vertex(5)
+    t.pick_up(0)
+    t.key("enter")
+    assert not t.finished and t.held_vertex == 0
+    # the image tools know nothing of it
+    p = RoiTool("polygon", 1)
+    p.press(1, 1)
+    assert not p.pick_up(0) and not p.hover_vertex(3) and p.held_vertex is None and p.hover is None
+
+
 def test_edited_polygon_drives_draw_roi(rv):  # noqa: F811
     """What the window passes to draw_roi after the corners were moved: the polygon as it stands."""
     v = rv

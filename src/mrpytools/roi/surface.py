@@ -40,8 +40,10 @@ class MeshGraph:
         return self.dst[a:b], self.wt[a:b]
 
 
-def shortest_path(graph: MeshGraph, v1: int, v2: int):
-    """Vertices (0-based) of the shortest path from v1 to v2, both included ([] if unreachable)."""
+def shortest_path(graph: MeshGraph, v1: int, v2: int, limit=None):
+    """Vertices (0-based) of the shortest path from v1 to v2, both included ([] if unreachable).
+    ``limit``: give up -- ``[]`` -- once that many vertices have been settled without reaching v2
+    (for a path that is only shown while a point is being moved: the window's hover)."""
     if v1 == v2:
         return [int(v1)]
     dist = {int(v1): 0.0}
@@ -54,6 +56,8 @@ def shortest_path(graph: MeshGraph, v1: int, v2: int):
             continue
         if u == v2:
             break
+        if limit is not None and len(done) >= limit:
+            return []
         done.add(u)
         nb, w = graph.neighbours(u)
         for x, wx in zip(nb.tolist(), w.tolist()):

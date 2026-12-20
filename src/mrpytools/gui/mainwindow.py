@@ -129,6 +129,12 @@ def _hrow(*items, margins=(0, 0, 0, 0)):
     return w
 
 
+#: while a point of the surface polygon is carried by the pointer, its paths to its neighbours are
+#: looked for no further than this many vertices (roi/surface.py shortest_path ``limit``): a
+#: search over a whole hemisphere at every move of the mouse would hold the window up
+SURFACE_HOVER_LIMIT = 4000
+
+
 class MainWindow(QtWidgets.QMainWindow):
     # the 3-D view on screen -- the surface display or the multi-axis display's 3-D panel, a
     # gui/mainscene.py Scene -- as (kind 'surface' | 'multi', baseNum, its refresh_display output),
@@ -148,6 +154,7 @@ class MainWindow(QtWidgets.QMainWindow):
     _brush_radius = None            # the brush's size as [ and ] left it (the next brush starts with it)
     _keep_out = False               # ROI > Draw Around Other ROIs: drawing leaves out the voxels they hold
     _others_mask = None             # ... the image's pixels that show them (None: to be found: _others_now)
+    _surf_paths = None              # the surface polygon tool's paths between its vertices, kept: {(a, b): path}
     _read_only = False              # opened with --read-only (the read_only property)
 
     @property
@@ -1722,6 +1729,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 alt, shift = self._tool_modifiers()
                 t.press_vertex(vertex, button, alt, shift)
                 self._tool_update()
+            elif kind == "move" and t.hover_vertex(vertex):     # (a point picked up goes with the pointer)
+                self._tool_update()
             return
         try:
             c = L.surface_mouse_coords(self.v, vertex) if vertex >= 0 else None
@@ -2160,7 +2169,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._tool_shortcuts, self._nudge_shortcuts = [], []
         for seq, name in (("Return", "enter"), ("Enter", "enter"), ("Escape", "escape"),
                           ("Backspace", "backspace"), ("Delete", "delete"),
-                          ("[", "["), ("]", "]")):            # (the brush's size)
+                          ("[", "["), ("]", "]"),             # (the brush's size)
+                          ("M", "m")):                        # (the surface polygon: a point picked up)
             sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
             sc.setEnabled(False)
             sc.activated.connect(lambda n=name: self._tool_key(n))
@@ -2231,6 +2241,7 @@ class MainWindow(QtWidgets.QMainWindow):
             from ..roi.surface import MeshGraph
             surf = view_get(self.v, "baseSurface")
             self._surf_graph = MeshGraph(surf.vtcs, np.asarray(surf.tris, np.int64) - 1)
+            self._surf_paths = {}
         self._tool_scale()
         self.imageView.set_tool_active(True)
         for sc in self._tool_shortcuts:
@@ -2298,11 +2309,56 @@ class MainWindow(QtWidgets.QMainWindow):
         self._tool_update()
 
     def _tool_key(self, name):
-        if self._tool is not None:
-            self._tool.key(name)
-            if self._tool.descriptor == "brush":
-                self._brush_radius = self._tool.radius
-            self._tool_update()
+        t = self._tool
+        if t is None:
+            return
+        if name == "m":                           # the surface polygon's: pick a point up, put it down
+            if t.descriptor != "surface polygon":
+                return
+            self._surface_pick_up()
+        else:
+            t.key(name)
+        if t.descriptor == "brush":
+            self._brush_radius = t.radius
+        self._tool_update()
+
+    def _surface_pick_up(self):
+        """M with the polygon tool on a surface: the boundary point nearest the pointer -- by the
+        straight distance between the surface's vertices -- is picked up and goes with the pointer
+        until a click puts it down (roi/tools.py ``pick_up``); with a point carried, M puts it
+        down where the pointer is. A drag still turns the surface, also with a point carried."""
+        from ..core.view import view_get
+        t = self._tool
+        if t.held_vertex is not None:
+            if t.hover is not None:
+                t.press_vertex(t.hover)
+            return
+        v = t.vertices
+        if not v or t.hover is None:
+            self.show_message("M picks up a boundary point: put the pointer on the surface near one", 5000)
+            return
+        vt = np.asarray(view_get(self.v, "baseSurface").vtcs, dtype=float)
+        t.pick_up(int(np.argmin(np.linalg.norm(vt[np.asarray(v, dtype=np.int64)] - vt[int(t.hover)], axis=1))))
+
+    def _surface_paths(self, v, held=None):
+        """The shortest paths between the surface polygon's successive vertices ``v`` -- kept
+        from one event to the next: a point carried by the pointer (number ``held``) changes two
+        of them at every move, and those two are looked for no further than SURFACE_HOVER_LIMIT
+        vertices (none is shown beyond: the point's place still is; put down, its paths are
+        found whatever their length)."""
+        from ..roi.surface import shortest_path
+        if self._surf_paths is None or len(self._surf_paths) > 4000:
+            self._surf_paths = {}
+        paths = []
+        for k, (a, b) in enumerate(zip(v[:-1], v[1:])):
+            p = self._surf_paths.get((a, b))
+            if p is None:
+                carried = held is not None and held in (k, k + 1)
+                p = shortest_path(self._surf_graph, a, b, limit=SURFACE_HOVER_LIMIT if carried else None)
+                if p or not carried:              # (a search cut short is not kept)
+                    self._surf_paths[(a, b)] = p
+            paths.append(p)
+        return paths
 
     def _set_keep_out(self, on=False):
         """ROI > Draw Around Other ROIs (checkable; off when the window opens): while it is on,
@@ -2420,10 +2476,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self._cancel_tool()
             self.show_message("ROI drawing cancelled")
         elif t.descriptor == "surface polygon":
-            from ..roi.surface import shortest_path
             v = t.vertices
-            paths = [shortest_path(self._surf_graph, a, b) for a, b in zip(v[:-1], v[1:])]
-            self._set_surface_preview(paths, v)
+            self._set_surface_preview(self._surface_paths(v, t.held_vertex), v)
+            self._show_tool_hint()                # (a point picked up, put down)
         else:
             self.imageView.set_preview(t.preview(), handles=t.handles())
             self._tool_fill()
@@ -2433,6 +2488,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _end_tool(self):
         self._tool = None
+        self._surf_paths = None
         self.imageView.set_tool_active(False)
         self._tool_fill()                         # (no tool: the tint and its number go)
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)   # (a corner's hand: gone with the tool)

@@ -23,7 +23,11 @@ integers). Tools (drawROI.m):
 * ``brush``  (the port's: "Brush" below) paint the voxels with the button held.
 * ``surface polygon``  (surfaces) click the boundary vertices; finish with a Control/Alt/Command- or
   right-click on a vertex *inside* the region (drawSurfaceROI); Backspace removes the last vertex,
-  Escape cancels. Events are vertex numbers (``press_vertex``), not image positions.
+  Escape cancels. Events are vertex numbers (``press_vertex``), not image positions. The port's:
+  a boundary vertex can be picked up (``pick_up``: the window's M key takes the one nearest the
+  pointer), follows the pointer (``hover_vertex``) and is put down by the next click -- clicks,
+  not a drag: a drag turns the surface, also while a vertex is carried. Escape puts it back,
+  Backspace removes it.
 
 Editing a polygon or line before it is accepted (the port's: MATLAB's getpts has none of it, its
 roipoly a polygon that can be reshaped). It needs ``tool.scale``, the screen pixels per axes unit
@@ -121,7 +125,8 @@ HINTS = {
                      "(Esc cancels)",
     "contiguous": "Click a voxel (hold Alt/Command to select all connected regions; Esc cancels)",
     "surface polygon": "Click each boundary vertex of the ROI. To finish, Alt/Command-click (or right-click) a "
-                       "vertex inside the boundary (Backspace removes the last point, Esc cancels)",
+                       "vertex inside the boundary (Backspace removes the last point, Esc cancels; M picks up "
+                       "the point nearest the pointer, to be put down with a click)",
     "freehand": "Hold the mouse button and trace the outline; let go to close it (Esc cancels)",
     "brush": "Paint with the mouse button held (Alt/Command held: unpaint); [ and ] change the brush's size, "
              "Backspace takes back the last stroke; Enter or a right-click applies, Esc cancels",
@@ -194,6 +199,8 @@ class RoiTool:
         self._cursor = None
         self._press_pos = None
         self._verts: list = []            # surface polygon: clicked vertices
+        self._held = None                 # ... the one picked up (pick_up): (its number, the vertex it was)
+        self._hover = None                # ... the vertex under the pointer (hover_vertex)
         self._closed = False              # polygon: the outline is closed (being adjusted)
         # what a press took hold of, until its release: {'k': the corner, or None for an edge not
         # dragged yet ('edge': its first corner, 'q': the point on it); 'off': the corner's place
@@ -232,6 +239,16 @@ class RoiTool:
     def vertices(self) -> list:
         """Surface polygon: the vertices clicked so far (0-based)."""
         return list(self._verts)
+
+    @property
+    def held_vertex(self):
+        """Surface polygon: the number (0-based, in ``vertices``) of the vertex picked up, or None."""
+        return None if self._held is None else self._held[0]
+
+    @property
+    def hover(self):
+        """Surface polygon: the vertex under the pointer (``hover_vertex``), or None."""
+        return self._hover
 
     @property
     def points(self) -> list:
@@ -287,6 +304,9 @@ class RoiTool:
     def hint(self) -> str:
         """What the status bar says: the tool's clicks and keys, for its state."""
         d, m = self._kind, self.method
+        if self._held is not None:
+            return ("Point picked up: click where it goes (the surface can be turned meanwhile); Esc puts it "
+                    "back, Backspace removes it")
         if self.descriptor == "brush":
             return "Brush, radius %g pixel%s: %s%s" % (self.radius, "" if self.radius == 1 else "s",
                                                       HINTS["brush"][0].lower(), HINTS["brush"][1:])
@@ -707,9 +727,36 @@ class RoiTool:
         non-left button ends the selection, taking this vertex as the one inside the ROI."""
         if self.finished or self.descriptor != "surface polygon" or vertex < 0:
             return
+        if self._held is not None:                      # a vertex is carried: the click puts it down here
+            self._verts[self._held[0]] = int(vertex)
+            self._held = None
+            return
         self._verts.append(int(vertex))
         if alt or shift or button != 1:
             self._finish(vertices=list(self._verts))
+
+    def hover_vertex(self, vertex: int) -> bool:
+        """Surface polygon: the pointer is over ``vertex`` (negative: off the surface). A vertex
+        picked up goes with it. True if the vertices changed."""
+        if self.finished or self.descriptor != "surface polygon":
+            return False
+        self._hover = int(vertex) if vertex >= 0 else None
+        if self._held is None or self._hover is None or self._verts[self._held[0]] == self._hover:
+            return False
+        self._verts[self._held[0]] = self._hover
+        return True
+
+    def pick_up(self, k: int) -> bool:
+        """Surface polygon: pick up boundary vertex number ``k`` (0-based, in ``vertices``): it
+        goes with the pointer (``hover_vertex``) until the next click puts it down. True if it
+        was picked up (False: no such vertex, or one is carried already)."""
+        if (self.finished or self.descriptor != "surface polygon" or self._held is not None
+                or not 0 <= int(k) < len(self._verts)):
+            return False
+        self._held = (int(k), self._verts[int(k)])
+        if self._hover is not None:
+            self._verts[int(k)] = self._hover
+        return True
 
     def release(self, x, y):
         """The button's release: lets go of what a polygon's / line's press holds (a drag is over, a
@@ -842,6 +889,9 @@ class RoiTool:
                 (self._pts, self._closed, self._last), self._drag = self._drag["undo"], None
                 self._pts = list(self._pts)
                 self._update_hot()
+            elif self._held is not None:                # the surface vertex carried goes back
+                self._verts[self._held[0]] = self._held[1]
+                self._held = None
             elif self._trace is not None:               # the trace under way is dropped
                 self._trace = None
             elif self._stroke is not None:              # ... the stroke
@@ -865,7 +915,11 @@ class RoiTool:
             if self._kind is not None and self._pts:
                 self._remove_corner()
             elif self.descriptor == "surface polygon" and self._verts:
-                self._verts.pop()
+                if self._held is not None:              # the vertex carried, else the last one
+                    del self._verts[self._held[0]]
+                    self._held = None
+                else:
+                    self._verts.pop()
             elif self._stroke is not None:              # brush: the stroke under way, else the last one
                 self._stroke = self._painted = None
             elif self._strokes:
@@ -879,7 +933,7 @@ class RoiTool:
     def _finish(self, **result):
         self.result = result
         self.done = True
-        self._drag = self._hot = self._nudged = self._trace = self._stroke = None
+        self._drag = self._hot = self._nudged = self._trace = self._stroke = self._held = None
 
     # -- feedback ---------------------------------------------------------------------------
     def preview(self):
