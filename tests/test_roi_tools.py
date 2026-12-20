@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from mrpytools.roi.tools import HINTS, RoiTool
+from mrpytools.roi.tools import HINTS, METHODS, RoiTool
 
 from test_interrogators import sess  # noqa: F401  (fixture used by rv)
 from test_roi import DIMS, rv, set_slice, vox  # noqa: F401  (fixtures/helpers)
@@ -1394,6 +1394,368 @@ def test_pending_is_what_the_tool_would_give_draw_roi():
     s.press_vertex(5)
     s.press_vertex(9)
     assert s.pending() is None
+
+
+def _circle(n, cx=30.0, cy=30.0, r=12.0, turns=1.0):
+    a = np.linspace(0, 2 * np.pi * turns, n, endpoint=False)
+    return [(cx + r * np.cos(t), cy + r * np.sin(t)) for t in a]
+
+
+def _trace(t, points):
+    """Press at the first point, the button held through the others, release at the last."""
+    t.press(*points[0])
+    for p in points[1:-1]:
+        t.move(*p, down=True)
+    t.release(*points[-1])
+
+
+def test_simplify_keeps_the_polyline_within_the_tolerance():
+    from mrpytools.roi.tools import simplify
+    line = [(0, 0), (1, 0.01), (2, -0.01), (3, 0), (4, 5), (5, 5.01), (6, 5)]
+    assert simplify(line, 0.1) == [(0.0, 0.0), (3.0, 0.0), (4.0, 5.0), (6.0, 5.0)]
+    assert simplify(line, 0.0) == [tuple(map(float, p)) for p in line]             # nothing is within nothing
+    assert simplify(line, 100) == [(0.0, 0.0), (6.0, 5.0)]
+    assert simplify([], 1) == [] and simplify([(2, 3)], 1) == [(2.0, 3.0)]
+    assert simplify([(2, 3), (4, 5)], 1) == [(2.0, 3.0), (4.0, 5.0)]
+    # the scale: distances are the screen's -- a bump of 0.2 units is 2 pixels across, 0.2 down
+    bump = [(0, 0), (0.2, 5), (0, 10)]
+    assert len(simplify(bump, 1.0, scale=(10.0, 1.0))) == 3 and len(simplify(bump, 1.0, scale=(1.0, 10.0))) == 2
+    # every point of the original lies within the tolerance of what is kept (random walks)
+    rng = np.random.default_rng(13)
+    for _ in range(30):
+        pts = np.cumsum(rng.normal(0, 1, (200, 2)), axis=0)
+        tol = float(rng.uniform(0.2, 3))
+        kept = np.array(simplify(pts, tol))
+        assert tuple(kept[0]) == tuple(pts[0]) and tuple(kept[-1]) == tuple(pts[-1]) and len(kept) < len(pts)
+        a, b = kept[:-1], kept[1:]
+        seg = b - a
+        for p in pts:
+            t = np.clip(np.einsum("ij,ij->i", p - a, seg) / np.maximum(np.einsum("ij,ij->i", seg, seg), 1e-30), 0, 1)
+            assert np.min(np.hypot(*(p - a - t[:, None] * seg).T)) <= tol + 1e-9
+    # a trace back and forth on one line, and one of a single place
+    assert simplify([(0, 0), (5, 0), (2, 0), (7, 0)], 0.5) == [(0.0, 0.0), (7.0, 0.0)]
+    assert simplify([(1, 1)] * 5, 0.5) == [(1.0, 1.0), (1.0, 1.0)]
+
+
+def test_a_freehand_trace_becomes_a_closed_polygon_to_adjust():
+    from mrpytools.roi.tools import SIMPLIFY_PX, simplify
+    t = RoiTool("freehand", 1)
+    t.scale = (10.0, 10.0)
+    assert t.outline is None and not t.editable and t.draw_descriptor == "polygon"
+    assert t.hint == HINTS["freehand"] and t.preview() == [] and t.pending() is None and t.handles() is None
+    circle = _circle(120)
+    t.press(*circle[0])
+    assert not t.dragging and t.outline is None
+    for p in circle[1:60]:
+        t.move(*p, down=True)
+    (pts, closed), = t.preview()                                # the trace so far, closed as a release would leave it
+    assert closed and len(pts) == 60 and t.pending() == {"points": [tuple(p) for p in pts.tolist()]}
+    for p in circle[60:]:
+        t.move(*p, down=True)
+    t.release(*circle[-1])
+    # the outline: closed, a polygon's, within 1.5 screen pixels (0.15 units) of the trace, far fewer points
+    assert t.outline == "polygon" and t.closed and t.editable and not t.finished
+    assert 8 <= len(t.points) < 40 and t.points == simplify(circle, SIMPLIFY_PX, (10.0, 10.0))
+    radii = np.hypot(*(np.array(t.points) - (30.0, 30.0)).T)
+    assert np.allclose(radii, 12.0, atol=1e-9)                  # (its corners are points of the trace)
+    assert t.hint.startswith("Outline closed: Return, a right-click or a double-click away from it applies it")
+    assert t.pending() == {"points": t.points} and len(t.handles()["points"]) == len(t.points)
+    # ... and from here on it is the polygon tool: a corner dragged, the whole moved, Return
+    k, corner = 3, t.points[3]
+    t.press(*corner)
+    t.move(corner[0] + 2, corner[1] + 1, down=True)
+    t.release(corner[0] + 2, corner[1] + 1)
+    assert t.points[k] == (corner[0] + 2, corner[1] + 1)
+    t.move(30, 30, down=False)
+    assert t.hot_inside
+    n, first = len(t.points), t.points[0]
+    t.press(30, 30)
+    t.move(33, 30, down=True)
+    t.release(33, 30)
+    assert t.points[0] == pytest.approx((first[0] + 3, first[1])) and len(t.points) == n
+    t.key("right")
+    assert t.points[0] == pytest.approx((first[0] + 3.1, first[1]))
+    t.key("enter")
+    assert t.done and list(t.result) == ["points"] and len(t.result["points"]) == n
+
+
+def test_freehand_traces_that_are_none_and_keys_during_a_trace():
+    t = RoiTool("freehand", 1)
+    t.scale = (10.0, 10.0)
+    _click(t, 20, 20)                                           # a click: no outline, the tool waits
+    assert t.outline is None and not t.finished and t.preview() == []
+    _trace(t, [(20, 20), (20.2, 20.1), (20.3, 20.2)])           # less than a drag (5 pixels)
+    assert t.outline is None
+    _trace(t, [(20, 20), (25, 20), (30, 20), (40, 20)])         # a straight stroke encloses nothing
+    assert t.outline is None and not t.finished
+    t.key("enter")                                              # nothing to accept yet
+    t.key("backspace")
+    assert not t.finished and t.outline is None
+    t.press(20, 20, button=2)                                   # the right button starts nothing
+    t.move(30, 30, down=True)
+    assert t.preview() == [] and t.outline is None
+    # Escape during a trace drops the trace; again, it cancels
+    t.press(20, 20)
+    t.move(30, 20, down=True)
+    t.move(30, 30, down=True)
+    assert len(t.preview()[0][0]) == 3
+    t.key("escape")
+    assert not t.finished and t.preview() == [] and t.outline is None
+    t.release(30, 30)                                           # (the button's release after it: nothing)
+    assert t.outline is None
+    t.key("escape")
+    assert t.cancelled
+    # Return during a trace takes the trace as it is
+    t = RoiTool("freehand", 1)
+    t.scale = (10.0, 10.0)
+    t.press(20, 20)
+    for p in ((30, 20), (30, 30), (20, 30)):
+        t.move(*p, down=True)
+    t.key("enter")
+    assert t.done and t.result["points"] == [(20.0, 20.0), (30.0, 20.0), (30.0, 30.0), (20.0, 30.0)]
+    # a release that was not seen: a move without the button ends the trace, and so does a press
+    for end in ("move", "press"):
+        t = RoiTool("freehand", 1)
+        t.scale = (10.0, 10.0)
+        t.press(20, 20)
+        for p in ((30, 20), (30, 30), (20, 30)):
+            t.move(*p, down=True)
+        if end == "move":
+            t.move(50, 50, down=False)
+        else:
+            t.press(50, 50)                                     # ... a press on the closed outline's outside
+        assert t.outline == "polygon" and t.closed and len(t.points) == 4 and not t.dragging
+    # a double click's second press starts a trace as a press does
+    t = RoiTool("freehand", 1)
+    t.scale = (10.0, 10.0)
+    _click(t, 20, 20)
+    t.double_click(20, 20)
+    for p in ((30, 20), (30, 30), (20, 30)):
+        t.move(*p, down=True)
+    t.release(20, 30)
+    assert t.outline == "polygon" and len(t.points) == 4
+
+
+def test_a_freehand_trace_keeps_to_the_bounds_and_takes_points_by_the_screen():
+    t = RoiTool("freehand", 1)
+    t.scale = (10.0, 10.0)
+    t.bounds = (0.5, 0.5, 40.5, 40.5)
+    _trace(t, [(10, 10), (60, 10), (60, 60), (10, 60), (10, 12)])
+    assert t.outline == "polygon"
+    assert t.points == [(10.0, 10.0), (40.5, 10.0), (40.5, 40.5), (10.0, 40.5), (10.0, 12.0)]
+    # points closer than 2 screen pixels to the last one taken are not taken: 400 moves of 0.5 pixels
+    # give a point every 4 or 5 moves
+    t = RoiTool("freehand", 1)
+    t.scale = (10.0, 10.0)
+    path = [(10 + 0.05 * k, 10.0) for k in range(200)] + [(20.0, 10 + 0.05 * k) for k in range(200)]
+    t.press(*path[0])
+    for p in path[1:]:
+        t.move(*p, down=True)
+    assert 78 < len(t.preview()[0][0]) < 104                    # 20 units = 200 pixels of path
+    t.release(15, 22)                                           # an L, the way to the release, the closing edge
+    assert t.outline == "polygon" and len(t.points) == 4 and t.points[0] == (10.0, 10.0)
+    assert t.points[1] == pytest.approx((20.0, 10.0), abs=0.06) and t.points[2] == pytest.approx((20.0, 20.0), abs=0.2)
+    assert t.points[3] == (15.0, 22.0)
+    # the trace that comes back to its start has one corner there
+    t = RoiTool("freehand", 1)
+    t.scale = (10.0, 10.0)
+    _trace(t, [(10, 10), (30, 10), (30, 30), (10, 30), (10.05, 10.05)])
+    assert t.points == [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]
+    # the roiPolygonMethod's ways to end hold for the closed outline
+    t = RoiTool("freehand", 1, method="getptsNoDoubleClick")
+    assert t.method == "getptsNoDoubleClick"
+    t.scale = (10.0, 10.0)
+    _trace(t, [(10, 10), (30, 10), (30, 30), (10, 30)])
+    t.press(50, 50, button=2)                                   # (no right-click ending with it)
+    t.release(50, 50)
+    assert not t.finished and t.hint.startswith("Outline closed: Return applies it")
+    # without a scale (a script): every move is a point, none is thinned away but those on a line
+    t = RoiTool("freehand", 1)
+    _trace(t, [(10, 10), (20, 10), (30, 10), (30, 30), (10, 30)])
+    assert t.outline == "polygon" and t.closed and not t.editable
+    assert t.points == [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]
+    assert t.hint == "Outline closed: Return or a double-click applies it, Esc cancels"
+    t.key("return")
+    assert t.done and len(t.result["points"]) == 4
+
+
+def _disc(cx, cy, r):
+    """The pixels whose centres are within r of (cx, cy)."""
+    return {(float(x), float(y)) for x in range(int(cx - r) - 1, int(cx + r) + 2)
+            for y in range(int(cy - r) - 1, int(cy + r) + 2) if (x - cx) ** 2 + (y - cy) ** 2 <= r * r + 1e-9}
+
+
+def test_the_brush_paints_the_pixels_within_its_radius_of_the_path():
+    from mrpytools.roi.tools import BRUSH_RADII, BRUSH_RADIUS
+    t = RoiTool("brush", 1)
+    assert t.radius == BRUSH_RADIUS == 1.5 and t.draw_descriptor == "single voxels" and t.outline is None
+    assert t.hint.startswith("Brush, radius 1.5 pixels: paint with the mouse button held")
+    assert t.pending() is None and t.preview() == []
+    t.move(10.2, 10.4, down=False)
+    (ring, closed), = t.preview()                               # the brush's reach around the pointer
+    assert closed and np.allclose(np.hypot(*(ring - (10.2, 10.4)).T), 1.5) and t.pending() is None
+    _click(t, 10.2, 10.4)                                       # a dab
+    assert set(t.pending()["selected"]) == _disc(10.2, 10.4, 1.5) and len(t.pending()["selected"]) == 7
+    # a stroke: the pixels within the radius of each piece of the path
+    t.press(20, 20)
+    t.move(26, 20, down=True)
+    assert len(t.pending()["selected"]) > 7                     # (the stroke under way counts)
+    t.release(26, 23)
+    path = set()
+    for (x0, y0), (x1, y1) in (((20, 20), (26, 20)), ((26, 20), (26, 23))):
+        for x in range(15, 32):
+            for y in range(15, 28):
+                tt = min(max(((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / ((x1 - x0) ** 2 + (y1 - y0) ** 2), 0), 1)
+                if (x - x0 - tt * (x1 - x0)) ** 2 + (y - y0 - tt * (y1 - y0)) ** 2 <= 1.5 ** 2 + 1e-9:
+                    path.add((float(x), float(y)))
+    assert set(t.pending()["selected"]) == _disc(10.2, 10.4, 1.5) | path
+    assert t.pending()["selected"] == sorted(t.pending()["selected"])
+    # Backspace takes back the last stroke; with Alt / Command held a stroke unpaints
+    t.key("backspace")
+    assert set(t.pending()["selected"]) == _disc(10.2, 10.4, 1.5)
+    t.press(11, 10, alt=True)
+    t.release(11, 10)
+    assert set(t.pending()["selected"]) == _disc(10.2, 10.4, 1.5) - _disc(11, 10, 1.5) != set()
+    t.key("backspace")
+    assert set(t.pending()["selected"]) == _disc(10.2, 10.4, 1.5)
+    t.key("backspace")
+    t.key("backspace")
+    assert t.pending() is None and not t.finished
+    # [ and ] step the radius through its list, and stop at its ends
+    for _ in range(20):
+        t.key("[")
+    assert t.radius == BRUSH_RADII[0] == 0.71 and t.hint.startswith("Brush, radius 0.71 pixels")
+    for x, y in ((10.49, 10.49), (10.5, 10.5), (10.0, 10.0), (9.51, 10.49)):
+        b = RoiTool("brush", 1)
+        b.radius = BRUSH_RADII[0]
+        _click(b, x, y)                                         # the smallest reaches the pixel under the pointer
+        assert (float(round(x - 1e-9)), float(round(y - 1e-9))) in b.pending()["selected"] or (x, y) == (10.5, 10.5)
+        assert b.pending() is not None
+    t.key("]")
+    assert t.radius == 1.0 and t.hint.startswith("Brush, radius 1 pixel:")
+    for _ in range(20):
+        t.key("]")
+    assert t.radius == BRUSH_RADII[-1] == 24.0
+    _click(t, 50, 50)
+    assert set(t.pending()["selected"]) == _disc(50, 50, 24)
+    # Return gives the pixels painted, as 'single voxels' takes them
+    before = t.pending()
+    t.key("enter")
+    assert t.done and t.result == before and t.pending() is None and t.preview() == []
+
+
+def test_brush_strokes_keep_to_the_bounds_and_end_as_the_other_tools():
+    t = RoiTool("brush", 1)
+    t.bounds = (0.5, 0.5, 20.4999, 10.4999)                     # an image of 10 rows, 20 columns
+    t.radius = 3.0
+    t.press(-5, 5)
+    t.move(30, 5, down=True)
+    t.release(18, 14)
+    sel = t.pending()["selected"]
+    assert min(x for x, y in sel) == 1 and max(x for x, y in sel) == 20
+    assert min(y for x, y in sel) == 2 and max(y for x, y in sel) == 10
+    _click(t, 100, 100)                                         # all of it beyond the image: no stroke
+    assert t.pending()["selected"] == sel and len(t._strokes) == 1
+    # a right-click ends, and is not a dab; Escape during a stroke drops the stroke, else cancels
+    t.press(10, 5, button=2)
+    assert t.done and t.result == {"selected": sel}
+    t = RoiTool("brush", 1)
+    _click(t, 10, 10)
+    t.press(20, 20)
+    t.move(25, 20, down=True)
+    t.key("escape")
+    assert not t.finished and set(t.pending()["selected"]) == _disc(10, 10, 1.5)
+    t.release(25, 20)                                           # (the button's release after it: nothing)
+    assert set(t.pending()["selected"]) == _disc(10, 10, 1.5)
+    t.press(20, 20)
+    t.key("backspace")                                          # Backspace during a stroke: that stroke
+    assert set(t.pending()["selected"]) == _disc(10, 10, 1.5)
+    t.key("escape")
+    assert t.cancelled and t.pending() is None
+    # a release that was not seen: a move without the button ends the stroke where it was
+    t = RoiTool("brush", 1)
+    t.press(10, 10)
+    t.move(14, 10, down=True)
+    t.move(40, 40, down=False)
+    assert t._stroke is None and max(x for x, y in t.pending()["selected"]) == 15
+    t.press(30, 30)                                             # and a press starts the next
+    t.double_click(30, 30)                                      # (a double click's second press: a dab too)
+    t.release(30, 30)
+    assert len(t._strokes) == 3
+    # Return while a stroke is under way takes the stroke too
+    t = RoiTool("brush", 0)
+    t.press(10, 10)
+    t.key("return")
+    assert t.done and set(t.result["selected"]) == _disc(10, 10, 1.5) and t.sgn == 0
+    # the brush drives draw_roi's 'single voxels'
+    base = _naming_base_coords((30, 30))
+    assert _named_pixels(draw.single_voxel_coords(base, t.result["selected"])) == \
+        {(int(y), int(x)) for x, y in _disc(10, 10, 1.5)}
+    assert _mask_pixels(draw.pixel_mask((30, 30), t.draw_descriptor, **t.result)) == \
+        {(int(y), int(x)) for x, y in _disc(10, 10, 1.5)}
+
+
+@pytest.mark.parametrize("descriptor", ["freehand", "brush"])
+def test_random_events_keep_the_freehand_and_brush_tools_sound(descriptor):
+    """Random presses, moves, releases, double presses and keys, with and without a scale and
+    bounds, releases missing: nothing raises; what the tool shows and would give draw_roi holds
+    together; a freehand tool that has its outline is a polygon tool; what is painted or traced
+    keeps to the bounds; a finished tool stays as it finished."""
+    from mrpytools.roi.tools import BRUSH_RADII
+    rng = np.random.default_rng(14)
+    for trial in range(150):
+        t = RoiTool(descriptor, trial % 2, method=str(rng.choice(METHODS)))
+        if trial % 4:
+            t.scale = tuple(rng.choice([0.4, 3.0, 10.0, 40.0], 2))
+        b = t.bounds = (0.5, 0.5, 40.4999, 30.4999) if trial % 3 == 0 else None
+        frozen = None
+        for _ in range(80):
+            x, y = (rng.uniform(-5, 50, 2) if rng.random() < 0.5 or t._cursor is None
+                    else np.array(t._cursor) + rng.normal(0, 1.0, 2))
+            what = rng.choice(["press", "move", "move", "move", "move", "release", "release", "double", "key", "leave"])
+            if what == "press":
+                t.press(x, y, button=int(rng.choice([1, 1, 1, 1, 2])), alt=bool(rng.random() < 0.2),
+                        shift=bool(rng.random() < 0.1))
+            elif what == "move":
+                t.move(x, y, down=[True, True, False, None][int(rng.integers(4))])
+            elif what == "release":
+                t.release(x, y)
+            elif what == "double":
+                t.double_click(x, y)
+            elif what == "leave":
+                t.leave()
+            else:
+                t.key(str(rng.choice(["backspace", "delete", "enter", "escape", "[", "]", "]", "left", "shift+down", "x"])))
+            assert isinstance(t.hint, str) and t.hint
+            for pts, closed in t.preview():
+                assert np.asarray(pts).ndim == 2 and np.all(np.isfinite(pts))
+            p = t.pending()
+            assert p is None or (list(p) == [("selected" if descriptor == "brush" else "points")] and len(p[list(p)[0]]))
+            assert t.draw_descriptor == ("single voxels" if descriptor == "brush" else "polygon")
+            if descriptor == "brush":
+                assert t.outline is None and t.radius in BRUSH_RADII and t.handles() is None
+                assert t.hint.startswith("Brush, radius %g pixel" % t.radius)
+                if p is not None:
+                    sel = p["selected"]
+                    assert sel == sorted(set(sel)) and all(float(v).is_integer() for q in sel for v in q)
+                    assert b is None or all(1 <= q[0] <= 40 and 1 <= q[1] <= 30 for q in sel)
+            else:
+                assert t.outline in (None, "polygon") and (t._trace is None or t.outline is None)
+                if t.outline is None:
+                    assert t._pts == [] and not t.closed and not t.dragging and t.handles() is None
+                    assert t.hint == HINTS["freehand"]
+                    assert b is None or all(b[0] <= q[0] <= b[2] and b[1] <= q[1] <= b[3] for q in t._trace or [])
+                elif not t.finished:
+                    assert t.hint.startswith("Outline closed") == t.closed
+                    assert t.closed == (len(t._pts) >= 3) or not t.closed       # (Backspace may open it)
+                    assert (t.handles() is None) == (not t.editable or not t._pts)
+            if t.finished:
+                state = (t.done, t.cancelled, t.result)
+                assert frozen is None or state == frozen
+                frozen = state
+                assert p is None and t._trace is None and t._stroke is None and not t.dragging
+                if t.done:
+                    assert list(t.result) == ["selected" if descriptor == "brush" else "points"]
 
 
 def test_edited_polygon_drives_draw_roi(rv):  # noqa: F811

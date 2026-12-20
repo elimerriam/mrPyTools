@@ -8425,9 +8425,10 @@ def _show_the_tseries_volume(win, qtbot):
         qtbot.waitUntil(lambda: win.imageView._shape != (361, 361), timeout=5000)
 
 
-def _polygon_on_the_volume(win, qtbot, monkeypatch, create=True):
-    """ROI > Create > Polygon (or Add, on the ROI made before) on the tseries volume, with the
-    keyboard's modifiers pinned (test_draw_roi_rectangle_polygon_and_undo says why). Returns the
+def _polygon_on_the_volume(win, qtbot, monkeypatch, create=True, tool="polygon", sgn=1):
+    """ROI > Create > Polygon (or Add, on the ROI made before; or another ``tool``, or Subtract:
+    ``sgn`` 0) on the tseries volume, with the keyboard's modifiers pinned
+    (test_draw_roi_rectangle_polygon_and_undo says why). Returns the
     tool, the image view, four corners of a rectangle around the image's centre -- far enough
     apart on the screen for a press on one not to take another --, and 8 screen pixels in the
     image's units across and down (more than a click's slack: a drag)."""
@@ -8436,7 +8437,7 @@ def _polygon_on_the_volume(win, qtbot, monkeypatch, create=True):
     monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
     _show_the_tseries_volume(win, qtbot)
     monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: d)       # New ROI dialog: defaults
-    win._start_tool("polygon", 1, create=create)
+    win._start_tool(tool, sgn, create=create)
     iv = win.imageView
     h, w = iv._shape
     dx, dy = max(4, w // 5), max(4, h // 5)
@@ -8747,6 +8748,126 @@ def test_roi_tool_tints_the_pixels_it_would_take_and_counts_them(win, qtbot, mon
     assert 0 < count <= int(mask.sum())
     if float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 == 0:
         assert count == int(mask.sum())
+
+
+@pytest.mark.session
+def test_freehand_tool_traces_an_outline_that_becomes_a_polygon(win, qtbot, monkeypatch):
+    """ROI > Create > Freehand: the outline is traced with the button held -- the pixels inside
+    the trace are tinted as it grows --, and the release makes it a closed polygon with far fewer
+    corners than the trace had points, to be adjusted as any polygon and applied with Return."""
+    from PySide6 import QtCore
+    from mrpytools.core.view import view_get
+    from mrpytools.roi.draw import poly_mask
+    roi_menu = _top_menu(win, "ROI")
+    for sub in ("Create", "Add", "Subtract"):                   # the port's two tools, after MATLAB's
+        assert [a.text() for a in _submenu(roi_menu, sub).actions()][-3:] == ["", "Freehand", "Brush"]
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch, tool="freehand")
+    native = iv.canvas.native
+    E, B = QtCore.QEvent.Type, QtCore.Qt.MouseButton
+    assert t.descriptor == "freehand" and t.outline is None and t.method == "getpts"
+    assert win.statusBar().currentMessage() == "New ROI: Hold the mouse button and trace the outline; let go to " \
+                                               "close it (Esc cancels)"
+    # (the real pointer: not into this -- the window is this test's own)
+    native.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    x0, y0 = sum(c[0] for c in corners) / 4, sum(c[1] for c in corners) / 4
+    rx, ry = corners[1][0] - x0, corners[2][1] - y0             # an ellipse through the rectangle's sides
+    angles = np.linspace(0, 2 * np.pi, 97)[:-1]
+    path = [iv.canvas_xy(x0 + rx * np.cos(a), y0 + ry * np.sin(a)) for a in angles]
+    _send_mouse(native, E.MouseButtonPress, path[0], B.LeftButton, B.LeftButton)
+    for p in path[1:49]:
+        _send_mouse(native, E.MouseMove, p, B.NoButton, B.LeftButton)
+    assert t.outline is None and iv.fill_mask is not None       # half way round: the trace so far, tinted
+    half = int(iv.fill_mask.sum())
+    assert 0 < half == win._fill_count
+    for p in path[49:]:
+        _send_mouse(native, E.MouseMove, p, B.NoButton, B.LeftButton)
+    _send_mouse(native, E.MouseButtonRelease, path[-1], B.LeftButton, B.NoButton)
+    assert t.outline == "polygon" and t.closed and t.editable and win._tool is t
+    assert 5 <= len(t.points) <= 48 and iv.handle_count() == len(t.points)      # (the trace: 96 moves)
+    assert win.statusBar().currentMessage().startswith("New ROI: Outline closed: Return")
+    pts = np.array(t.points)
+    inside = poly_mask(iv._shape, pts[:, 0], pts[:, 1])
+    assert np.array_equal(iv.fill_mask, inside) and int(inside.sum()) > half
+    assert win._count_label.text().startswith(f"{int(inside.sum())} pixels inside")
+    # the outline is the polygon tool's now: a drag inside it moves it all
+    start = iv.canvas_xy(x0, y0)
+    _send_mouse(native, E.MouseMove, start, B.NoButton, B.NoButton)
+    assert t.hot_inside
+    _drag(qtbot, native, [start, iv.canvas_xy(x0 + ux, y0), iv.canvas_xy(x0 + 2 * ux, y0)])
+    assert np.array(t.points) == pytest.approx(pts + (2 * ux, 0), abs=1e-3)
+    pts = np.array(t.points)
+    mask = poly_mask(iv._shape, pts[:, 0], pts[:, 1])
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert iv.fill_mask is None and not win._count_label.isVisible()
+    n = _roi_pixel_count(win)
+    assert 0 < n <= int(mask.sum())
+    if float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 == 0:
+        assert n == int(mask.sum())
+
+
+@pytest.mark.session
+def test_brush_paints_and_erases_voxels(win, qtbot, monkeypatch):
+    """ROI > Create > Brush paints the pixels within its radius of the pointer's path -- tinted
+    and counted as they are painted; [ and ] change its size, a stroke with Alt / Command held
+    unpaints, Backspace takes back the last stroke, Return applies. ROI > Subtract > Brush is the
+    eraser: its strokes take voxels out of the ROI."""
+    from PySide6 import QtCore
+    from mrpytools.core.view import view_get
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch, tool="brush")
+    native = iv.canvas.native
+    keys = {sc.key().toString(): sc for sc in win._tool_shortcuts}
+    assert t.descriptor == "brush" and t.radius == 1.5 and keys["["].isEnabled() and keys["]"].isEnabled()
+    assert win.statusBar().currentMessage().startswith("New ROI: Brush, radius 1.5 pixels: paint")
+    # (the real pointer: not into this -- the window is this test's own)
+    native.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    h, w = iv._shape
+    x0, y0 = w // 2, h // 2                                     # a pixel's centre
+
+    def painted():
+        return set() if iv.fill_mask is None else {(int(c) + 1, int(r) + 1) for r, c in zip(*np.nonzero(iv.fill_mask))}
+
+    def block(xs, ys):
+        return {(x, y) for x in xs for y in ys}
+    _drag(qtbot, native, [iv.canvas_xy(x0, y0)])                # a dab: the pixels within 1.5 of its centre
+    assert painted() == block(range(x0 - 1, x0 + 2), range(y0 - 1, y0 + 2)) and win._fill_count == 9
+    assert win._count_label.text() == "9 pixels inside (F hides the tint)"
+    assert len(t.preview()) == 1 and len(t.preview()[0][0]) == 32      # the brush's reach around the pointer
+    # a stroke four pixels to the right, two rows further down
+    _drag(qtbot, native, [iv.canvas_xy(x0, y0 + 4), iv.canvas_xy(x0 + 2, y0 + 4), iv.canvas_xy(x0 + 4, y0 + 4)])
+    stroke = block(range(x0 - 1, x0 + 6), range(y0 + 3, y0 + 6))
+    assert painted() == block(range(x0 - 1, x0 + 2), range(y0 - 1, y0 + 2)) | stroke and win._fill_count == 30
+    win._tool_key("backspace")                                  # the last stroke is taken back
+    assert win._fill_count == 9
+    keys["]"].activated.emit()                                  # a larger brush
+    assert t.radius == 2.0 and win.statusBar().currentMessage().startswith("New ROI: Brush, radius 2 pixels")
+    _drag(qtbot, native, [iv.canvas_xy(x0, y0)])
+    assert win._fill_count == 13 and (x0 + 2, y0) in painted() and (x0 + 2, y0 + 1) not in painted()
+    keys["["].activated.emit()
+    keys["["].activated.emit()
+    assert t.radius == 1.0
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (True, False))     # Alt / Command held: unpaint
+    _drag(qtbot, native, [iv.canvas_xy(x0, y0)])
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
+    assert win._fill_count == 13 - 5 and (x0, y0) not in painted() and (x0 + 1, y0 + 1) in painted()
+    mask = iv.fill_mask.copy()
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert iv.fill_mask is None and not keys["["].isEnabled()
+    turned = float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 != 0
+    n = _roi_pixel_count(win)
+    assert 0 < n <= int(mask.sum()) and (turned or n == 8)
+    # the eraser: ROI > Subtract > Brush on the same ROI
+    t, iv, corners, _ = _polygon_on_the_volume(win, qtbot, monkeypatch, create=False, tool="brush", sgn=0)
+    assert t.sgn == 0 and t.radius == 1.0                       # (the brush's size is the window's to remember)
+    assert win.statusBar().currentMessage().startswith("Subtract: Brush, radius 1 pixel:")
+    keys["]"].activated.emit()
+    assert t.radius == 1.5
+    _drag(qtbot, native, [iv.canvas_xy(x0 + 2, y0)])            # over the ring's right side: three of its pixels
+    assert painted() == block(range(x0 + 1, x0 + 4), range(y0 - 1, y0 + 2))
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert turned or _roi_pixel_count(win) == 8 - 3
 
 
 # ----------------------------------------------------------------------------------------------

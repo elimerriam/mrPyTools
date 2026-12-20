@@ -18,6 +18,9 @@ integers). Tools (drawROI.m):
 * ``single voxels``  left click toggles the voxel under the pointer; finish with Alt/Command-click,
   right-click or Enter (the finishing click itself is not used); Escape cancels.
 * ``contiguous``  one click; with Alt/Command held all connected regions are taken.
+* ``freehand``  (the port's: "Freehand" below) press, trace the outline with the button held,
+  let go: the trace becomes a closed polygon, to be adjusted and accepted as one.
+* ``brush``  (the port's: "Brush" below) paint the voxels with the button held.
 * ``surface polygon``  (surfaces) click the boundary vertices; finish with a Control/Alt/Command- or
   right-click on a vertex *inside* the region (drawSurfaceROI); Backspace removes the last vertex,
   Escape cancels. Events are vertex numbers (``press_vertex``), not image positions.
@@ -80,6 +83,23 @@ the pointer goes with the button held -- ``move`` with ``down=True`` -- or is re
   corner at the end on free ground, was on the last corner, or closed the outline -- or there
   was no click before it. On an older corner or on an edge, and after a drag, it is two clicks.
   Without a ``scale`` the double click ends the selection at its press, as before.
+
+Freehand (the port's; drawROI has no such tool). A press starts a trace, which takes a point
+whenever the pointer has gone TRACE_PX on (every move, without a ``scale``) -- kept inside
+``tool.bounds`` --; the release ends it, and the trace becomes a polygon: its points thinned so
+that the outline stays within SIMPLIFY_PX of the trace (:func:`simplify`), closed, and from then
+on the tool is the polygon tool with a closed outline -- corners and edges to be dragged, the
+whole to be moved, Return to accept (``method`` as for polygons). A click, or a trace that
+encloses nothing, leaves the tool waiting for a trace; Escape during a trace drops the trace.
+``tool.outline`` says which outline a tool edits: 'polygon' or 'line', for a freehand tool
+'polygon' once its trace has ended, None before -- and for every other tool.
+
+Brush (the port's). Each press-drag-release paints a stroke: the pixels whose centres lie within
+``tool.radius`` (image pixels; ``key('[')`` and ``key(']')`` step it through BRUSH_RADII) of the
+pointer's path, inside ``tool.bounds``; with Alt/Command held at the press the stroke unpaints.
+Backspace takes back the last stroke, Escape during a stroke drops it and otherwise cancels,
+Enter or a right-click ends: the result is the pixels painted, as ``selected`` -- what 'single
+voxels' gives ``draw_roi``. With ROI > Subtract > Brush the tool is the eraser of the ROI.
 """
 
 from __future__ import annotations
@@ -88,7 +108,8 @@ import numpy as np
 
 from ..mlab import mround
 
-__all__ = ["RoiTool", "HINTS", "METHODS", "PICK_PX", "EDGE_PX", "CLICK_PX"]
+__all__ = ["RoiTool", "HINTS", "METHODS", "PICK_PX", "EDGE_PX", "CLICK_PX", "TRACE_PX", "SIMPLIFY_PX",
+           "BRUSH_RADII", "BRUSH_RADIUS", "simplify"]
 
 HINTS = {
     "rectangle": "Click the two opposite corners of the rectangle (Esc cancels)",
@@ -101,6 +122,9 @@ HINTS = {
     "contiguous": "Click a voxel (hold Alt/Command to select all connected regions; Esc cancels)",
     "surface polygon": "Click each boundary vertex of the ROI. To finish, Alt/Command-click (or right-click) a "
                        "vertex inside the boundary (Backspace removes the last point, Esc cancels)",
+    "freehand": "Hold the mouse button and trace the outline; let go to close it (Esc cancels)",
+    "brush": "Paint with the mouse button held (Alt/Command held: unpaint); [ and ] change the brush's size, "
+             "Backspace takes back the last stroke; Enter or a right-click applies, Esc cancels",
 }
 
 #: the ways drawROI takes a polygon -- the values of the roiPolygonMethod preference (module
@@ -111,6 +135,38 @@ _DRAG_MIN = 0.3        # axes units: a press-move-release longer than this is a 
 PICK_PX = 6.0          # screen pixels: a press this close to a corner takes hold of it
 EDGE_PX = 4.0          # screen pixels: a press this close to an edge takes hold of the edge
 CLICK_PX = 5.0         # screen pixels: a press and a release closer than this are a click
+TRACE_PX = 2.0         # screen pixels: a freehand trace takes a point when the pointer has gone this far
+SIMPLIFY_PX = 1.5      # screen pixels: how far the outline made of a freehand trace may lie from it
+#: the brush's radii (image pixels) that [ and ] step through; the smallest reaches the pixel under
+#: the pointer wherever in it the pointer is (half a pixel's diagonal), so no path has a gap
+BRUSH_RADII = (0.71, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0)
+BRUSH_RADIUS = 1.5     # ... and the one a brush starts with
+
+
+def simplify(points, tolerance, scale=(1.0, 1.0)) -> list:
+    """The points of the polyline ``points`` [(x, y)] that keep it within ``tolerance`` of all of
+    them (Ramer-Douglas-Peucker; distances after x and y are multiplied by ``scale`` -- screen
+    pixels with a tool's scale); the first and the last are kept."""
+    pts = np.asarray(points, float).reshape(-1, 2)
+    n = len(pts)
+    keep = np.zeros(n, bool)
+    keep[[0, n - 1] if n else []] = True
+    q = pts * np.asarray(scale, float).reshape(1, 2)
+    stack = [(0, n - 1)]
+    while stack:
+        a, b = stack.pop()
+        if b <= a + 1:
+            continue
+        seg, rel = q[b] - q[a], q[a + 1:b] - q[a]
+        len2 = float(seg @ seg)
+        if len2 > 0:
+            rel = rel - np.clip(rel @ seg / len2, 0.0, 1.0)[:, None] * seg
+        d = np.hypot(rel[:, 0], rel[:, 1])
+        k = int(np.argmax(d))
+        if d[k] > tolerance:
+            keep[a + 1 + k] = True
+            stack += [(a, a + 1 + k), (a + 1 + k, b)]
+    return [(float(x), float(y)) for x, y in pts[keep]]
 
 
 class RoiTool:
@@ -121,7 +177,9 @@ class RoiTool:
         self.sgn = sgn
         # drawROI.m:268-285: 'roipoly', 'getptsNoDoubleClick', anything else getpts -- for polygons;
         # its line (and calcDist) always call getpts
-        self.method = method if (descriptor == "polygon" and method in METHODS) else "getpts"
+        self.method = method if (descriptor in ("polygon", "freehand") and method in METHODS) else "getpts"
+        # the outline the editing works on ('polygon' | 'line' | None): the class's ``outline``
+        self._kind = descriptor if descriptor in ("polygon", "line") else None
         #: screen pixels per axes unit (x, y), set by the window: with it the corners of a polygon
         #: or line can be taken hold of (module docstring, "Editing"); None: getpts alone
         self.scale = None
@@ -151,11 +209,24 @@ class RoiTool:
         # what the arrow keys move, from the first press of one until the pointer moves: a corner's
         # number, 'all' (the whole outline) or None
         self._nudged = None
+        self._trace = None                # freehand: the points of the trace under way
+        #: brush: its radius in image pixels (``key('[')`` / ``key(']')``: BRUSH_RADII)
+        self.radius = BRUSH_RADIUS
+        self._strokes: list = []          # brush: [(+1 painted | -1 unpainted, {(x, y)})], in their order
+        self._stroke = None               # ... the stroke under way: [sign, {(x, y)}, the pointer's last place]
+        self._painted = None              # ... the pixels painted in all, sorted (a cache: _selection)
 
     @property
     def draw_descriptor(self) -> str:
         """The ``draw_roi`` descriptor this tool's result is for."""
-        return "polygon" if self.descriptor == "surface polygon" else self.descriptor
+        return {"surface polygon": "polygon", "freehand": "polygon", "brush": "single voxels"}.get(
+            self.descriptor, self.descriptor)
+
+    @property
+    def outline(self):
+        """The outline this tool edits -- 'polygon' or 'line'; a freehand tool's 'polygon' once
+        its trace has ended --, or None."""
+        return self._kind
 
     @property
     def vertices(self) -> list:
@@ -178,7 +249,7 @@ class RoiTool:
     @property
     def editable(self) -> bool:
         """The corners of this polygon / line can be taken hold of (a ``scale`` is set)."""
-        return self.descriptor in ("polygon", "line") and self._scale() is not None
+        return self._kind is not None and self._scale() is not None
 
     @property
     def closed(self) -> bool:
@@ -215,9 +286,12 @@ class RoiTool:
     @property
     def hint(self) -> str:
         """What the status bar says: the tool's clicks and keys, for its state."""
-        d, m = self.descriptor, self.method
-        if d not in ("polygon", "line"):
-            return HINTS[d]
+        d, m = self._kind, self.method
+        if self.descriptor == "brush":
+            return "Brush, radius %g pixel%s: %s%s" % (self.radius, "" if self.radius == 1 else "s",
+                                                      HINTS["brush"][0].lower(), HINTS["brush"][1:])
+        if d is None:
+            return HINTS[self.descriptor]
         if self._closed:
             if not self.editable:
                 accept = "Return applies it" if m == "getptsNoDoubleClick" else "Return or a double-click applies it"
@@ -269,7 +343,7 @@ class RoiTool:
         the point on it nearest the pointer --, else None (also when the tool is not editable).
         ``reach``: times the two distances."""
         scale = self._scale()
-        if scale is None or self.descriptor not in ("polygon", "line") or not self._pts:
+        if scale is None or self._kind is None or not self._pts:
             return None
         p = (x, y)
         dist = [self._px(p, q) for q in self._pts]
@@ -379,7 +453,7 @@ class RoiTool:
             return True
         elif g["click"] == "append":                    # getpts: a point at the click, at the end
             self._pts.append(g["press"])
-            on_edge = g["k"] is None and self.descriptor == "polygon"
+            on_edge = g["k"] is None and self._kind == "polygon"
             self._last = ("edge" if on_edge else "append", len(self._pts) - 1)
         elif g["click"] == "close":
             self._last = ("close", 0) if self._close() else ("corner", 0)
@@ -389,7 +463,7 @@ class RoiTool:
 
     def _close(self) -> bool:
         """Close a polygon's outline (three corners at least); True if this closed it."""
-        if self.descriptor == "polygon" and len(self._pts) > 2 and not self._closed:
+        if self._kind == "polygon" and len(self._pts) > 2 and not self._closed:
             self._closed = True
             return True
         return False
@@ -398,7 +472,7 @@ class RoiTool:
         """A press of the polygon / line tools (module docstring, "Editing")."""
         if self._let_go():                              # (something was still held: its release was not seen)
             return
-        poly = self.descriptor == "polygon"
+        poly = self._kind == "polygon"
         hit = self._hit(x, y)
         on_corner = hit is not None and hit[0] == "node"
         before = self._snapshot()
@@ -489,6 +563,18 @@ class RoiTool:
         self._cursor = (x, y)
         if self.finished:
             return
+        if self._trace is not None:                     # a freehand trace under way
+            if down is False:
+                self._end_trace()                       # (its release was not seen)
+            else:
+                self._trace_to(x, y)
+            return
+        if self._stroke is not None:                    # a brush stroke under way
+            if down is False:
+                self._end_stroke()
+            else:
+                self._stamp(x, y)
+            return
         if self._drag is not None:
             if down is not False:
                 self._drag_to(x, y)
@@ -496,6 +582,72 @@ class RoiTool:
             if self._let_go():
                 return
         self._update_hot()
+
+    # -- freehand: the trace ---------------------------------------------------------------------
+    def _trace_to(self, x, y):
+        """The pointer went to (x, y) with the button held: the trace takes the point when it is
+        TRACE_PX on from its last one (every other place, without a scale)."""
+        p = self._inside(x, y)
+        if p != self._trace[-1] and (self._scale() is None or self._px(p, self._trace[-1]) >= TRACE_PX):
+            self._trace.append(p)
+
+    def _end_trace(self, x=None, y=None):
+        """The trace ends (at (x, y), if given): it becomes a closed polygon -- its points thinned
+        (:func:`simplify`) -- and the tool the polygon tool with a closed outline. A click, or a
+        trace that encloses nothing (fewer than three points left), is dropped: no outline yet."""
+        trace, self._trace = self._trace, None
+        if x is not None and self._inside(x, y) != trace[-1]:
+            trace.append(self._inside(x, y))
+        scale = self._scale()
+        pts = simplify(trace, SIMPLIFY_PX if scale else 0.0, scale or (1.0, 1.0))
+        if len(pts) > 3 and self._px(pts[-1], pts[0]) < (TRACE_PX if scale else 1e-9):
+            pts = pts[:-1]                              # (the trace came back to its start: one corner there)
+        xs, ys = [q[0] for q in trace], [q[1] for q in trace]
+        extent = self._px((min(xs), min(ys)), (max(xs), max(ys)))
+        if len(pts) < 3 or extent < (CLICK_PX if scale else _DRAG_MIN):
+            return
+        self._pts, self._closed, self._kind = pts, True, "polygon"
+        self._last = ("edit", None)
+        self._update_hot()
+
+    # -- brush: the strokes ------------------------------------------------------------------------
+    def _stamp(self, x, y):
+        """The brush goes on to (x, y): the pixels whose centres are within ``radius`` of the way
+        from where it was -- and inside ``bounds`` -- are the stroke's."""
+        g = self._stroke
+        (x0, y0), r = g[2], float(self.radius)
+        g[2] = (x, y)
+        lo = [int(np.floor(min(a, b) - r)) for a, b in ((x0, x), (y0, y))]
+        hi = [int(np.ceil(max(a, b) + r)) for a, b in ((x0, x), (y0, y))]
+        b = self.bounds
+        if b is not None:
+            lo = [max(lo[0], int(np.ceil(b[0]))), max(lo[1], int(np.ceil(b[1])))]
+            hi = [min(hi[0], int(np.floor(b[2]))), min(hi[1], int(np.floor(b[3])))]
+        if hi[0] < lo[0] or hi[1] < lo[1]:
+            return
+        gx, gy = np.meshgrid(np.arange(lo[0], hi[0] + 1, dtype=float), np.arange(lo[1], hi[1] + 1, dtype=float))
+        dx, dy = x - x0, y - y0
+        len2 = dx * dx + dy * dy
+        t = np.clip(((gx - x0) * dx + (gy - y0) * dy) / len2, 0.0, 1.0) if len2 > 0 else 0.0
+        near = (gx - x0 - t * dx) ** 2 + (gy - y0 - t * dy) ** 2 <= r * r + 1e-9
+        g[1].update(zip(gx[near].tolist(), gy[near].tolist()))
+        self._painted = None
+
+    def _end_stroke(self):
+        g, self._stroke = self._stroke, None
+        if g is not None and g[1]:
+            self._strokes.append((g[0], g[1]))
+        self._painted = None
+
+    def _selection(self) -> list:
+        """The pixels painted, [(x, y)] sorted: every stroke's in turn added or (unpainting) taken
+        away, the one under way too."""
+        if self._painted is None:
+            sel: set = set()
+            for sign, pixels in self._strokes + ([(self._stroke[0], self._stroke[1])] if self._stroke else []):
+                sel = (sel | pixels) if sign > 0 else (sel - pixels)
+            self._painted = sorted(sel)
+        return self._painted
 
     def leave(self):
         """The pointer left the image: nothing is under it any more (what a press holds stays held)."""
@@ -519,8 +671,23 @@ class RoiTool:
                 self._pts = [(x, y)]
             else:
                 self._finish(region=[self._pts[0], (x, y)])
-        elif d in ("polygon", "line"):
+        elif d == "freehand" and self._kind is None:
+            if self._trace is not None:                 # (a trace whose release was not seen: it ends)
+                self._end_trace()
+                if self._kind is not None:
+                    self._press_outline(x, y, button, shift)
+                    return
+            if button == 1:
+                self._trace = [self._inside(x, y)]
+        elif self._kind is not None:
             self._press_outline(x, y, button, shift)
+        elif d == "brush":
+            self._end_stroke()                          # (one whose release was not seen)
+            if button != 1:
+                self._finish(selected=list(self._selection()))      # the finishing click is not used
+                return
+            self._stroke = [-1 if alt else 1, set(), (x, y)]
+            self._stamp(x, y)
         elif d == "single voxels":
             if button != 1 or alt:
                 self._finish(selected=list(self._sel))  # the finishing click is not used
@@ -550,6 +717,15 @@ class RoiTool:
         if self.finished:
             return
         x, y = float(x), float(y)
+        if self._trace is not None:
+            self._cursor = (x, y)
+            self._end_trace(x, y)
+            return
+        if self._stroke is not None:
+            self._cursor = (x, y)
+            self._stamp(x, y)
+            self._end_stroke()
+            return
         if self._drag is not None:
             self._drag_to(x, y)
             self._cursor = (x, y)
@@ -567,7 +743,11 @@ class RoiTool:
     def double_click(self, x, y):
         """The second press of a double click (Qt sends it in place of a press; the first click
         came as a ``press`` and a ``release``). Module docstring, "The double click"."""
-        if self.finished or self.descriptor not in ("polygon", "line"):
+        if self.finished:
+            return
+        if self._kind is None:
+            if self.descriptor in ("freehand", "brush"):    # their second press is a press: a trace, a stroke
+                self.press(x, y)
             return
         x, y = float(x), float(y)
         self._nudged = None
@@ -585,7 +765,7 @@ class RoiTool:
         # polygon's when that click added a corner at the end on free ground, was on the last
         # corner or closed the outline (or there was none) -- on an older corner or an edge, and
         # after a drag, it is two clicks
-        final = (self.descriptor == "line" or did in (None, "append", "close")
+        final = (self._kind == "line" or did in (None, "append", "close")
                  or last == ("corner", len(self._pts) - 1))
         ends = False
         if self._closed and did != "close":             # a closed outline: accepted away from it
@@ -610,7 +790,7 @@ class RoiTool:
         press says which, and the following ones move the same until the pointer moves (a corner
         nudged leaves the pointer). Polygons and lines with a ``scale``; True if something moved."""
         scale = self._scale()
-        if self.finished or scale is None or self.descriptor not in ("polygon", "line") or not self._pts:
+        if self.finished or scale is None or self._kind is None or not self._pts:
             return False
         ux, uy = float(dx) / scale[0], float(dy) / scale[1]
         if not (np.isfinite(ux) and np.isfinite(uy)):
@@ -662,26 +842,44 @@ class RoiTool:
                 (self._pts, self._closed, self._last), self._drag = self._drag["undo"], None
                 self._pts = list(self._pts)
                 self._update_hot()
+            elif self._trace is not None:               # the trace under way is dropped
+                self._trace = None
+            elif self._stroke is not None:              # ... the stroke
+                self._stroke = self._painted = None
             else:
                 self.cancelled = True
                 self._hot = None
         elif n in ("enter", "return"):
-            if self.descriptor in ("polygon", "line"):
+            if self._trace is not None:
+                self._end_trace()                       # (the trace as it is: an outline, or none yet)
+            if self._kind is not None:
                 if self._drag is not None and not self._drag["moved"] and self._let_go():
                     return                              # (a click still held is done first: it ended the tool)
                 self._finish(points=list(self._pts))
             elif self.descriptor == "single voxels":
                 self._finish(selected=list(self._sel))
+            elif self.descriptor == "brush":
+                self._end_stroke()
+                self._finish(selected=list(self._selection()))
         elif n in ("backspace", "delete"):
-            if self.descriptor in ("polygon", "line") and self._pts:
+            if self._kind is not None and self._pts:
                 self._remove_corner()
             elif self.descriptor == "surface polygon" and self._verts:
                 self._verts.pop()
+            elif self._stroke is not None:              # brush: the stroke under way, else the last one
+                self._stroke = self._painted = None
+            elif self._strokes:
+                self._strokes.pop()
+                self._painted = None
+        elif n in ("[", "]") and self.descriptor == "brush":
+            radii = [r for r in BRUSH_RADII if (r > self.radius if n == "]" else r < self.radius)]
+            if radii:
+                self.radius = radii[0] if n == "]" else radii[-1]
 
     def _finish(self, **result):
         self.result = result
         self.done = True
-        self._drag = self._hot = self._nudged = None
+        self._drag = self._hot = self._nudged = self._trace = self._stroke = None
 
     # -- feedback ---------------------------------------------------------------------------
     def preview(self):
@@ -695,15 +893,21 @@ class RoiTool:
         if d == "rectangle" and self._pts and c is not None:
             (x1, y1), (x2, y2) = self._pts[0], c
             out.append((np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], float), True))
-        elif d in ("polygon", "line") and self._pts:
-            on_corner = d == "polygon" and self._hot is not None and self._hot[0] == "node"
+        elif self._trace is not None:                   # a freehand trace: closed, as its release leaves it
+            if len(self._trace) > 1:
+                out.append((np.array(self._trace, float), len(self._trace) > 2))
+        elif self._kind is not None and self._pts:
+            on_corner = self._kind == "polygon" and self._hot is not None and self._hot[0] == "node"
             band = (c is not None and not self.finished and not self._closed
                     and self._drag is None and not on_corner)
             pts = list(self._pts) + ([c] if band else [])
-            out.append((np.array(pts, float), d == "polygon" and len(pts) > 2))
+            out.append((np.array(pts, float), self._kind == "polygon" and len(pts) > 2))
         elif d == "single voxels":
             for (x, y) in self._sel:                    # the voxel outlines of drawROI ('w' squares)
                 out.append((np.array([[x - .5, y - .5], [x + .5, y - .5], [x + .5, y + .5], [x - .5, y + .5]]), True))
+        elif d == "brush" and c is not None and not self.finished:      # the brush's reach around the pointer
+            a = np.linspace(0, 2 * np.pi, 33)[:-1]
+            out.append((np.column_stack([c[0] + self.radius * np.cos(a), c[1] + self.radius * np.sin(a)]), True))
         return out
 
     def pending(self):
@@ -711,19 +915,24 @@ class RoiTool:
         rectangle to the pointer (``region``), a polygon's or line's corners without the rubber
         band (``points``), the voxels toggled (``selected``) --, or None when that would take
         nothing (no second corner, fewer than three corners of a polygon or two of a line, a
-        tool whose click decides: 'contiguous', a surface's polygon). For the window's picture
-        of the pixels inside (roi/draw.py ``pixel_mask``)."""
+        tool whose click decides: 'contiguous', a surface's polygon); a freehand trace as the
+        polygon it would become, a brush's pixels painted (``selected``). For the window's
+        picture of the pixels inside (roi/draw.py ``pixel_mask``)."""
         d, c = self.descriptor, self._cursor
         if self.finished:
             return None
         if d == "rectangle" and self._pts and c is not None:
             return {"region": [self._pts[0], c]}
-        if d == "polygon" and len(self._pts) > 2:
+        if self._trace is not None:                     # a freehand trace: the polygon its release would leave,
+            return {"points": list(self._trace)} if len(self._trace) > 2 else None     # before it is thinned
+        if self._kind == "polygon" and len(self._pts) > 2:
             return {"points": list(self._pts)}
-        if d == "line" and len(self._pts) > 1:
+        if self._kind == "line" and len(self._pts) > 1:
             return {"points": list(self._pts)}
         if d == "single voxels" and self._sel:
             return {"selected": list(self._sel)}
+        if d == "brush" and self._selection():
+            return {"selected": list(self._selection())}
         return None
 
     def handles(self):

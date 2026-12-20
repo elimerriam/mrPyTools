@@ -145,6 +145,7 @@ class MainWindow(QtWidgets.QMainWindow):
     _fill_key = None                # ... what the tint was last made for,
     _fill_count = None              # ... how many pixels it is (None: no tool that takes pixels),
     _count_label = None             # ... and the status bar's label that says so
+    _brush_radius = None            # the brush's size as [ and ] left it (the next brush starts with it)
     _read_only = False              # opened with --read-only (the read_only property)
 
     @property
@@ -611,6 +612,13 @@ class MainWindow(QtWidgets.QMainWindow):
                              ("Line", "line", None), ("Contiguous Voxels", "contiguous", "Ctrl+Y"),
                              ("Single Voxels", "single voxels", "Ctrl+U")):
             act(su, text, lambda checked=False, d=d: self._start_tool(d, 0), shortcut=key)
+        # the port's tools, after MATLAB's (drawROI has neither; roi/tools.py "Freehand", "Brush"):
+        # a traced outline that becomes a polygon, and painting the voxels -- Subtract's is the eraser
+        for sub, sgn, create in ((cr, 1, True), (ad, 1, False), (su, 0, False)):
+            sub.addSeparator()
+            for text, d, key in (("Freehand", "freehand", None), ("Brush", "brush", None)):
+                act(sub, text, lambda checked=False, d=d, sgn=sgn, create=create:
+                    self._start_tool(d, sgn, create=create), shortcut=key)
         act(ro, "Combine", lambda: self._roi_command(RC.cmd_combine))
         # the registry's ROI section (plugins/registry.py '/ROI': GLM_v2's Transform, and what
         # plugins add to the ROI menu), between the window's Combine and Restrict
@@ -2136,13 +2144,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_tool_shortcuts(self):
         """Keys the tools use (Enter finishes, Esc cancels, Backspace removes a point: the one
         under the pointer, else the last); only enabled while a tool is active so they don't
-        steal keys from the text fields. And the arrow keys, with Shift for ten pixels, which
+        steal keys from the text fields; [ and ] change the brush's size, F hides and shows the
+        tint of the pixels a tool would take. And the arrow keys, with Shift for ten pixels, which
         move a polygon's or line's corner or all of it (roi/tools.py ``RoiTool.nudge``): enabled
         only while such an outline has a corner (_tool_update) -- until then, and with the other
         tools, the arrow keys are View > Arrow Keys' (the slice and the scan)."""
         self._tool_shortcuts, self._nudge_shortcuts = [], []
         for seq, name in (("Return", "enter"), ("Enter", "enter"), ("Escape", "escape"),
-                          ("Backspace", "backspace"), ("Delete", "delete")):
+                          ("Backspace", "backspace"), ("Delete", "delete"),
+                          ("[", "["), ("]", "]")):            # (the brush's size)
             sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
             sc.setEnabled(False)
             sc.activated.connect(lambda n=name: self._tool_key(n))
@@ -2162,8 +2172,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """The arrow keys are the active tool's while it is a polygon or line with a corner that
         can be moved (_build_tool_shortcuts)."""
         t = self._tool
-        on = t is not None and not t.finished and t.descriptor in ("polygon", "line") and t.editable \
-            and bool(t.points)
+        on = t is not None and not t.finished and t.outline is not None and t.editable and bool(t.points)
         for sc in self._nudge_shortcuts:
             if sc.isEnabled() != on:
                 sc.setEnabled(on)
@@ -2205,8 +2214,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.warning(self, "ROI",
                                               "(drawROI) This function cannot be used when several ROIs are selected")
                 return
-        method = str(get_pref("roiPolygonMethod") or "getpts") if descriptor == "polygon" else "getpts"
+        method = (str(get_pref("roiPolygonMethod") or "getpts") if descriptor in ("polygon", "freehand")
+                  else "getpts")
         self._tool = RoiTool("surface polygon" if on_surface else descriptor, sgn, method=method)
+        if descriptor == "brush" and self._brush_radius:
+            self._tool.radius = self._brush_radius
         if on_surface:
             from ..roi.surface import MeshGraph
             surf = view_get(self.v, "baseSurface")
@@ -2239,9 +2251,10 @@ class MainWindow(QtWidgets.QMainWindow):
         image's size now (the window may have been resized since the last event), and keeps a
         dragged corner on the image (``RoiTool.bounds``: the extent of its pixels in axes units,
         0.5 to just under the last pixel's far edge -- a point at that edge itself would round to
-        the pixel beyond the image: roi/draw.py line_coords, plot/calcdist.py)."""
+        the pixel beyond the image: roi/draw.py line_coords, plot/calcdist.py). A freehand trace
+        takes its points by the screen and keeps to the same bounds, as the brush's pixels do."""
         t = self._tool
-        if t is not None and t.descriptor in ("polygon", "line"):
+        if t is not None and t.descriptor != "surface polygon":
             t.scale = self.imageView.pixels_per_unit()
             rows, cols = self.imageView._shape
             t.bounds = ((0.5, 0.5, float(np.nextafter(cols + 0.5, 0)), float(np.nextafter(rows + 0.5, 0)))
@@ -2279,6 +2292,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _tool_key(self, name):
         if self._tool is not None:
             self._tool.key(name)
+            if self._tool.descriptor == "brush":
+                self._brush_radius = self._tool.radius
             self._tool_update()
 
     def _tool_fill(self):
@@ -2368,10 +2383,9 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.imageView.set_preview(t.preview(), handles=t.handles())
             self._tool_fill()
-            if t.descriptor in ("polygon", "line"):
-                self._tool_cursor()
-                self._show_tool_hint()
-                self._enable_nudge_keys()
+            self._tool_cursor()
+            self._show_tool_hint()                # (an outline closed, a trace become one, the brush's size)
+            self._enable_nudge_keys()
 
     def _end_tool(self):
         self._tool = None

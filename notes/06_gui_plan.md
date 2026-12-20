@@ -111,6 +111,15 @@ Reusable widgets:
   gives the mask to `ImageView.set_fill` -- an RGBA Image visual made right after the image, so
   over it and under everything a redraw adds -- and writes the number into a permanent label of
   the status bar (the message area is the hint's). F (`_toggle_fill`) hides the tint.
+* **Freehand and Brush** (2026-12-19, his choice; ROI > Create / Add / Subtract, after MATLAB's
+  tools): both live in roi/tools.py as strokes of the same press / move-with-the-button / release
+  events the polygon's drags use. A freehand trace ends as a closed polygon (`simplify`, 1.5
+  screen pixels) and the tool's `outline` turns from None to 'polygon': everything that edits a
+  polygon -- the window asks `tool.outline`, not the descriptor -- works on it. The brush keeps
+  its strokes as sets of pixels (painted or unpainted, in their order: Backspace pops one) and
+  ends with them as `selected`, so draw_roi needs nothing new ('single voxels'); its size is
+  `tool.radius`, kept by the window (`_brush_radius`) from one brush to the next. Their
+  `pending()` feeds the tint as the other tools' does.
 * **The 2-D image zooms and moves** (2026-12-19, his request; mrLoadRet's window has neither).
   What is shown is a gui/viewport.py `Viewport` -- Qt-free: the image's extent, the canvas' size,
   a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave; the closest view shows 8 image

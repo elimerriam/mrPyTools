@@ -394,7 +394,9 @@ is being drawn (a Magic Mouse scrolls as a trackpad does: hold Command to zoom w
 two-finger scroll, or a drag with Space held, moves the zoomed image, and
 **View > Zoom to Fit** shows all of it again. A polygon covers the voxels of the slice you drew
 it on: to add the same region on other slices, go to the next slice and use
-**ROI > Add > Polygon**. (**ROI > Create > Rectangle** and the other tools work the same way.)
+**ROI > Add > Polygon**. (**ROI > Create > Rectangle** and the other tools work the same way;
+**ROI > Create > Freehand** takes an outline traced with the button held, and
+**ROI > Create > Brush** paints the voxels -- **ROI > Subtract > Brush** rubs them out.)
 Save the ROI with **File > ROI > Save selected ROI(s)**: it goes into the session's `ROIs` folder
 as `visual.mat`, where the script of step 6 finds it.
 
