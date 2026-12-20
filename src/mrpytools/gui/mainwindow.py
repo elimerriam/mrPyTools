@@ -69,7 +69,7 @@ from .paneldock import PanelColumn
 from .viewport import ZOOM_STEP
 from ..roi import commands as RC
 from ..roi import ops as ROPS
-from ..roi.draw import draw_roi
+from ..roi.draw import draw_roi, pixel_mask
 from ..roi.tools import RoiTool
 from ..edit import filesave as FS
 from ..edit import info as INFO
@@ -141,6 +141,10 @@ class MainWindow(QtWidgets.QMainWindow):
     _tool_hint = None               # ... and the text shown last
     _zoom_said = 1.0                # the 2-D image's zoom the status bar said last (_view_changed)
     _nudge_shortcuts = ()           # the arrow keys of the polygon and line tools (_build_tool_shortcuts)
+    _fill_on = True                 # the pixels an ROI tool would take are tinted on the image (F: _toggle_fill)
+    _fill_key = None                # ... what the tint was last made for,
+    _fill_count = None              # ... how many pixels it is (None: no tool that takes pixels),
+    _count_label = None             # ... and the status bar's label that says so
     _read_only = False              # opened with --read-only (the read_only property)
 
     @property
@@ -234,6 +238,10 @@ class MainWindow(QtWidgets.QMainWindow):
         # quitting without closing the window (closeEvent stops a running job too)
         QtWidgets.QApplication.instance().aboutToQuit.connect(self._stop_jobs)
         self.statusBar()                      # created now, so the image area doesn't jump later
+        # the number of pixels an ROI tool would take (_tool_fill), at the status bar's right end
+        self._count_label = QtWidgets.QLabel("")
+        self.statusBar().addPermanentWidget(self._count_label)
+        self._count_label.hide()
         self.resize(1180, 820)
         self.panelColumn.fit_width(self.width())
 
@@ -2139,6 +2147,10 @@ class MainWindow(QtWidgets.QMainWindow):
             sc.setEnabled(False)
             sc.activated.connect(lambda n=name: self._tool_key(n))
             self._tool_shortcuts.append(sc)
+        sc = QtGui.QShortcut(QtGui.QKeySequence("F"), self)       # the tint of the pixels inside: _toggle_fill
+        sc.setEnabled(False)
+        sc.activated.connect(self._toggle_fill)
+        self._tool_shortcuts.append(sc)
         for key in ("Left", "Right", "Up", "Down"):
             for seq, name in ((key, key.lower()), ("Shift+" + key, "shift+" + key.lower())):
                 sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
@@ -2207,6 +2219,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._tool_prefix = "New ROI: " if create else ("Add: " if sgn else "Subtract: ")
         self._tool_hint = None
         self._show_tool_hint()
+        self._tool_fill()
 
     def _show_tool_hint(self):
         """The status bar says the ROI tool's clicks and keys -- again when they change (a
@@ -2268,6 +2281,55 @@ class MainWindow(QtWidgets.QMainWindow):
             self._tool.key(name)
             self._tool_update()
 
+    def _tool_fill(self):
+        """The pixels the active ROI tool would take if it ended now -- a rectangle to the pointer,
+        the inside of a polygon's corners, a line's pixels, the voxels toggled -- are tinted in
+        the ROI's colour on the 2-D image, and the status bar's right end says how many they are
+        (roi/tools.py ``pending``, roi/draw.py ``pixel_mask``: the geometry draw_roi applies; on
+        a base shown turned by an angle that is no multiple of 90 degrees several pixels show one
+        voxel). F hides and shows the tint; the number stays."""
+        t = self._tool
+        iv = self.imageView
+        picking = self._picking is not None and t is self._picking["tool"]
+        counts = t is not None and not picking and t.descriptor not in ("surface polygon", "contiguous")
+        pending = t.pending() if counts else None
+        key = (counts, None if t is None else t.descriptor, repr(pending), tuple(iv._shape), self._fill_on)
+        if key == self._fill_key:
+            return
+        self._fill_key = key
+        if pending is None:
+            iv.set_fill(None)
+            self._fill_count = 0 if counts else None
+        else:
+            mask = pixel_mask(iv._shape, t.draw_descriptor, **pending)
+            self._fill_count = int(mask.sum())
+            iv.set_fill(mask if self._fill_on else None, self._fill_color())
+        label = self._count_label
+        if label is not None:
+            n = self._fill_count
+            if n is None:
+                label.hide()
+            else:
+                label.setText("%d pixel%s inside (F %s the tint)" % (n, "" if n == 1 else "s",
+                                                                     "hides" if self._fill_on else "shows"))
+                label.show()
+
+    def _fill_color(self):
+        """The current ROI's colour (viewGet roiColorRGB; white if there is none)."""
+        from ..core.view import view_get
+        try:
+            rgb = np.asarray(view_get(self.v, "roiColorRGB"), dtype=float).ravel()[:3]
+            if rgb.size == 3 and np.all(np.isfinite(rgb)):
+                return tuple(float(c) for c in np.clip(rgb, 0, 1))
+        except Exception:  # noqa: BLE001   (no ROI, a colour that is none)
+            pass
+        return (1.0, 1.0, 1.0)
+
+    def _toggle_fill(self):
+        """F while an ROI tool is active: the tint of the pixels it would take, off and on."""
+        self._fill_on = not self._fill_on
+        self._tool_fill()
+
     def _tool_cursor(self):
         """Over the 2-D image a polygon's or line's corner shows a hand -- open on it, closed while
         a press holds something (a corner, the corner it added, an edge) --, the inside of a
@@ -2305,6 +2367,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_surface_preview(paths, v)
         else:
             self.imageView.set_preview(t.preview(), handles=t.handles())
+            self._tool_fill()
             if t.descriptor in ("polygon", "line"):
                 self._tool_cursor()
                 self._show_tool_hint()
@@ -2313,6 +2376,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _end_tool(self):
         self._tool = None
         self.imageView.set_tool_active(False)
+        self._tool_fill()                         # (no tool: the tint and its number go)
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)   # (a corner's hand: gone with the tool)
         self._set_surface_preview()
         for sc in list(getattr(self, "_tool_shortcuts", [])) + list(self._nudge_shortcuts):

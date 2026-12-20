@@ -1278,6 +1278,124 @@ def test_random_events_keep_the_tool_sound(descriptor, method):
                 assert not t.done or t.result["points"] == t._pts
 
 
+def _naming_base_coords(shape):
+    """Base coordinates that name their pixel: (row, column, 1) at pixel (row, column)."""
+    r, c = np.mgrid[1:shape[0] + 1, 1:shape[1] + 1]
+    return np.dstack([r, c, np.ones(shape)]).astype(float)
+
+
+def _named_pixels(coords):
+    """The (row, column) pairs in 4 x N coords read from _naming_base_coords."""
+    return set(zip(coords[0].astype(int).tolist(), coords[1].astype(int).tolist()))
+
+
+def _mask_pixels(mask):
+    return set(zip(*(np.nonzero(mask)[k] + 1 for k in (0, 1))))
+
+
+def test_pixel_mask_is_what_draw_roi_takes(monkeypatch):
+    """The window's picture of the pixels a tool would take is the geometry draw_roi applies:
+    for random rectangles, polygons, lines and toggled voxels -- some reaching beyond the image
+    -- the mask's pixels are exactly those whose base coordinates rectangle_coords,
+    polygon_coords, line_coords and single_voxel_coords read."""
+    monkeypatch.setattr(draw.mlr, "warn", lambda m: None)
+    rng = np.random.default_rng(12)
+    seen = {"rectangle": 0, "refused": 0, "polygon": 0, "line": 0, "single voxels": 0}
+    for shape in ((20, 30), (61, 47), (5, 5)):
+        base = _naming_base_coords(shape)
+        rows, cols = shape
+
+        def point():
+            return (float(rng.uniform(-2, cols + 3)), float(rng.uniform(-2, rows + 3)))
+        for _ in range(80):
+            region = [point(), point()]
+            if rng.random() < 0.6:                              # (mostly inside: a rectangle beyond is refused)
+                region = [(min(max(x, 1), cols), min(max(y, 1), rows)) for x, y in region]
+            coords = draw.rectangle_coords(base, region)
+            mask = draw.pixel_mask(shape, "rectangle", region=region)
+            assert mask.shape == shape and mask.dtype == bool
+            if coords is None:
+                assert not mask.any()
+                seen["refused"] += 1
+            else:
+                assert _mask_pixels(mask) == _named_pixels(coords) and mask.sum() == coords.shape[1]
+                seen["rectangle"] += 1
+            pts = [point() for _ in range(int(rng.integers(3, 8)))]
+            if rng.random() < 0.3:                              # corners on pixel centres too
+                pts = [(float(round(x)), float(round(y))) for x, y in pts]
+            coords = draw.polygon_coords(base, pts)
+            mask = draw.pixel_mask(shape, "polygon", points=pts)
+            assert _mask_pixels(mask) == _named_pixels(coords) and mask.sum() == coords.shape[1]
+            seen["polygon"] += bool(mask.any())
+            pts = [point() for _ in range(int(rng.integers(2, 6)))]
+            if rng.random() < 0.3:
+                pts.append(pts[-1])                             # (the same point twice)
+            coords = draw.line_coords(base, pts)
+            mask = draw.pixel_mask(shape, "line", points=pts)
+            assert _mask_pixels(mask) == _named_pixels(coords)  # (a line may take a pixel twice)
+            seen["line"] += bool(mask.any())
+            sel = [(float(round(x)), float(round(y))) for x, y in (point() for _ in range(int(rng.integers(1, 9))))]
+            coords = draw.single_voxel_coords(base, sel)
+            mask = draw.pixel_mask(shape, "single voxels", selected=sel)
+            assert _mask_pixels(mask) == _named_pixels(coords)
+            seen["single voxels"] += bool(mask.any())
+    assert min(seen.values()) > 20, seen
+    # what takes nothing gives an empty mask
+    for kind, kw in (("polygon", {"points": [(2, 2), (8, 8)]}), ("line", {"points": [(3, 3)]}),
+                     ("line", {"points": [(3, 3), (3, 3)]}), ("single voxels", {"selected": []}),
+                     ("rectangle", {}), ("polygon", {}), ("contiguous", {}), ("single voxels", {})):
+        mask = draw.pixel_mask((9, 9), kind, **kw)
+        assert mask.shape == (9, 9) and not mask.any()
+    # the polygon's mask is poly_mask
+    pts = np.array([(2.2, 3.1), (17.5, 4.0), (9.3, 15.8)])
+    assert np.array_equal(draw.pixel_mask((20, 30), "polygon", points=pts), draw.poly_mask((20, 30), pts[:, 0], pts[:, 1]))
+
+
+def test_pending_is_what_the_tool_would_give_draw_roi():
+    t = RoiTool("rectangle", 1)
+    assert t.pending() is None
+    t.press(2, 3)
+    assert t.pending() == {"region": [(2.0, 3.0), (2.0, 3.0)]}
+    t.move(5, 6)
+    assert t.pending() == {"region": [(2.0, 3.0), (5.0, 6.0)]}  # to the pointer: what a click there gives
+    t.press(5, 6)
+    assert t.done and t.result == {"region": [(2.0, 3.0), (5.0, 6.0)]} and t.pending() is None
+    # a polygon: its corners, from the third on, without the rubber band; a line: from the second
+    for descriptor, least in (("polygon", 3), ("line", 2)):
+        t = _editable(descriptor)
+        for k, p in enumerate(((10, 10), (30, 10), (30, 30), (10, 30)), start=1):
+            _click(t, *p)
+            t.move(50, 50, down=False)
+            assert t.pending() == (None if k < least else {"points": t.points})
+        t.press(30, 30)
+        t.move(33, 34, down=True)                               # a corner dragged: as it is now
+        assert t.pending()["points"][2] == (33.0, 34.0)
+        before = t.pending()
+        t.key("enter")
+        assert t.done and t.result == before and t.pending() is None
+    t = _editable()
+    for p in TRIANGLE:
+        _click(t, *p)
+    t.key("escape")
+    assert t.cancelled and t.pending() is None
+    # the voxels toggled
+    t = RoiTool("single voxels", 1)
+    assert t.pending() is None
+    t.press(3.4, 4.6)
+    t.press(7, 7)
+    assert t.pending() == {"selected": [(3.0, 5.0), (7.0, 7.0)]}
+    t.press(3.2, 5.1)
+    assert t.pending() == {"selected": [(7.0, 7.0)]}
+    t.press(7, 7)
+    assert t.pending() is None
+    # tools whose click decides
+    assert RoiTool("contiguous", 1).pending() is None
+    s = RoiTool("surface polygon", 1)
+    s.press_vertex(5)
+    s.press_vertex(9)
+    assert s.pending() is None
+
+
 def test_edited_polygon_drives_draw_roi(rv):  # noqa: F811
     """What the window passes to draw_roi after the corners were moved: the polygon as it stands."""
     v = rv

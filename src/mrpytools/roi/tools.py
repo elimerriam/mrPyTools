@@ -706,6 +706,26 @@ class RoiTool:
                 out.append((np.array([[x - .5, y - .5], [x + .5, y - .5], [x + .5, y + .5], [x - .5, y + .5]]), True))
         return out
 
+    def pending(self):
+        """What ``draw_roi`` would be given if the tool ended now, as its keyword input -- a
+        rectangle to the pointer (``region``), a polygon's or line's corners without the rubber
+        band (``points``), the voxels toggled (``selected``) --, or None when that would take
+        nothing (no second corner, fewer than three corners of a polygon or two of a line, a
+        tool whose click decides: 'contiguous', a surface's polygon). For the window's picture
+        of the pixels inside (roi/draw.py ``pixel_mask``)."""
+        d, c = self.descriptor, self._cursor
+        if self.finished:
+            return None
+        if d == "rectangle" and self._pts and c is not None:
+            return {"region": [self._pts[0], c]}
+        if d == "polygon" and len(self._pts) > 2:
+            return {"points": list(self._pts)}
+        if d == "line" and len(self._pts) > 1:
+            return {"points": list(self._pts)}
+        if d == "single voxels" and self._sel:
+            return {"selected": list(self._sel)}
+        return None
+
     def handles(self):
         """The corners to draw as handles while a polygon or line can be edited: ``{'points': N x 2
         (x, y), 'hot': the number of the corner held or under the pointer (or None), 'insert':

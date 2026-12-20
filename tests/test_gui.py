@@ -8694,6 +8694,61 @@ def test_closed_polygon_is_dragged_whole_and_nudged_with_the_arrow_keys(win, qtb
         assert n == inside
 
 
+@pytest.mark.session
+def test_roi_tool_tints_the_pixels_it_would_take_and_counts_them(win, qtbot, monkeypatch):
+    """While a polygon is drawn the pixels inside its corners -- what Return would apply: the
+    rubber band to the pointer is no part of it -- are tinted on the image, and the status bar's
+    right end says how many they are. The tint follows a dragged corner; F hides and shows it;
+    when the tool ends both go, and the ROI has the voxels of exactly those pixels."""
+    from mrpytools.core.view import view_get
+    from mrpytools.roi.draw import poly_mask
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    label = win._count_label
+    assert label.isVisible() and label.text() == "0 pixels inside (F hides the tint)"
+    assert iv.fill_mask is None and not iv.fill.visible
+    toggle = next(sc for sc in win._tool_shortcuts if sc.key().toString() == "F")
+    assert toggle.isEnabled()
+
+    def click(x, y):
+        win._tool_pointer("press", x, y, 1)
+        win._tool_pointer("release", x, y, 1)
+
+    def inside():
+        pts = np.array(t.points)
+        return poly_mask(iv._shape, pts[:, 0], pts[:, 1])
+    for x, y in corners[:2]:
+        click(x, y)
+    assert iv.fill_mask is None and win._fill_count == 0        # two corners hold nothing
+    click(*corners[2])
+    n3 = int(inside().sum())
+    assert n3 > 0 and np.array_equal(iv.fill_mask, inside()) and iv.fill.visible
+    assert label.text() == f"{n3} pixels inside (F hides the tint)"
+    win._tool_pointer("move", *corners[3], 1)                   # the rubber band to the pointer: no part of it
+    assert np.array_equal(iv.fill_mask, inside()) and win._fill_count == n3
+    click(*corners[3])
+    n4 = int(inside().sum())
+    assert n4 > n3 and np.array_equal(iv.fill_mask, inside()) and win._fill_count == n4
+    x1, y1 = corners[1]                                         # a corner dragged: the tint follows
+    win._tool_pointer("press", x1, y1, 1)
+    win._tool_pointer("drag", x1 - (corners[1][0] - corners[0][0]) / 2, y1, 1)     # half way to the first corner
+    n = int(inside().sum())
+    assert n < n4 and np.array_equal(iv.fill_mask, inside()) and label.text().startswith(f"{n} pixels inside")
+    win._tool_pointer("release", x1 - (corners[1][0] - corners[0][0]) / 2, y1, 1)
+    toggle.activated.emit()                                     # F: the tint goes, the number stays
+    assert iv.fill_mask is None and not iv.fill.visible and label.text() == f"{n} pixels inside (F shows the tint)"
+    toggle.activated.emit()
+    assert np.array_equal(iv.fill_mask, inside()) and iv.fill.visible
+    mask = inside()
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert iv.fill_mask is None and not iv.fill.visible and not label.isVisible() and not toggle.isEnabled()
+    assert win._fill_count is None
+    count = _roi_pixel_count(win)
+    assert 0 < count <= int(mask.sum())
+    if float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 == 0:
+        assert count == int(mask.sum())
+
+
 # ----------------------------------------------------------------------------------------------
 # zoom and pan of the 2-D image (gui/imageview.py, "zoom and pan"; the arithmetic: gui/viewport.py,
 # tests/test_viewport.py). The events are made here and sent to the canvas: the tests show how the

@@ -49,6 +49,8 @@ __all__ = ["ImageView", "image_aspect"]
 #: screen pixels, RGBA
 PREVIEW_ORDER = 10
 SURROUND_COLOR = (0.0, 0.0, 0.0, 0.6)
+#: how strongly the pixels an ROI tool would take are tinted (ImageView.set_fill)
+FILL_ALPHA = 0.35
 HANDLE_PX = 8.0
 HANDLE_HOT_PX = 11.0                       # the corner held or under the pointer
 HANDLE_FACE = (1.0, 1.0, 1.0, 1.0)
@@ -131,6 +133,14 @@ class ImageView(QtWidgets.QWidget):
         # vispy's 'translucent' preset enables depth testing: lines at the image's z would be
         # hidden behind it, so 2-D visuals are drawn in order without depth test
         self.image.set_gl_state("translucent", depth_test=False, cull_face=False)
+        # the pixels an ROI tool would take, tinted (set_fill): made right after the image, so
+        # over it and under everything a redraw adds (the ROI lines, the labels)
+        self.fill = scene.visuals.Image(np.zeros((2, 2, 4), np.float32), interpolation="nearest",
+                                        clim=(0, 1), parent=self.view.scene)
+        self.fill.transform = STTransform(scale=(1, 1, 1))
+        self.fill.set_gl_state("translucent", depth_test=False, cull_face=False)
+        self.fill.visible = False
+        self._fill_mask = None                  # ... the mask shown (None: none)
         self._lines, self._labels, self._contours = [], [], []
         self._shape = (0, 0)
         self.canvas.events.mouse_move.connect(self._on_move)
@@ -410,6 +420,35 @@ class ImageView(QtWidgets.QWidget):
         self._set_handles(handles, sx, sy)
         self.canvas.update()
 
+    def set_fill(self, mask=None, color=(1.0, 1.0, 1.0), alpha=FILL_ALPHA) -> int:
+        """Tint the pixels of ``mask`` (rows x columns bool, the 2-D image's shape) with
+        ``color``: the pixels an ROI tool's outline would take (the window computes them:
+        roi/draw.py ``pixel_mask``), over the image and under the ROI lines and the tool's
+        outline. None, an empty mask or one of another shape: no tint. Returns the number of
+        pixels tinted."""
+        if (mask is None or not self.image.visible or tuple(np.shape(mask)) != tuple(self._shape)
+                or not np.any(mask)):
+            self._fill_mask = None
+            if self.fill.visible:
+                self.fill.visible = False
+                self.canvas.update()
+            return 0
+        mask = np.array(mask, dtype=bool)
+        rgba = np.zeros(mask.shape + (4,), np.float32)
+        rgba[mask, :3] = np.asarray(color, np.float32).ravel()[:3]
+        rgba[mask, 3] = float(alpha)
+        self.fill.set_data(rgba)
+        self.fill.transform.scale = self.image.transform.scale
+        self.fill.visible = True
+        self._fill_mask = mask
+        self.canvas.update()
+        return int(mask.sum())
+
+    @property
+    def fill_mask(self):
+        """The mask :meth:`set_fill` shows (rows x columns bool), or None."""
+        return self._fill_mask
+
     def _set_surround(self, lines, width):
         """The dark surround of set_preview's lines: their segments once more a screen pixel to
         the left, to the right, above and below, under them -- one visual, kept (hidden when
@@ -508,6 +547,8 @@ class ImageView(QtWidgets.QWidget):
         zoom and place are kept: the same base shown as a single image again is as it was left.)"""
         self.stack.setCurrentWidget(page)
         self.image.visible = False
+        self.fill.visible = False
+        self._fill_mask = None
         self._shape = (0, 0)
 
     # -- multi-axis display ----------------------------------------------------------------------
@@ -597,6 +638,11 @@ class ImageView(QtWidgets.QWidget):
         sx, sy = aspect
         self.image.transform.scale = (sx, sy, 1)
         self._shape = rgb.shape[:2]
+        if self._fill_mask is not None:
+            if self._fill_mask.shape != self._shape:    # (another image: the tint was the last one's)
+                self.set_fill(None)
+            else:
+                self.fill.transform.scale = (sx, sy, 1)
         for ln in self._lines + self._labels + self._contours:
             ln.parent = None
         self._lines, self._labels, self._contours = [], [], []

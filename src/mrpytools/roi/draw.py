@@ -16,8 +16,8 @@ from ..io.matfile import is_empty
 from ..mlab import mround
 from .ops import modify_roi, roi_overlay_mask
 
-__all__ = ["DESCRIPTORS", "find_line_points", "poly_mask", "rectangle_coords", "polygon_coords",
-           "line_coords", "single_voxel_coords", "contiguous_coords", "draw_roi"]
+__all__ = ["DESCRIPTORS", "find_line_points", "poly_mask", "pixel_mask", "rectangle_coords",
+           "polygon_coords", "line_coords", "single_voxel_coords", "contiguous_coords", "draw_roi"]
 
 DESCRIPTORS = ("rectangle", "polygon", "line", "contiguous", "single voxels")
 
@@ -99,18 +99,29 @@ def _homog(base_coords, rows, cols):
 # ----------------------------------------------------------------------------------------------
 # tools -> coords in the base frame (4 x N)
 # ----------------------------------------------------------------------------------------------
-def rectangle_coords(base_coords, region):
-    """``region``: two corner points [(x, y), (x, y)] (x = column, y = row, axes units). Returns
-    coords or None when the rectangle is not entirely inside the image (MATLAB warns)."""
-    nr, nc = base_coords.shape[:2]
+def _rectangle_block(shape, region):
+    """The rows and columns (1-based, inclusive: r1, r2, c1, c2) of the rectangle with the two
+    corners ``region``, rounded to pixels -- or None when it is not entirely inside an image of
+    ``shape`` (rows, columns)."""
+    nr, nc = shape
     p = mround(np.asarray(region, float).reshape(2, 2))
     reg = p[:, ::-1].copy()                            # fliplr: (row, col)
     if reg[:, 0].min() < 1 or reg[:, 0].max() > nr or reg[:, 1].min() < 1 or reg[:, 1].max() > nc:
-        mlr.warn("Must choose rect entirely within image boundaries")
         return None
     r1, r2 = sorted(reg[:, 0])
     c1, c2 = sorted(reg[:, 1])
-    block = base_coords[int(r1) - 1:int(r2), int(c1) - 1:int(c2), :3]
+    return int(r1), int(r2), int(c1), int(c2)
+
+
+def rectangle_coords(base_coords, region):
+    """``region``: two corner points [(x, y), (x, y)] (x = column, y = row, axes units). Returns
+    coords or None when the rectangle is not entirely inside the image (MATLAB warns)."""
+    block = _rectangle_block(base_coords.shape[:2], region)
+    if block is None:
+        mlr.warn("Must choose rect entirely within image boundaries")
+        return None
+    r1, r2, c1, c2 = block
+    block = base_coords[r1 - 1:r2, c1 - 1:c2, :3]
     flat = np.stack([block[:, :, k].ravel(order="F") for k in range(3)], axis=0)
     return np.vstack([flat, np.ones(flat.shape[1])])
 
@@ -124,9 +135,9 @@ def polygon_coords(base_coords, points):
     return _homog(base_coords, r + 1, c + 1)
 
 
-def line_coords(base_coords, points):
-    """Voxels under the polyline through ``points`` (x = column, y = row); points outside the image
-    are dropped (MATLAB would error)."""
+def _line_pixels(shape, points):
+    """The pixels (x = column, y = row; 1-based, in the line's order, with its repeats) under the
+    polyline through ``points`` that are inside an image of ``shape`` (rows, columns)."""
     pts = np.asarray(points, float).reshape(-1, 2)
     xs, ys = [], []
     for p in range(len(pts) - 1):
@@ -136,21 +147,63 @@ def line_coords(base_coords, points):
         xs.append(x)
         ys.append(y)
     if not xs:
-        return np.zeros((4, 0))
+        return np.zeros(0), np.zeros(0)
     x, y = mround(np.concatenate(xs)), mround(np.concatenate(ys))
-    nr, nc = base_coords.shape[:2]
+    nr, nc = shape
     ok = (x >= 1) & (x <= nc) & (y >= 1) & (y <= nr)
-    return _homog(base_coords, y[ok], x[ok])
+    return x[ok], y[ok]
+
+
+def line_coords(base_coords, points):
+    """Voxels under the polyline through ``points`` (x = column, y = row); points outside the image
+    are dropped (MATLAB would error)."""
+    x, y = _line_pixels(base_coords.shape[:2], points)
+    if not x.size:
+        return np.zeros((4, 0))
+    return _homog(base_coords, y, x)
+
+
+def _selected_pixels(shape, selected):
+    """``selected`` [(x, y)] (column, row) as an n x 2 array of those inside an image of ``shape``."""
+    sel = np.asarray(selected, float).reshape(-1, 2)
+    nr, nc = shape
+    ok = (sel[:, 0] >= 1) & (sel[:, 0] <= nc) & (sel[:, 1] >= 1) & (sel[:, 1] <= nr)
+    return sel[ok]
 
 
 def single_voxel_coords(base_coords, selected):
     """``selected``: [(x, y)] rounded pixel positions (column, row) toggled by the user."""
-    sel = np.asarray(selected, float).reshape(-1, 2)
+    sel = _selected_pixels(base_coords.shape[:2], selected)
     if sel.size == 0:
         return np.zeros((4, 0))
-    nr, nc = base_coords.shape[:2]
-    ok = (sel[:, 0] >= 1) & (sel[:, 0] <= nc) & (sel[:, 1] >= 1) & (sel[:, 1] <= nr)
-    return _homog(base_coords, sel[ok, 1], sel[ok, 0])
+    return _homog(base_coords, sel[:, 1], sel[:, 0])
+
+
+def pixel_mask(shape, descriptor, *, region=None, points=None, selected=None):
+    """The pixels of the displayed image (rows x columns, bool) whose voxels :func:`draw_roi`
+    takes for this input -- the geometry of rectangle_coords, polygon_coords, line_coords and
+    single_voxel_coords, which read the base coordinates of exactly these pixels. For the
+    window's picture of an ROI tool's outline before it is accepted (the port's: drawROI shows
+    nothing of the kind). An input that takes nothing -- a rectangle not entirely inside the
+    image, fewer corners than a polygon or a line needs, a tool that takes no pixels of the
+    image ('contiguous') -- gives an empty mask."""
+    shape = (int(shape[0]), int(shape[1]))
+    mask = np.zeros(shape, dtype=bool)
+    if descriptor == "rectangle" and region is not None:
+        block = _rectangle_block(shape, region)
+        if block is not None:
+            r1, r2, c1, c2 = block
+            mask[r1 - 1:r2, c1 - 1:c2] = True
+    elif descriptor == "polygon" and points is not None:
+        pts = np.asarray(points, float).reshape(-1, 2)
+        mask = poly_mask(shape, pts[:, 0], pts[:, 1])
+    elif descriptor == "line" and points is not None:
+        x, y = _line_pixels(shape, points)
+        mask[y.astype(np.int64) - 1, x.astype(np.int64) - 1] = True
+    elif descriptor == "single voxels" and selected is not None and len(selected):
+        sel = _selected_pixels(shape, selected).astype(np.int64)
+        mask[sel[:, 1] - 1, sel[:, 0] - 1] = True
+    return mask
 
 
 def _scan_mask(v, scan):

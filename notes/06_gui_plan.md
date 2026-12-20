@@ -103,6 +103,14 @@ Reusable widgets:
   `_nudge_shortcuts`, QShortcuts enabled only while a polygon or line has a corner, so that
   View > Arrow Keys keeps the keys otherwise -- a QShortcut is found before the KeyPress that the
   application-wide filter reads).
+* **The pixels a tool would take are tinted and counted** (2026-12-19, his choice):
+  `RoiTool.pending()` is what draw_roi would be given if the tool ended now; roi/draw.py
+  `pixel_mask` turns it into the image's pixels with the code the *_coords functions use (so the
+  picture cannot drift from what is applied: tests/test_roi_tools.py compares them on random
+  input); the window (`_tool_fill`, after every tool event, only when the pending input changed)
+  gives the mask to `ImageView.set_fill` -- an RGBA Image visual made right after the image, so
+  over it and under everything a redraw adds -- and writes the number into a permanent label of
+  the status bar (the message area is the hint's). F (`_toggle_fill`) hides the tint.
 * **The 2-D image zooms and moves** (2026-12-19, his request; mrLoadRet's window has neither).
   What is shown is a gui/viewport.py `Viewport` -- Qt-free: the image's extent, the canvas' size,
   a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave; the closest view shows 8 image
