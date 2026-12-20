@@ -118,6 +118,45 @@ this click-through (a window opened read-only on any session, a volume slice or 
   (before, vispy reset the view to the image's first pixel until the next redraw -- also on the
   surface and in the multi-axis display: try it there too).
 
+### The six drawing features (the same session, commits 49ff204 to 7f32beb)
+
+The tests are the two commands above with `gui24.xml` and `session24.xml` (run them once for
+everything: zoom and pan and these). New GUI tests:
+test_closed_polygon_is_dragged_whole_and_nudged_with_the_arrow_keys,
+test_roi_tool_tints_the_pixels_it_would_take_and_counts_them,
+test_freehand_tool_traces_an_outline_that_becomes_a_polygon, test_brush_paints_and_erases_voxels,
+test_draw_around_other_rois, test_surface_polygon_point_is_picked_up_with_m_and_put_down. By hand
+(a window opened read-only; a volume slice or a flat map unless a surface is named):
+
+- (d1) **ROI > Create > Polygon**, a few corners, a click on the first one: the outline is
+  closed. The pointer inside it shows four arrows; a drag from there moves the whole outline,
+  and it stops at the image's edge.
+- (d2) The arrow keys: with the pointer on a corner that corner moves a pixel a press (ten with
+  Shift) and stays the keys' corner though it leaves the pointer; with the pointer elsewhere
+  the whole outline moves. Before the first corner the arrow keys are View > Arrow Keys' (if
+  that is on): is taking them over during a polygon right for him?
+- (d3) While drawing, the pixels inside the corners are tinted in the ROI's colour and the
+  right end of the status bar counts them; the tint follows a dragged corner; F hides and
+  shows it. Is 35 % the right strength over his overlays? (gui/imageview.py FILL_ALPHA.)
+- (d4) **ROI > Create > Freehand**: hold the button and trace a region, let go: an outline with
+  handles, to adjust and accept with Return. Are there too many corners or too few? (roi/tools.py
+  SIMPLIFY_PX: 1.5 screen pixels.) Zoomed in, the outline follows the trace more closely.
+- (d5) **ROI > Create > Brush**: paint; ] and [ change the size (the circle around the pointer);
+  a stroke with Option or Command held unpaints; Backspace takes back a stroke; Return applies.
+  **ROI > Subtract > Brush** on the same ROI rubs voxels out.
+- (d6) **ROI > Draw Around Other ROIs** (checked), ROI > Show > All Perimeter: draw a second ROI
+  that laps over the first one's edge -- the tint stops at the first ROI, the status bar says
+  how many pixels were left out, and the two ROIs share a border and no voxel. With ROI > Show
+  > Selected the other ROI does not count: is "only the ROIs shown" the rule he wants?
+- (d7) A surface base, **ROI > Create > Polygon**: click three or four boundary points; put the
+  pointer near one and press M: the point comes to the pointer and goes with it, its paths too;
+  turn the surface with a drag meanwhile; a click puts the point down; Esc instead puts it back.
+  Then finish as before (Option- or right-click inside). Is M-and-click good enough, or should
+  it be a real drag (more work: notes/06)?
+- (d8) Calculate Distance and ROI > Create > Line: the arrow keys move a point or the line;
+  no tint for Calculate Distance.
+- (d9) The 2-D tools while zoomed: all of the above on an image zoomed and moved.
+
 ## Awaiting the user (as of the end of session 21)
 
 

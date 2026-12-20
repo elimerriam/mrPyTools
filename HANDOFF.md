@@ -44,9 +44,18 @@ canvas' smaller side; the zoom stays while the same base is shown in the same or
 ROI tools work on the zoomed image. gui/viewport.py (new, Qt-free: tests/test_viewport.py) has
 the arithmetic, gui/imageview.py is its shell, gui/cameras.py (new) keeps vispy's Backspace
 reset away from every camera of the program (an old bug the review found). One independent
-review (its report's findings all handled: notes/handoff_history.md); **none of it has run on
-real Qt: Open items (n)**. **Next: the six drawing features, in the order above** (Development
-candidates 0a says which are done).
+review (its report's findings all handled: notes/handoff_history.md). He pushed it (6503fab).
+**Then the six drawing features, all built** (49ff204 to 7f32beb, each with a row in
+docs/differences/general.md): (a) a drag that starts inside a closed outline moves all of it,
+and the arrow keys move the corner under the pointer or the whole outline; (b) **ROI > Create /
+Add / Subtract > Freehand**: an outline traced with the button held becomes a closed polygon to
+adjust; (c) the pixels a tool would take are tinted while it is used and counted at the status
+bar's right end (F hides the tint); (d) **... > Brush**: the voxels painted, [ and ] for the
+brush's size -- Subtract's brush is the eraser; (e) on a surface **M picks up the polygon's
+boundary point nearest the pointer and a click puts it down** (not a drag: a drag turns the
+surface); (f) **ROI > Draw Around Other ROIs**: drawing leaves out the voxels the other ROIs
+shown hold. **None of parts 2 and 3 has run on real Qt: Open items (n)** -- his GUI run, the
+click-through, and his word on the calls made without him.
 Still open from session 21: Open items (m), his cross-validated model comparison. Earlier status
 paragraphs, every "What session N did" and the notes of sessions 1-10:
 **notes/handoff_history.md**.
@@ -224,32 +233,34 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
 
 **Runs on his Mac** (venv active, in the repository's folder):
 
-- (n) **Session 22 -- the ROI tools' editable corners, then zoom and pan** (2026-12-19).
-  **The editable corners' runs are done**: on his Mac, commit 10da99b, the same day -- the GUI
-  tests 206 of 206 (validation/out/gui22.xml), the others 5075 passed, 31 skipped, 0 failed
-  (session22.xml). **Zoom and pan have not run in a real window** (docs/differences/general.md,
-  the row "mrLoadRet's window always shows the whole image"; notes/06_gui_plan.md). First the GUI
-  tests -- three new ones at the end of the file: the wheel, a pinch and the View menu; the drags
-  and a trackpad's scroll; an ROI polygon drawn in a zoomed view (don't move the mouse over the
-  window during the run) --, then the others (tests/test_viewport.py is new):
+- (n) **Session 22 -- the ROI tools' editable corners, zoom and pan, six drawing features**
+  (2026-12-19). **The editable corners' runs are done**: on his Mac, commit 10da99b, the same day
+  -- the GUI tests 206 of 206 (validation/out/gui22.xml), the others 5075 passed, 31 skipped, 0
+  failed (session22.xml). **Zoom and pan and the six drawing features have not run in a real
+  window** (docs/differences/general.md: the row "mrLoadRet's window always shows the whole
+  image" and the drawROI rows; notes/06_gui_plan.md). First the GUI tests -- nine new ones in
+  tests/test_gui.py: three on zoom and pan, six on the drawing features; don't move the mouse
+  over the window during the run --, then the others (tests/test_viewport.py is new):
   ```
-  python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui23.xml
+  python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui24.xml
   ```
   ```
-  python -m pytest -m "not gui" -rs --junitxml=validation/out/session23.xml
+  python -m pytest -m "not gui" -rs --junitxml=validation/out/session24.xml
   ```
-  Then by hand, in a window opened `--read-only` on any session, what no test can show -- his
-  devices: the steps (z1)-(z9) in notes/open_items_detail.md, item (n): a pinch and a two-finger
-  scroll on the trackpad, Command + scroll, a mouse wheel if he has one (and which way it should
-  zoom with his "natural scrolling" setting), Space + drag, the middle button, Cmd = / Cmd - /
-  Cmd 0, a polygon drawn while zoomed. And the fifteen steps of the editable corners' click-through
-  (the same item, (c)), still open: ROI > Create > Polygon, the handles and their feel (6 pixels
-  to take a corner, 4 an edge, 5 make a drag), the first corner, Backspace, Esc during a drag,
-  Return; a double click; ROI > Create > Line and Plots > Calculate Distance; a flat map with a
-  bright overlay; Edit > Preferences' roiPolygonMethod. **Check first what his ~/.mrDefaults.mat
-  says for roiPolygonMethod** (Edit > Preferences shows it): the tool follows it, so with
-  'roipoly' or 'getptsNoDoubleClick' set for MATLAB a double click does not finish a polygon
-  here. **His calls, open to veto** (below).
+  Then by hand, in a window opened `--read-only` on any session, what no test can show: the
+  steps in notes/open_items_detail.md, item (n) -- (z1)-(z9), zoom and pan with his devices (a
+  pinch and a two-finger scroll on the trackpad, Command + scroll, a mouse wheel if he has one
+  and which way it should zoom with his "natural scrolling" setting, Space + drag, the middle
+  button, Cmd = / Cmd - / Cmd 0, a polygon drawn while zoomed); (d1)-(d9), the drawing
+  features (a closed outline dragged, the arrow keys, the tint and its count, Freehand, Brush
+  and its eraser, Draw Around Other ROIs on two neighbouring ROIs, M on a surface); and the
+  fifteen steps of the editable corners' click-through (the same item, (c)), still open: ROI >
+  Create > Polygon, the handles and their feel (6 pixels to take a corner, 4 an edge, 5 make a
+  drag), the first corner, Backspace, Esc during a drag, Return; a double click; ROI > Create >
+  Line and Plots > Calculate Distance; a flat map with a bright overlay; Edit > Preferences'
+  roiPolygonMethod. **Check first what his ~/.mrDefaults.mat says for roiPolygonMethod** (Edit >
+  Preferences shows it): the tool follows it, so with 'roipoly' or 'getptsNoDoubleClick' set
+  for MATLAB a double click does not finish a polygon here. **His calls, open to veto** (below).
 - (m) **Session 21** -- the second design review's restructurings and the cross-validated pRF
   mode with its comparison tool (notes/09; docs/differences/prf.md, "Cross-validation: crossval is
   the port's cross-validated mode"; README, "pRF model comparison: comparing two cross-validated
@@ -336,8 +347,20 @@ writes, the real sessions only with `--read-only`):
 | 0 (4) | mrAlign (`python -m mrpytools.align` on copies in a new folder) |
 | 1, 2, 4 | the menu round (17 steps), GLM_v2 (8 steps), sessions 8-9 (26 steps) |
 
-**His calls, open to veto** (each listed where it was made): **session 22's zoom and pan** (made
-by the main session: (z1) the wheel zooms and a trackpad's or Magic Mouse's scroll moves the
+**His calls, open to veto** (each listed where it was made): **session 22's drawing features**
+(made by the main session: (d1) a drag from inside a *closed* outline moves it -- while the
+outline is drawn a press inside it still adds a corner; (d2) the arrow keys move by one screen
+pixel, ten with Shift, and are the tool's from the outline's first corner on (View > Arrow Keys
+has them otherwise); (d3) the tint: the ROI's colour at 35 %, only what Return would apply (not
+the rubber band), F to hide it, the count in a label at the status bar's right end; (d4)
+Freehand: a point every 2 screen pixels, thinned to within 1.5 pixels, then a polygon like any
+other; (d5) Brush: radii 0.71 to 24 image pixels, 1.5 at first, the size kept from one brush to
+the next, Alt / Command unpaints, a right-click or Enter applies; (d6) Draw Around Other ROIs:
+off when the window opens, not saved, only the ROIs *shown* count, subtracting is not held
+back; (d7) **on surfaces a point is moved with M and a click, not dragged** (a true drag needs
+a press / drag / release protocol in the scene framework: notes/06); (d8) where the items are:
+Freehand and Brush after MATLAB's tools in Create / Add / Subtract, Draw Around Other ROIs
+after Undo); **session 22's zoom and pan** (made by the main session: (z1) the wheel zooms and a trackpad's or Magic Mouse's scroll moves the
 image -- Apple's way; on the fitted image such a scroll does nothing but make the status bar say
 how to zoom; (z2) the wheel's direction is the system's as it comes: with "natural scrolling" on,
 away from the hand zooms out; (z3) the closest view shows 8 image pixels along the canvas'
@@ -490,30 +513,24 @@ manifest).
 ### Development candidates (roughly in the order they'd pay off)
 
 0a. **ROI drawing: what next** (his request of 2026-12-19: "improve the ROI drawing capabilities
-   ... and add some functionality"; the node moving he named is built, session 22). **He chose,
-   the same day: zoom and pan first -- built (61f8432, fffeede) -- then all six features offered
-   him: (a) the whole polygon dragged and arrow-key nudges, (b) a freehand lasso, (c) the
-   outline's pixels shown while it is edited, with their count, (d) a brush and an eraser, (e) the
-   surface polygon's corners dragged, (f) borders shared between neighbouring ROIs. None of the
-   six is built yet (this line is kept current as they are).** The longer list they came from,
-   for later: on the same state machine
-   (roi/tools.py; each small): the whole polygon dragged (a drag inside a closed outline) and
-   arrow keys nudging the corner under the pointer; a freehand (lasso) tool whose trace becomes
-   an editable outline; the pixels the outline would take shown as it is edited (a translucent
-   fill) with their count in the status bar; an ellipse / circle tool, the rectangle with
-   handles. Larger: a brush / eraser of a chosen radius;
-   the surface polygon's vertices dragged (its paths recomputed; a drag turns the surface now, so
-   it needs a modifier or its own mode) and a path preview to the vertex under the pointer; an
-   existing ROI's outline on the slice opened again as a polygon; borders shared between ROIs
-   (an option to leave out voxels other ROIs hold, or corners snapping to another ROI's outline:
-   V1 / V2 / V3); a polygon interpolated between two slices; more than one level of Undo
-   (MATLAB's is one). Left from the session's reviews, small: the 5-pixel drag threshold on a
+   ... and add some functionality"). **Built in session 22: the editable corners; zoom and pan;
+   and all six features he chose** -- (a) the whole outline dragged and the arrow keys, (b)
+   Freehand, (c) the tint and its count, (d) Brush and its eraser, (e) the surface polygon's
+   points moved (M and a click), (f) Draw Around Other ROIs. What is left of the longer list,
+   for when he asks: on surfaces, a true drag of a boundary point (the scene framework needs a
+   press / drag / release protocol: plot/scene3d.py handlers, gui/sceneview.py handle_event,
+   core/ui.py SceneHandle) and a path shown from the last point to the pointer before the click
+   (the kept paths and the limited search of session 22 make it cheap); an ellipse / circle
+   tool, the rectangle with handles; an existing ROI's outline on the slice opened again as a
+   polygon; corners snapping to another ROI's outline; a polygon interpolated between two
+   slices; more than one level of Undo (MATLAB's is one); a scroll that steps through the
+   slices while the image is fitted; the zoom for the multi-axis panels (gui/viewport.py is
+   ready for it). Left from the session's reviews, small: the 5-pixel drag threshold on a
    trackpad is a guess (Qt's own is 10; his feel decides); a corner clicked in the margin beside
    the image jumps to its border when first dragged; getpts' shift-click on a corner applies
    the polygon (drawing programs use shift-drag); `double_click(None, None)` raises where the
-   old tool ignored its arguments; no mutation run of tests/test_roi_tools.py after the last
-   rule changes; the GUI tests cover the Leave wiring and the right button only through
-   `_tool_pointer`.
+   old tool ignored its arguments; the GUI tests cover the Leave wiring and the right button
+   only through `_tool_pointer`.
 0. **pRF (v2): more speed, then model comparison** (session 13's review ranked these after what
    it did). **Session 21 (2026-12-16) built the model comparison's tools**: the cross-validated
    mode (pRFGUI's crossval box) and tools/prf_compare_cv.py -- next: his runs on real data (Open

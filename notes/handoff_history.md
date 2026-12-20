@@ -362,6 +362,35 @@ MATLAB's to 3e-16); next the click-through.
 - **Tests**: tests/test_viewport.py (new, 51); tests/test_gui.py +3 (his GUI run counted 206
   tests before: 209 now). Not run on real Qt: Open items (n).
 
+## What session 22 did, part 3 (2026-12-19): the six drawing features he chose
+
+- **(a) 49ff204** -- a press inside a closed outline (even-odd rule, away from corners and
+  edges) holds the whole outline, a drag moves it as far as the bounds let all corners go;
+  `RoiTool.nudge` / the arrow keys: the corner held or under the pointer -- the same one until
+  the pointer moves, though it leaves the pointer --, else the whole outline. The window: arrow
+  QShortcuts enabled only while a polygon or line has a corner; the four-arrows cursor.
+- **(c) 16b82f8** -- roi/draw.py `pixel_mask` (the *_coords functions now share its code: what is
+  shown cannot drift from what is applied), `RoiTool.pending()`, `ImageView.set_fill`, the count
+  in a permanent label of the status bar; F hides the tint. Why a label: the GUI tests assert
+  the hints' beginnings, and a long hint would push a count out of sight.
+- **(b), (d) 4b3d8c5** -- 'freehand' (trace, `simplify`, then `RoiTool.outline == 'polygon'`: the
+  code asks the outline's kind instead of the descriptor, so everything that edits a polygon
+  works on it) and 'brush' (strokes as sets of pixels, painted or unpainted; its result is
+  'single voxels' input: draw_roi needed nothing new).
+- **(f) 4508430** -- `draw_roi(keep_out=True)`, `held_by_other_rois`, `other_rois_mask`; ROI >
+  Draw Around Other ROIs. Decided in voxel space (the base's voxels, as the display places the
+  ROIs), so that two ROIs made on one base cannot share a voxel; only the ROIs shown count.
+- **(e) 7f32beb** -- the surface polygon's points: M picks up the nearest one, the hover carries
+  it, a click puts it down. **Why not a drag**: a press on the 3-D view is the camera's, and the
+  existing GUI tests click neighbouring vertices (`vertex + k`), so "a click near a point takes
+  it" would have changed what they test. `shortest_path(limit)`; the window keeps the paths.
+- **How it was checked**: unit tests for each (tests/test_roi_tools.py 41 -> 59 with part 2's;
+  tests/test_roi.py, test_roi_surface.py), a differential run of the tool without a scale
+  against the tool before the session after each change (about ten million events each time, no
+  difference), six new GUI tests for the Mac, each mirrored step by step under the fake Qt on
+  eleven or more image shapes (the surface one on a made mesh), the feedback rendered on Mesa
+  and looked at.
+
 ## What session 21 did (2026-12-15/16): the second design review and its restructurings
 
 - **His runs**: the session-20b re-run (2026-12-15 15:58-16:02, validation/out/session20b.xml):
