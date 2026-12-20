@@ -439,13 +439,15 @@ def keys_sheet():
             ("Neighbours", "ROI > Draw Around Other ROIs"),
             ("Surface", "M picks a point up, a click puts it down · Alt-click fills"),
             ("On a Mac", "Backspace is the delete key · Alt is Option")]
-    s.text(44, 74, "Keys and menus", 34, weight=700, halo=False)
-    y = 142
+    s.text(44, 70, "Keys and menus", 34, weight=700, halo=False)
+    y = 124
     for key, what in rows:
         if key:
-            y += 14
-            s.line([(44, y - 38), (CW - 44, y - 38)], (255, 255, 255, 28), 1.0)
-            s.text(44, y, key, 26, fill=paint.ACCENT, weight=700, halo=False)
-        s.text(280, y, what, 26, halo=False)
-        y += 52
+            y += 11
+            s.line([(44, y - 34), (CW - 44, y - 34)], (255, 255, 255, 28), 1.0)
+            s.text(44, y, key, 25, fill=paint.ACCENT, weight=700, halo=False)
+        assert 280 + paint.text_width(what, 25) <= CW - 30, what
+        s.text(280, y, what, 25, halo=False)
+        y += 47
+    assert y - 47 <= CH - 24, y                 # (the last row is on the sheet)
     return s.done()

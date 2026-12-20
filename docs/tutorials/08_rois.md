@@ -1,47 +1,53 @@
-# 8. Regions of interest: drawing them, and where their coordinates live
+# Tutorial 8: Regions of interest: drawing them, and where their coordinates live
 
 A region of interest (ROI) is a set of voxels you name: the voxels a pRF fit is restricted to,
-the voxels whose time series you average, a visual area you outlined on a flat map. Tutorial 7
-drew one polygon. This tutorial goes through the drawing tools properly, and then through the
-question that decides whether an ROI means the same thing everywhere: where its coordinates
-live, and how they reach the other images of a session.
+the voxels whose time series you average, a visual area you outlined on a flat map.
+[Tutorial 7](07_prf.md) drew one polygon. This tutorial goes through the new drawing tools, and
+then through the question that decides whether an ROI means the same thing everywhere: where its
+coordinates live, and how they reach the other images of a session.
 
-- **Part 1, drawing:** a polygon whose corners can still be moved, zoom and pan, closing and
-  moving an outline, tracing freehand, the brush and its eraser, drawing next to ROIs that are
-  already there, and moving a boundary point on a surface.
+- **Part 1, drawing (steps 1 to 7):** a polygon whose corners can still be moved, zoom and pan,
+  closing and moving an outline, tracing freehand, the brush and its eraser, drawing next to
+  ROIs that are already there, and moving a boundary point on a surface.
 - **Part 2, coordinates:** what an ROI stores, why every image has a grid of its own, why an ROI
   drawn on a flat map is one voxel deep, what happens when it is shown on another base, and how
   its data are read. A short script shows the numbers.
 
-**There is a film of this tutorial**, seven minutes, without sound: the folder
-`docs/tutorials/08_rois_video` holds it as a [HyperFrames](https://github.com/heygen-com/hyperframes)
-project, and its `README.md` says how to render it. Film and text follow the same order; the text
-has the details a film has no room for. Allow half an hour.
+**There is a film of this tutorial**, seven minutes, without sound, in the same order as the
+text. The repository holds its words and layout (the folder `docs/tutorials/08_rois_video`, a
+[HyperFrames](https://github.com/heygen-com/hyperframes) project) but not its footage, 65 MB of
+video that `tools/roi_tutorial` makes; that folder's `README.md` says how the footage is made
+and the film rendered. The text does not need the film: it has the details a film has no room
+for. Allow half an hour.
 
-## What you need
+## Before you start
 
-A session with a base anatomy loaded (tutorials 1 to 3). Part 1's steps 1 to 6 work on any 2-D
-image: a slice of a volume or a flat map. Step 7 and one section of part 2 need a surface or a
-flat map of your subject; where you have none yet, read them and come back later. Open the
-session:
+You need a session with a base anatomy loaded ([tutorials 1](01_new_session.md) to
+[3](03_alignment.md)). Use your own session and names where the examples say
+`~/data/s012320261204`. Steps 1 to 6 work on any 2-D image: a slice of a volume or a flat map.
+Step 7 and one section of part 2 need a surface or a flat map of your subject; where you have
+none yet, read them and come back later: importing a subject's surfaces and making flat maps is
+the subject of a later tutorial. Open the session:
 
 ```sh
 mrpytools gui ~/data/s012320261204
 ```
 
+Every drawing tool is in the ROI menu three times. **ROI > Create** asks for a name and a colour
+and starts a new ROI; **ROI > Add** adds to the selected ROI; **ROI > Subtract** takes away from
+it. Rectangle, Line, Single Voxels and Contiguous Voxels are mrTools' own tools, unchanged (a
+line's points are edited as a polygon's corners are); this tutorial is about the others. While a
+tool is at work the status bar at the bottom of the window says what clicks and keys do; its
+right end counts the pixels the tool would take.
+
 > **If you know MATLAB mrTools:** part 1 is new in mrPyTools. MATLAB's drawROI takes a polygon's
 > points with getpts: a point is fixed once it is clicked, and the window has no zoom. Here a
 > click still does what getpts does, and a drag edits. Freehand, Brush, Draw Around Other ROIs and
-> the M key on surfaces have no MATLAB counterpart. Part 2 is mrTools' own logic, unchanged:
-> xformROIcoords, getROICoordinates, convertROICorticalDepth and loadROITSeries give the voxels
-> they give in MATLAB.
-
-# Part 1: Drawing
-
-Every drawing tool is in the ROI menu three times. **ROI > Create** asks for a name and a colour
-and starts a new ROI; **ROI > Add** adds to the current ROI; **ROI > Subtract** takes away from
-it. While a tool is at work the status bar at the bottom of the window says what clicks and keys
-do; its right end counts the pixels the tool would take.
+> the M key on surfaces have no MATLAB counterpart. Part 2 is mrTools' own logic: xformROIcoords,
+> getROICoordinates, convertROICorticalDepth and loadROITSeries give MATLAB's voxels, except
+> where mrPyTools fixes a MATLAB error (docs/differences/menus.md, "ROI > Convert and Show > Set
+> Group"). One fix matters here: in MATLAB, Undo after Project through depth leaves an empty
+> ROI, so save the ROI before you convert it there.
 
 ## Step 1: a polygon whose corners are handles
 
@@ -53,13 +59,16 @@ accept it, nothing is fixed:
 - **Drag an edge** to pull a new corner out of it, where you pressed.
 - **Backspace** (the delete key of a Mac's keyboard) removes the corner under the pointer; with
   no corner under the pointer it removes the last one.
-- The pixels the outline would take are **tinted** in the selected ROI's colour, and the status
-  bar counts them. **F** hides the tint and shows it again.
+- The pixels the outline would take are **tinted** in the colour the selected ROI is drawn in
+  (yellow, unless the selectedROIColor preference says otherwise: not the colour you gave the
+  ROI), and the status bar counts them. **F** hides the tint and shows it again.
 - **Return** applies the outline to the ROI; Esc cancels. (With the default roiPolygonMethod
-  preference a double-click or a right-click finishes too.)
+  preference a double-click or a right-click finishes too, after adding a last corner where it
+  is made.)
 
 A click is still a click: it adds a corner at the end of the outline. Only a drag, 5 screen
-pixels or more, edits.
+pixels or more, edits. Do not press Return yet if you want to try steps 2 and 3 on this outline;
+or start another one for them with **ROI > Add > Polygon**.
 
 ## Step 2: zoom in, and move the image
 
@@ -71,7 +80,7 @@ through an outline:
 - **A two-finger scroll** moves the zoomed image. So does a drag with **Space** held, or with
   the middle button.
 - **View > Zoom In**, **View > Zoom Out** and **View > Zoom to Fit** (Command and +, -, 0) zoom
-  about the middle of the image.
+  about the middle of what is shown.
 
 The tool keeps working meanwhile: its distances are measured on the screen, so a corner is as
 easy to take hold of at any zoom, and the outline is still there when you zoom back out.
@@ -83,8 +92,8 @@ easy to take hold of at any zoom, and the outline is still there when you zoom b
 - **A drag that starts inside a closed outline moves all of it**; the pointer shows four arrows
   there. Its shape is kept, and it stays on the image.
 - **The arrow keys** nudge the outline by one screen pixel, and by ten with Shift. One screen
-  pixel is a fraction of an image pixel, more so when you have zoomed in: zoom in for finer
-  steps.
+  pixel is usually a fraction of an image pixel, more so when you have zoomed in: zoom in for
+  finer steps.
 - **With the pointer on a corner, the arrow keys move that corner alone**, and go on moving it
   until you move the pointer.
 - Backspace away from the corners opens a closed outline again.
@@ -111,25 +120,25 @@ From there it is step 3's closed outline: drag, add or remove corners, move it, 
 ## Step 6: draw next to the ROIs that are there
 
 Two neighbouring areas share a border, and no voxel should be in both. Tick
-**ROI > Draw Around Other ROIs** (it is off when the window opens), then draw generously, right
-across the neighbour. The tint leaves out what the other ROIs shown already hold, the status bar
-says how many pixels were left out, and the new ROI ends exactly where its neighbour begins.
-"Shown" is what **ROI > Show** shows: with only the selected ROI shown, or none, nothing is left
-out.
+**ROI > Draw Around Other ROIs** (it is off when the window opens), then start a new ROI beside
+one that is there (**ROI > Create > Polygon**) and draw generously, right across the neighbour.
+The tint leaves out what the other ROIs shown already hold, the status bar says how many pixels
+were left out, and the new ROI ends exactly where its neighbour begins. "Shown" is what
+**ROI > Show** shows: with only the selected ROI shown, or none, nothing is left out.
 
 ## Step 7: on a surface, M picks up a point
 
 On a surface the polygon tool takes vertices. Choose **ROI > Create > Polygon** and click
-around the area: the boundary runs along the mesh's edges, by the shortest path from each point
-to the next. To move a point, put the pointer near it and press **M**: the boundary point
-nearest the pointer is picked up and goes with the pointer. You can still turn the surface with
-a drag while you carry it. A click puts it down (Esc puts it back where it was, Backspace
-removes it). To finish, **Alt-click** (Option on a Mac) or **Command-click** a vertex inside the
-boundary: that side is filled.
+around the area, three points or more: the boundary runs along the mesh's edges, by the
+shortest path from each point to the next. To move a point, put the pointer near it and press
+**M**: the boundary point nearest the pointer is picked up and goes with the pointer. You can
+still turn the surface with a drag while you carry it. A click puts it down (Esc puts it back
+where it was, Backspace removes it). To finish, **Alt-click** (Option on a Mac) or
+**Command-click** a vertex inside the boundary: that side is filled.
 
 | Tool | Keys and clicks |
 |---|---|
-| Polygon, line | drag a corner; drag an edge for a new corner; Backspace; the arrow keys, one screen pixel (ten with Shift); Return applies |
+| Polygon, Line | drag a corner; drag an edge for a new corner; Backspace; the arrow keys, one screen pixel (ten with Shift); Return applies |
 | Closed outline | click the first corner; a drag inside moves all of it |
 | Freehand | trace, let go, then as a closed outline |
 | Brush | ] and [ for its size; Alt (Option) or Command unpaints; Backspace takes back a stroke |
@@ -137,7 +146,10 @@ boundary: that side is filled.
 | Zoom and pan | pinch, Command with a scroll, wheel; two-finger scroll, Space with a drag, middle button |
 | Surface | M picks a point up, a click puts it down; Alt-click or Command-click inside fills |
 
-# Part 2: Where the coordinates live
+The ROIs you drew are not saved as files until you choose **File > ROI > Save selected ROI(s)**,
+but the window remembers them and shows them again the next time it opens. Take the practice
+ones out with **ROI > Remove > Selected ROI(s)** or **ROI > Remove > All**, and untick
+**ROI > Draw Around Other ROIs**: it stays on until the window closes.
 
 ## What an ROI stores
 
@@ -163,11 +175,11 @@ scan and they may not amount to one voxel, and vanish.
 
 ## Every image has its own grid
 
-After alignment (tutorial 3) every image of a session carries an sform: a matrix from its own
-voxel indices to millimetres in the canonical volume's frame, which all aligned images share.
-The same point of cortex therefore has a different address in each image: the grids differ in
-voxel size, in tilt and in position. To go from one grid to another, two sforms are chained. For
-a base and an ROI:
+After alignment ([tutorial 3](03_alignment.md)) every image of a session carries an sform: a
+matrix from its own voxel indices to millimetres in the canonical volume's frame, which all
+aligned images share. The same point of cortex therefore has a different address in each image:
+the grids differ in voxel size, in tilt and in position. To go from one grid to another, two
+sforms are chained. For a base and an ROI:
 
 ```text
 base2roi = inv(roi.xform . S) . base.sform . S
@@ -185,27 +197,33 @@ white-matter boundary, cortical depth 0, to the pial surface, depth 1. Drawing o
 takes one voxel for each pixel, at the depth on display (with a range of depths on display, at
 its middle). The ROI is a sheet one voxel deep. Two things follow.
 
-**Shown across all depths, it falls apart.** With the two Cortical Depth sliders at 0 and 1, a
-pixel shows an ROI only if at least half of the depths shown are in it (the
-roiCorticalDepthDisplayRatio preference, 0.5), and a sheet one voxel deep holds fewer.
+**Shown across all depths, it falls apart.** With the Cortical Depth slider at 0 and the one
+below it, max, at 1, a pixel shows an ROI only if at least half of the depths shown are in it
+(the roiCorticalDepthDisplayRatio preference, 0.5), and a sheet one voxel deep holds fewer.
 
-**Read as data, it is thin.** See the next section: on a coarser scan a sheet keeps few voxels.
+**Read as data, it is thin.** See "From an ROI to its data": on a coarser scan a sheet keeps few
+voxels.
 
 **ROI > Convert > Convert cortical depth** projects the ROI through the cortex: each pixel
-whose voxel at the reference depth is in the ROI gives its voxels at every depth. Two dialogs
-come up. In the first, keep Project through depth and check two things: the reference depth is
-the depth the ROI was drawn at, and the depths run from 0 to 1 for the whole cortex (they are
-proposed from the depths on display). In the second, **tick the ROI**: its box is not ticked,
-and OK alone converts nothing. The conversion is done on the base the ROI was created on, so
-have that flat map loaded. **ROI > Undo** puts the ROI back.
+whose voxel at the reference depth is in the ROI gives its voxels at every depth. (The item is
+greyed out unless the base on display is a flat map or a surface.) Two dialogs come up. In the
+first, keep Project through depth and check two things: referenceDepth is the depth the ROI was
+drawn at, and minDepth and maxDepth are 0 and 1 for the whole cortex (they are proposed from the
+depths on display). In the second, **tick the ROI** (or "all"): its box is not ticked, and OK
+alone converts nothing. The conversion is done on the base the ROI was created on, so have that
+flat map loaded.
+
+**ROI > Undo** puts the ROI back if it is the selected ROI: select it before you convert it, and
+convert one ROI at a time (after converting another ROI, or several, Undo has nothing to undo).
+Save an ROI you would miss first (**File > ROI > Save selected ROI(s)**).
 
 (A polygon drawn on a surface while a range of depths is displayed takes the voxels at every
-depth shown, and **ROI > Create > Contiguous Voxels** grows through the depths: those ROIs are
-not one voxel deep.)
+depth shown, and **ROI > Create > Contiguous Voxels**, which takes the voxels connected to the
+one you click, grows through the depths: those ROIs are not one voxel deep.)
 
 ## On another base: resampled, its volume kept
 
-When an ROI is shown on a base with another grid, mrTools does this, each time:
+When an ROI is shown on a base with another grid, mrTools does this:
 
 1. Each ROI voxel is filled with a lattice of points (5 a side when the new voxels are at
    least as large as the ROI's; more when they are smaller).
@@ -219,27 +237,37 @@ the new grid keeps none.
 
 ## From an ROI to its data
 
-loadROITSeries reads data the same way: the ROI is resampled into the scan's grid, the voxels
-inside the scan are kept, each once, and their time series are returned (`tSeries`: voxels by
-frames; `scanCoords`: their indices in the scan, counted from 1). Voxels with a NaN in any frame
-are dropped unless keepNAN is set, and the frames include the junk frames.
+`load_roi_tseries` (MATLAB's loadROITSeries) reads data the same way: the ROI is resampled into
+the scan's grid, the voxels inside the scan are kept, each once, and their time series are
+returned (`tSeries`: voxels by frames; `scanCoords`: their indices in the scan, counted from 1).
+Voxels with a NaN in any frame are dropped unless `keep_nan=True`, and the frames include the
+junk frames.
+
+The pRF analysis (tutorial 7) restricts differently: for each voxel of the ROI it takes the scan
+voxel its centre falls in, without the volume rule. A thin ROI then keeps every scan voxel it
+touches, and an ROI of coarse voxels leaves gaps on a finer scan.
 
 **Project a flat-map ROI through depth before you read its data.** In the film, V1 as drawn has
 1451 voxels of 1 mm and would get 54 voxels of the 3 mm scan; projected through the cortex it has
 5795 and gets 215.
 
 **ROI > Convert > Convert coordinates** makes an ROI on another grid for good: a base's, or the
-current scan's. Its dialog asks whether the result replaces the ROI or gets a new name. Its other
-choice, Only adopt xform, keeps the coordinates and takes that grid's matrix and voxel size: for
-an ROI whose base was aligned again after it was drawn. A saved ROI (**File > ROI > Save selected
-ROI(s)**) carries its coordinates, xform and voxel size, so it loads into any session aligned to
-the same canonical volume.
+current scan's. In its dialog choose the grid (destinationSpace) and tick the ROI: its box is
+not ticked here either. A second dialog, "Non unique ROI name, please change", then wants a new
+name for the result, or its replace box ticked to put the result in the ROI's place. The
+dialog's other conversionType, Only adopt xform, keeps the coordinates and takes that grid's
+matrix and voxel size: for an ROI whose own base was aligned again after it was drawn. A saved
+ROI (**File > ROI > Save selected ROI(s)**) carries its coordinates, xform and voxel size, so it
+loads into any session aligned to the same canonical volume.
 
 ## The numbers, in a script
 
-This script makes an ROI in memory, a block of voxels of the canonical volume, and counts its
-voxels on the session anatomy and in the scan. It opens the session read-only and saves nothing.
-Save it as `roi_grids.py` and run it:
+This script makes an ROI in memory, a block of voxels at the middle of the canonical volume, and
+counts its voxels on the session anatomy and in the scan. It opens the session read-only and
+saves nothing; the mrLoadRet window may stay open. Save it outside the session folder as
+`roi_grids.py` and run it with `python roi_grids.py` in the mrPyTools environment. Where your
+volume or session anatomy has another name, change the two `load_anat` lines: with a file
+missing the script says "(loadAnat) File ... not found" and stops with an error a few lines on.
 
 ```python
 import os
@@ -261,10 +289,12 @@ v = new_view()
 load_anat(v, "s0123_mprage_pp.img", surfrelax)            # base 1: the canonical volume
 load_anat(v, "anat_t1.nii")                               # base 2: the session anatomy
 
-# an ROI created on the volume: a block of 12 x 10 x 8 of its voxels
+# an ROI created on the volume: a block of 12 x 10 x 8 voxels at its middle
 view_set(v, "curBase", 1)
 new_roi(v, name="block")
-i, j, k = np.meshgrid(np.arange(40, 52), np.arange(30, 40), np.arange(40, 48), indexing="ij")
+c = np.ravel(view_get(v, "baseDims")).astype(int) // 2
+i, j, k = np.meshgrid(np.arange(c[0] - 6, c[0] + 6), np.arange(c[1] - 5, c[1] + 5),
+                      np.arange(c[2] - 4, c[2] + 4), indexing="ij")
 coords = np.vstack([i.ravel(), j.ravel(), k.ravel(), np.ones(i.size)])   # 4 x n, counted from 1
 modify_roi(v, coords, np.eye(4), view_get(v, "baseVoxelSize"), 1)        # the base's own voxels
 
@@ -306,40 +336,59 @@ What it shows:
 - The ROI holds 960 voxels of the volume's 2 mm grid, 7680 mm3. On the 2.5 mm anatomy it is
   492 voxels, in the 3 mm scan 284: each time the count that keeps its volume, to the nearest
   voxel.
-- `base2roi` takes the anatomy's voxel indices to the ROI's. Its diagonal is 2.5 / 2, the ratio
-  of the voxel sizes; the small terms beside it are the tilt between the two images; the last
-  column is the shift.
-- `get_roi_coordinates(v, r, 1)` is what loadROITSeries reads: `scan` holds the scan's voxels,
-  3 x 284, counted from 1 (take 1 off to index a numpy array).
+- `base2roi` takes the anatomy's voxel indices to the ROI's. Each of its first three columns has
+  the length 2.5 / 2, the ratio of the voxel sizes; the diagonal is a little less (1.245) and
+  the small terms beside it are there because the two images are tilted against each other; the
+  last column is the shift.
+- `get_roi_coordinates(v, r, 1)` is what `load_roi_tseries` reads: `scan` holds the scan's
+  voxels, 3 x 284, counted from 1, whole numbers stored as floats: `x, y, z = (scan - 1).astype(int)`
+  gives a numpy array's indices, as in [tutorial 4](04_event_related.md).
 
 > **If you know MATLAB mrTools:** the script's calls are `newROI`, `modifyROI`,
 > `getROIBaseCoords` (refreshMLRDisplay's), `getROICoordinates(v, roiNum, 1)` and
 > `viewGet(v, 'base2roi', roiNum, 2)`.
 
-## When something looks wrong
+## If something goes wrong
 
 - **An ROI drawn on a flat map looks like scattered specks.** The flat map shows a range of
-  cortical depths and the ROI is one voxel deep: set both Cortical Depth sliders to the depth
-  it was drawn at, or project it through depth.
+  cortical depths and the ROI is one voxel deep: set both depth sliders to the depth it was
+  drawn at, or project it through depth.
 - **An ROI has far fewer voxels in the scan than you expect, or none.** It is thin or small
   against the scan's voxels: project a flat-map ROI through depth; an ROI under half a scan
-  voxel in volume keeps nothing.
-- **Convert cortical depth changed nothing.** The ROI's box in the second dialog was not ticked,
-  or the base the ROI was created on is not loaded, or the reference depth is not the depth it
-  was drawn at (an ROI with under a tenth of its voxels there is left alone, with a warning).
+  voxel in volume keeps nothing. Or it lies outside the scan's slices: voxels outside the scan
+  are not counted.
+- **Convert cortical depth is greyed out, or changed nothing.** A volume is the base on display;
+  or the ROI's box in the second dialog was not ticked; or the base the ROI was created on is
+  not loaded; or the reference depth is not the depth it was drawn at (an ROI with under a tenth
+  of its voxels there is left alone, with a warning).
+- **After Convert cortical depth the ROI has holes, or has lost a part.** The reference depth
+  was not the depth it was drawn at, but enough of its voxels were found there for the
+  conversion to go ahead with those pixels alone. Undo, and convert again with the right
+  reference depth.
 - **The arrow keys move the whole outline, not the corner.** The pointer was not on the corner:
   the hand shows when it is.
 - **Draw Around Other ROIs leaves nothing out.** The other ROIs are not shown: choose
   **ROI > Show > All Perimeter**.
-- **An ROI shows in the wrong place on another base.** One of the two was not aligned, or was
-  aligned again since the ROI was drawn: align it (tutorial 3), then use Only adopt xform.
+- **An ROI shows in the wrong place on another base.** One of the two images was not aligned,
+  or was aligned again after the ROI was drawn. If it is the other base: align it (tutorial 3)
+  and load it again; the ROI needs nothing. If it is the base the ROI was created on: align it,
+  load it again, then choose **ROI > Convert > Convert coordinates** with Only adopt xform and
+  that base as destinationSpace. With any other grid Only adopt xform misplaces the ROI: it
+  keeps the coordinates and takes that grid's matrix.
 
-## About the numbers and the film
+## About the numbers
 
 The script's numbers come from the stand-in the test suite runs it on (tests/test_tutorial_rois.py):
 tutorials 1 to 3's synthetic head, with a canonical volume of 2 mm, a session anatomy of 2.5 mm
-and scans of 3 mm. Your images have other sizes and give other counts; the rule is the same.
+and scans of 3 mm. Your images have other sizes and give other counts; the rule is the same. One
+line can differ: the scan's count holds only the voxels inside the scan, so where the block lies
+outside your scan's slices it is smaller, or 0.
 
 The film's numbers come from a made-up head of its own (tools/roi_tutorial: a 1 mm volume, a flat
 map and a surface, a made-up retinotopic map): no subject's data. Its image area is the program's
 own drawing, played by the tools' own code; its diagrams are drawn from the program's numbers.
+
+## What's next
+
+Surfaces and flat maps, the subject of a later tutorial: there the visual areas are drawn on
+them with the tools of part 1.

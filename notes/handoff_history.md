@@ -432,6 +432,19 @@ open-source tool that renders HTML (GSAP timelines over clips) to video with a h
   xform beside 1-based coords; the pills of controls that are not menus; a step added: project a
   flat-map ROI through depth before reading data (one voxel deep, V1 gets 54 scan voxels, not
   215). Since then every step of part 1 asserts what it did.
+- **What the second review changed** (the written tutorial, the READMEs, the test, the film as
+  changed; 24 findings): the text says that git holds the film's words and layout, not its
+  footage; ROI > Undo after a conversion works for the selected ROI only, one ROI at a time;
+  the script's block sits at the volume's middle (in a real 1 mm volume the first one lay
+  outside most scans, where the scan's count is 0); Convert coordinates' unticked box and its
+  second dialog; Only adopt xform is right only for the ROI's own base, aligned again; Convert
+  cortical depth is greyed out on a volume; the pRF analysis restricts by the voxel centres,
+  without the volume rule; the tint's colour is the selected-ROI colour; scan coordinates are
+  floats (`(scan - 1).astype(int)`); house style (title, section names, links, What's next);
+  the READMEs (the footage needed before a render, the pinned HyperFrames version, telemetry's
+  values); two texts cut off in the pictures, which now assert that they fit, as every scene's
+  words assert that they fit the frame; the test checks the prose under the output, the dialogs'
+  unticked boxes, the closed outline's words, the brush's keys, the whole scratch HOME.
 - **Left as it is**: the film skips the dialogs (the new ROI's, Convert cortical depth's two:
   the text says to tick the ROI); the selected ROI of the scene before stays yellow while the
   next one is drawn (the program does not redraw when an ROI is created, as MATLAB); ROIs on a

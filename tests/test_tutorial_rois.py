@@ -2,12 +2,14 @@
 the code it describes.
 
 * Its script runs unchanged on a stand-in session -- tutorials 1-3's synthetic head
-  (tests/_tutorial_data.py) as tutorial 3 leaves it: the canonical volume (2 mm), the session
-  anatomy (2.5 mm) and a scan (3 mm) whose sforms take them to the volume's frame -- and prints
+  (tests/_tutorial_data.py) with the sforms tutorial 3 leaves: the canonical volume (2 mm), the
+  session anatomy (2.5 mm) and one scan (3 mm), each taken to the volume's frame -- and prints
   what the tutorial shows; the counts it prints are the ones that keep the ROI's volume, the
   transform it prints is the one the session was made with, the scan's voxels are distinct and
   inside the scan, and nothing in the session folder was written.
-* The keys, distances and sizes the text states are the code's.
+* The distances and sizes the text states are the code's, and so are the arrow keys' step, the
+  brush's keys, the closed outline's words in the status bar, and what the Convert dialogs
+  propose (the boxes that are not ticked).
 * The numbers it quotes from the film are the film's (docs/tutorials/08_rois_video), and the
   film's scenes are the ones its composition mounts.
 
@@ -85,8 +87,10 @@ def _snapshot(root):
 
 def test_rois_script_on_synthetic_data(scratch_home, capsys):
     subject = _session()
-    home = os.path.expanduser(HOME)
+    home = os.path.expanduser("~")                          # the scratch HOME: the session, the volume
     before = _snapshot(home)
+    prefs_file = os.environ["MRPY_MRDEFAULTS"]
+    had_prefs = os.path.exists(prefs_file)
     capsys.readouterr()
     names = T._exec_block(ROIS, T._python_block(ROIS, "get_roi_base_coords"))
     printed = [l.rstrip() for l in capsys.readouterr().out.splitlines() if l.strip()]
@@ -112,8 +116,19 @@ def test_rois_script_on_synthetic_data(scratch_home, capsys):
     centre = (np.linalg.inv(subject.qA @ S) @ (subject.T @ subject.qE) @ S
               @ np.vstack([scan, np.ones(scan.shape[1])]))[:3].mean(axis=1)
     assert np.allclose(centre, coords[:3].mean(axis=1), atol=0.6)
-    # the session was opened read-only: nothing was written
-    assert _snapshot(home) == before
+    # the session was opened read-only: nothing was written, there or beside it
+    assert _snapshot(home) == before and os.path.exists(prefs_file) == had_prefs
+    # what the text says of the output is the output
+    flat = T._flat_prose(T._read(ROIS))
+    assert f"holds {n[2.0]} voxels of the volume's 2 mm grid, {n[2.0] * 8} mm3" in flat
+    assert f"it is {n[2.5]} voxels, in the 3 mm scan {n[3.0]}" in flat and f"3 x {n[3.0]}" in flat
+    assert "has the length 2.5 / 2" in flat
+    assert np.allclose(np.linalg.norm(anat2roi[:3, :3], axis=0), 2.5 / 2)
+    assert "the diagonal is a little less (1.245)" in flat and round(float(anat2roi[0, 0]), 3) == 1.245
+    x, y, z = (scan - 1).astype(int)                        # the line the text gives for numpy's indices
+    assert subject.runs[0][x, y, z].shape == (n[3.0], TD.N_FRAMES)
+    assert (f"a canonical volume of {TD.VOLUME_VOXEL:g} mm, a session anatomy of {TD.ANATOMY_VOXEL:g} mm and "
+            f"scans of {TD.EPI_VOXEL:g} mm") in flat
 
 
 def test_rois_tutorial_states_the_codes_numbers():
@@ -131,10 +146,28 @@ def test_rois_tutorial_states_the_codes_numbers():
     from mrpytools.core import prefs
     assert "roiCorticalDepthDisplayRatio preference, 0.5" in flat
     assert float(prefs.get_pref("roiCorticalDepthDisplayRatio")) == 0.5
-    # the status bar's words the text quotes
-    assert "Outline closed" in flat and RT.RoiTool("polygon", 1).hint.startswith("Click the polygon corners")
-    from mrpytools.roi.convert import CONVERSION_TYPES, COORDINATE_CONVERSIONS
-    assert CONVERSION_TYPES[0] in flat and COORDINATE_CONVERSIONS[1] in flat
+    # the status bar's words the text quotes: a click on the first corner closes the outline
+    t = RoiToolAt(4.0)
+    t.move(10, 10, down=False)
+    t.press(10, 10, 1, False, False)
+    t.release(10, 10)
+    assert 'reads "Outline closed"' in flat and t.closed and t.hint.startswith("Outline closed")
+    # the brush's keys, the surface's
+    b = RT.RoiTool("brush", 1)
+    r0 = b.radius
+    b.key("]")
+    assert b.radius > r0
+    b.key("[")
+    assert b.radius == r0 and "[ and ]" in RT.HINTS["brush"] and "M picks up" in RT.HINTS["surface polygon"]
+    # the dialogs the text says to answer: the first choice, the boxes that are not ticked
+    from mrpytools.roi import convert as CV
+    assert CV.CONVERSION_TYPES[0] == "Project through depth" and "keep Project through depth" in flat
+    assert CV.COORDINATE_CONVERSIONS[1] == "Only adopt xform" and "Only adopt xform" in flat
+    assert CV._roi_checkboxes(["V1"], "%i %s")[0][1] == 0 and "its box is not ticked" in flat
+    assert '"Non unique ROI name, please change"' in flat
+    assert any("Non unique ROI name, please change" in c for c in T._string_constants())
+    source = T._read(os.path.join(T.SRC, "gui", "mainwindow.py"))
+    assert re.search(r"^    _keep_out = False", source, re.M) and "it is off when the window opens" in flat
 
 
 def RoiToolAt(scale):
@@ -173,6 +206,13 @@ def test_rois_film_is_what_the_tutorial_says():
         assert re.search(rf'data-start="0" data-duration="{re.escape(duration)}"', scene)
     assert re.search(rf'data-composition-id="main"\s+data-start="0"\s+data-duration="{end:g}"', index)
     flat = T._flat_prose(T._read(ROIS))
+    assert "seven minutes, without sound" in flat and 6.5 * 60 <= end <= 7.5 * 60
+    readme = T._read(os.path.join(VIDEO, "README.md"))
+    for _, src, _, _ in hosts:                               # every scene is in the README's table
+        assert f"`{os.path.basename(src)[:-5]}`" in readme, src
+    # two facts the film shares with the text, in the film's own words
+    assert "by one screen pixel; with Shift, by ten" in _words_of(os.path.join(VIDEO, "compositions", "s03_move.html"))
+    assert "at least half of the depths shown" in _words_of(os.path.join(VIDEO, "compositions", "s10_depth.html"))
     m = re.search(r"V1 as drawn has (\d+) voxels of 1 mm and would get (\d+) voxels of the 3 mm scan; "
                   r"projected through the cortex it has (\d+) and gets (\d+)", flat)
     assert m, "the film's numbers are not quoted as the test expects"

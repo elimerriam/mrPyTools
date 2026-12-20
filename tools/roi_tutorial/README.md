@@ -30,9 +30,11 @@ Nothing here touches anyone's data: the session the film plays on is made up (`p
 
 ## Making it
 
-`stage.py` needs the sandbox's display stand-in (`tools/sandbox_gl`: Linux, Xvfb, Mesa; the note
-at the top of `tools/sandbox_tests.sh`), so the plates are made there, not on the Mac. From the
-repository's folder:
+`stage.py` needs the sandbox's display stand-in (`tools/sandbox_gl`: Linux, Xvfb, Mesa; its
+`fakegl.py` and `fakeqt.py` say how), so the plates are made there, not on the Mac. It also needs
+Pillow, ffmpeg and xvfb-run; `fonts.py` needs fontTools and brotli, and a HyperFrames package to
+take the fonts from: `NODE_MODULES/hyperframes` below is where `npm install hyperframes` put it
+(`node_modules/hyperframes`). From the repository's folder:
 
 ```sh
 python3 -B tools/roi_tutorial/fonts.py NODE_MODULES/hyperframes
@@ -50,7 +52,7 @@ A scene's assertion that fails stops the run: the footage would not show what it
 
 What git keeps: this folder's code, and the project's `index.html`, `compositions/` and
 `README.md`. What it does not (`.gitignore`): `out/`, `fonts/`, and the project's
-`assets/plates/` (65 MB of video), `preview.mp4` and `renders/`.
+`assets/plates/` (65 MB of video), `preview.mp4`, `renders/` and `.hyperframes/`.
 
 ## Changing it
 

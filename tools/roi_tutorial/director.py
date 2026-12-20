@@ -31,6 +31,7 @@ class Director:
         self.st, self.name, self.out, self.kind = stage, name, out_dir, kind
         self.title, self.steps, self.kicker = title, list(steps), kicker
         self.words = (words.layout_card if kind == "card" else words.layout)(kicker, title, steps)
+        assert self.words["bottom"] <= paint.H - 50, (name, self.words["bottom"])        # (the words fit the frame)
         self.plate = paint.Plate(label)
         self.n = 0                                  # frames written
         self.step_times = []                        # (frame, step number)
@@ -186,6 +187,7 @@ class Director:
                 c[1] = self.n + 8
 
     def show_key(self, label, hold=1.0):
+        assert self.words["bottom"] <= paint.KEYS_Y - 10, self.name       # (the words end above the keys' row)
         self.keys = [k for k in self.keys if k[1] >= self.n]
         self.keys.append([self.n, self.n + int(round(hold * FPS)), label])
 

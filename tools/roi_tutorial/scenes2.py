@@ -33,30 +33,34 @@ def _struct_card(roi, lit=False):
     KEY, INK, DIM = paint.CODE_KEY, paint.CODE_INK, paint.CODE_DIM
 
     def row(x, k, key, value, note="", kw=178):
+        """A row of the card; returns where its text ends."""
         y = pad + k * line + size * 0.95
         if key:
             paint.draw_text(d, (x, y), key, size, fill=KEY, mono=True)
         w = paint.draw_text(d, (x + kw, y), value, size, fill=INK, mono=True)
         if note:
-            paint.draw_text(d, (x + kw + w + 16, y), note, size - 3, fill=DIM)
+            w += 16 + paint.draw_text(d, (x + kw + w + 16, y), note, size - 3, fill=DIM)
+        return x + kw + w
 
-    x = pad
-    row(x, 0, "roi.name", "'%s'" % roi.name)
-    row(x, 1, "roi.coords", "4 × %d" % n, "voxel indices, counted from 1")
+    x, x2 = pad, 540                            # the two blocks' left edges
+    ends = [row(x, 0, "roi.name", "'%s'" % roi.name), row(x, 1, "roi.coords", "4 × %d" % n, "counted from 1")]
     for k, axis in enumerate("xyz"):
-        row(x, 2 + k, "", " ".join("%3d" % int(q) for q in c[k, :6]) + " …", axis)
-    row(x, 5, "", " ".join("%3d" % 1 for _ in range(6)) + " …")
-    x2 = 578
+        ends.append(row(x, 2 + k, "", " ".join("%3d" % int(q) for q in c[k, :5]) + " …", axis))
+    ends.append(row(x, 5, "", " ".join("%3d" % 1 for _ in range(5)) + " …"))
+    assert max(ends) <= x2 - 30, ends           # (the first block ends before the second begins)
     if lit:
         d.rounded_rectangle([x2 - 14, pad - 2, x2 - 9, pad + 5 * line + 2], radius=2, fill=paint.ACCENT + (255,))
     vs = np.ravel(np.asarray(roi.voxelSize, float))
-    row(x2, 0, "roi.voxelSize", "[%s]" % " ".join(_num(q) for q in vs), "mm", kw=176)
+    ends = [row(x2, 0, "roi.voxelSize", "[%s]" % " ".join(_num(q) for q in vs), "mm", kw=176)]
     xf = np.asarray(roi.xform, float)
     for k in range(4):
-        row(x2, 1 + k, "roi.xform" if k == 0 else "", "%2s %2s %2s %7s" % tuple(_num(q) for q in xf[k]),
-            "0-based → mm" if k == 1 else "", kw=176)
-    row(x2, 5, "roi.createdOnBase", "'%s'" % roi.createdOnBase, kw=236)
+        ends.append(row(x2, 1 + k, "roi.xform" if k == 0 else "", "%2s %2s %2s %7s" % tuple(_num(q) for q in xf[k]),
+                        "0-based → mm" if k == 1 else "", kw=176))
+    ends.append(row(x2, 5, "roi.createdOnBase", "'%s'" % roi.createdOnBase, kw=236))
+    assert max(ends) <= im.size[0] - 16, ends   # (... and the second inside the card)
     return im
+
+
 
 
 def s08_voxels(d):
@@ -277,8 +281,8 @@ def s12_data(d):
     d.step(1)
     d.wait(5.0)
     d.step(2)
-    rows = [(">>>", "from mrpytools.io.roitseries import loadROITSeries", ""),
-            (">>>", "roi = loadROITSeries(v, 'V1')", ""),
+    rows = [(">>>", "from mrpytools.io.roitseries import load_roi_tseries", ""),
+            (">>>", "roi = load_roi_tseries(v, 'V1')", ""),
             (">>>", "roi.scanCoords.shape", ""),
             ("", "(3, %d)" % f["n_scan"], "the scan's voxels, counted from 1"),
             (">>>", "roi.tSeries.shape", ""),
@@ -331,8 +335,8 @@ META = {
                "0.5: the ROI is one voxel deep",
                "Show all depths at once and it falls apart: a pixel shows an ROI only if at least half of the "
                "depths shown are in it",
-               "ROI > Convert > Convert cortical depth (tick the ROI in its dialog) projects it through the "
-               "cortex: V1's {n} voxels become {n_deep}"]),
+               "ROI > Convert > Convert cortical depth (tick the ROI in its second dialog) projects it "
+               "through the cortex: V1's {n} voxels become {n_deep}"]),
     "s11_resample": dict(
         kicker=PART + " · 4 / 6", title="On another base: resampled, its volume kept",
         steps=["The same ROI on three bases: {n_deep} voxels of 1 mm, {n_ana} on the 2.5 mm anatomy, {n_epi} "
@@ -345,15 +349,15 @@ META = {
                "is worked out for the base on display"]),
     "s12_data": dict(
         kicker=PART + " · 5 / 6", title="From an ROI to its data",
-        steps=["loadROITSeries reads data the same way: the ROI is resampled into the scan's grid (scan2roi, "
-               "inverted); voxels inside the scan are kept, each once",
-               "It returns those coordinates with their time series, voxels × frames: {n_scan} by {frames} "
-               "here. Voxels with a NaN are dropped unless keepNAN is set",
-               "Project a flat-map ROI through depth before reading its data: one voxel deep, V1 would get "
-               "{n_scan_thin} scan voxels, not {n_scan}",
-               "Convert coordinates makes a copy on another base's grid, or the current scan's. 'Only adopt "
-               "xform' keeps the coordinates and takes that grid's matrix and voxel size: for a changed alignment",
-               "A saved ROI carries coords, xform and voxel size, so it loads into any session aligned to the "
+        steps=["load_roi_tseries (MATLAB's loadROITSeries) reads data the same way: the ROI is resampled "
+               "into the scan's grid; voxels inside the scan are kept, each once",
+               "It returns their coordinates and time series, voxels × frames: {n_scan} by {frames} here. "
+               "Voxels with a NaN are dropped unless keep_nan is set",
+               "Project a flat-map ROI through depth first: one voxel deep, V1 would get {n_scan_thin} scan "
+               "voxels, not {n_scan}",
+               "Convert coordinates puts the ROI, or a copy, on another grid. 'Only adopt xform' keeps the "
+               "coordinates and takes that grid's matrix and voxel size",
+               "A saved ROI carries coords, xform and voxel size: it loads into any session aligned to the "
                "same volume"]),
     "s13_remember": dict(
         kicker=PART + " · 6 / 6", title="To remember",

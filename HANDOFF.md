@@ -64,12 +64,14 @@ transformed across base anatomies"): docs/tutorials/08_rois.md (the drawing tool
 stores, every image's own grid, the one-voxel-deep ROI of a flat map and Convert cortical
 depth, the resampling that keeps an ROI's volume, reading its data; a script, run by
 tests/test_tutorial_rois.py) and **docs/tutorials/08_rois_video**, a HyperFrames project
-(HeyGen's HTML-to-video tool) of sixteen scenes, 6 min 58 s, silent: each scene a plate -- the
+(HeyGen's HTML-to-video tool) of sixteen scenes, 6 min 55 s, silent: each scene a plate -- the
 image area drawn by the program's own window code on a made-up session, played by
 tools/roi_tutorial through the fake Qt of tools/sandbox_gl -- with its words in HTML. Part 2's
-numbers are measured from the program with assertions; one independent check of every statement
-(63: 52 right, 10 imprecise, 1 wrong, and one scene whose footage did not show what it said: all
-changed). `hyperframes lint` passes; **the film itself has not been rendered: no browser may
+numbers are measured from the program with assertions; two independent checks -- of every
+statement of the film (63: 52 right, 10 imprecise, 1 wrong, and one scene whose footage did not
+show what it said), then of the written tutorial, the READMEs and the film as changed (24
+findings, among them two texts cut off in the pictures) -- all taken up. `hyperframes lint`
+passes; **the film itself has not been rendered: no browser may
 run in the sandbox. Next for him: Open items (o)** (the render on his Mac, his read, and his
 word on a tutorial that shows a flat map and a surface before that area's development is done).
 Still open from session 21: Open items (m), his cross-validated model comparison. Earlier status
@@ -253,7 +255,7 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
 - (o) **Session 22 -- tutorial 8 (ROIs) and its film** (2026-12-20; docs/tutorials/08_rois.md,
   docs/tutorials/08_rois_video with its README, tools/roi_tutorial with its README). (1) **Render
   the film** (Node.js 22.19 or later, FFmpeg): the commands in notes/open_items_detail.md, item
-  (o) -- `npx hyperframes doctor`, `lint`, a `--quality draft` render, then `delivery`; look at
+  (o) -- `npx hyperframes@0.10.57 doctor`, `lint`, a `--quality draft` render, then `delivery`; look at
   the draft against `preview.mp4` (the plates with the words drawn by PIL: the same film, not
   the render). The footage (assets/plates, 65 MB) and the preview are in his working folder, not
   in git: on another computer they must be copied or made again. (2) **Read tutorial 8** and run

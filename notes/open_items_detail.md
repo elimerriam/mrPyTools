@@ -13,7 +13,7 @@ What exists: docs/tutorials/08_rois.md; docs/tutorials/08_rois_video (index.html
 files in compositions/, README.md; in his working folder also assets/plates/*.mp4 and
 preview.mp4, which git ignores); tools/roi_tutorial (the generator, README.md);
 tests/test_tutorial_rois.py (sandbox part tut8: 3 passed). `hyperframes lint` (0.10.57): no
-error, no warning; `hyperframes timeline --json` reads sixteen scenes back to back, 418.5 s.
+error, no warning; `hyperframes timeline --json` reads sixteen scenes back to back, 415 s.
 **Not done: the render.** It needs a headless Chrome, and the sandbox's safety check refused to
 unpack and run one (not to be worked around; he can ask for it by name).
 
@@ -22,19 +22,20 @@ unpack and run one (not to be worked around; he can ask for it by name).
 cd ~/proj/mrPyTools/docs/tutorials/08_rois_video
 ```
 ```
-npx hyperframes doctor
+npx hyperframes@0.10.57 doctor
 ```
 ```
-npx hyperframes lint
+npx hyperframes@0.10.57 lint
 ```
 ```
-npx hyperframes render --quality draft --output renders/roi_tutorial_draft.mp4
+npx hyperframes@0.10.57 render --quality draft --output renders/roi_tutorial_draft.mp4
 ```
 ```
-npx hyperframes render --quality delivery --output renders/roi_tutorial.mp4
+npx hyperframes@0.10.57 render --quality delivery --output renders/roi_tutorial.mp4
 ```
-The first use downloads the hyperframes package and a headless Chrome; the page loads GSAP from
-a CDN. To send no usage statistics: `setenv HYPERFRAMES_NO_TELEMETRY 1` (tcsh) first. What to
+(0.10.57: the version the project was linted with here.) The first use downloads the hyperframes
+package and may download a headless Chrome; the page loads GSAP from a CDN. To send no usage
+statistics: `setenv HYPERFRAMES_NO_TELEMETRY 1` (tcsh) first. What to
 look at in the draft, against preview.mp4: (1) the words sit where the preview has them -- the
 kicker, the title, the numbered steps in the right-hand column, no line running off the frame
 or into the picture (the HTML's lines were wrapped with the fonts' own widths; the browser's
@@ -42,8 +43,8 @@ kerning makes them a little shorter); (2) each step lights up when the preview's
 last one stays lit to the scene's end; (3) the plates play (no frozen or black footage: they
 were encoded with a keyframe a second, which HyperFrames asks for) and fade from and to the
 ground between scenes; (4) the cards (the opening, "Part 2", the end). If something is off,
-`npx hyperframes snapshot --at 20,45,120,300` writes stills (.hyperframes/artifacts/snapshots/)
-that a later session can read.
+`npx hyperframes@0.10.57 snapshot --at 20,45,120,300` writes stills (a new folder under
+.hyperframes/artifacts/snapshots/) that a later session can read.
 
 (b) Tutorial 8: his read; the script of "The numbers, in a script" on a session of his (it
 opens read-only and saves nothing: needs the canonical volume and the session anatomy the
@@ -62,7 +63,13 @@ the counts are round(n x volume ratio), ROI > Undo restores); one independent ch
 statements and the texts in the pictures against the code and MATLAB's (its report: 52 right,
 10 imprecise, 1 wrong -- the end card named this tutorial before it was written --, and scene
 3's corner nudge, which moved the whole outline: the arrow keys' step is a screen pixel, not an
-image pixel; all changed, the scene rebuilt with assertions); contact sheets and single frames
+image pixel; all changed, the scene rebuilt with assertions); a second independent review, of
+the written tutorial, the two READMEs, the test and the film as changed (24 findings: the film's
+footage is not in git and the text now says so; Undo after a conversion only for the selected
+ROI; the script's block moved to the volume's middle; Convert coordinates' two dialogs; when
+Only adopt xform is right; the greyed-out menu item; the pRF's own restriction rule; two texts
+cut off in the pictures -- the key sheet's last row, the struct card's note -- which now carry
+assertions that they fit; the house style; a stronger test); contact sheets and single frames
 of every scene looked at.
 
 ## Item (n): session 22, the ROI polygon and line tools' editable corners (2026-12-19)
