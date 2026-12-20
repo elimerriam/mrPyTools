@@ -66,6 +66,7 @@ from . import logic as L
 from .colorbar import ColorbarView
 from .imageview import ImageView, image_aspect
 from .paneldock import PanelColumn
+from .viewport import ZOOM_STEP
 from ..roi import commands as RC
 from ..roi import ops as ROPS
 from ..roi.draw import draw_roi
@@ -138,6 +139,7 @@ class MainWindow(QtWidgets.QMainWindow):
     _surface_preview = ()           # the surface ROI tool's feedback: scene items
     _tool_prefix = ""               # the active ROI tool's status-bar text: 'Add: ' ... (_show_tool_hint)
     _tool_hint = None               # ... and the text shown last
+    _zoom_said = 1.0                # the 2-D image's zoom the status bar said last (_view_changed)
     _read_only = False              # opened with --read-only (the read_only property)
 
     @property
@@ -382,6 +384,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView.mouse_pixel.connect(self._mouse_moved)
         self.imageView.clicked.connect(self._mouse_clicked)
         self.imageView.pointer.connect(self._tool_pointer)
+        self.imageView.view_changed.connect(self._view_changed)
         self.imageView.surface_pointer.connect(self._surface_pointer)
         self.imageView.multi_pixel.connect(self._multi_moved)
         self.imageView.multi_clicked.connect(self._multi_clicked)
@@ -556,6 +559,13 @@ class MainWindow(QtWidgets.QMainWindow):
         vw = menu(mb, "View")
         self._arrow_action = act(vw, "Arrow Keys: Left/Right = slice, Up/Down = scan",
                                  lambda on: setattr(self, "_arrow_keys", bool(on)), checkable=True)
+        # the port's: the 2-D image zoomed (gui/imageview.py, "zoom and pan"; also the wheel, a
+        # pinch, and Space with a drag to move it) -- mrLoadRet's window has no zoom
+        zoom_in = act(vw, "Zoom In", lambda: self._zoom_image(ZOOM_STEP), sep=True)
+        zoom_in.setShortcuts([QtGui.QKeySequence("Ctrl+="), QtGui.QKeySequence("Ctrl++")])   # (with Shift too)
+        act(vw, "Zoom Out", lambda: self._zoom_image(1 / ZOOM_STEP), shortcut="Ctrl+-")
+        act(vw, "Zoom to Fit", lambda: self._zoom_image(None), shortcut="Ctrl+0")
+        vw.addSeparator()
         act(vw, "Remove Base Anatomy", lambda: self._remove("deleteBase", "curBase"))
         act(vw, "Remove Many Base Anatomies", lambda: self._roi_command(EO.remove_many, "base", "many"))
         act(vw, "Remove All Base Anatomies", lambda: self._roi_command(EO.remove_many, "base", "all"))
@@ -986,6 +996,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """The window became the active one: it is the window that asks when no command says
         which (core/windows.py WindowSet.current)."""
         super().changeEvent(event)
+        if event.type() == QtCore.QEvent.Type.ActivationChange and not self.isActiveWindow():
+            image = getattr(self, "imageView", None)
+            if image is not None and image.pan_key:      # (Space's release goes to another window)
+                image.set_pan_key(False)
         if (event.type() == QtCore.QEvent.Type.ActivationChange and self._ui is not None
                 and self.isActiveWindow()):
             self._ui.windows.activated(self)
@@ -1054,10 +1068,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def eventFilter(self, obj, event):  # noqa: N802
         """The window's application-wide event filter: the application's Quit event
-        (_application_quit), and arrow-key navigation (when enabled): left/right slice, up/down
+        (_application_quit), Space held over the 2-D image (a drag then moves the zoomed image:
+        _pan_key_event), and arrow-key navigation (when enabled): left/right slice, up/down
         scan -- not while a text field, list, popup or slider has the keyboard focus."""
         if event.type() == QtCore.QEvent.Type.Quit and isinstance(obj, QtCore.QCoreApplication):
             return self._application_quit(event)
+        if event.type() in (QtCore.QEvent.Type.KeyPress, QtCore.QEvent.Type.KeyRelease) \
+                and event.key() == QtCore.Qt.Key.Key_Space and self._pan_key_event(event):
+            return True
         if self._arrow_keys and event.type() == QtCore.QEvent.Type.KeyPress and self.isActiveWindow() \
                 and self.v is not None and not (event.modifiers() & ~QtCore.Qt.KeyboardModifier.KeypadModifier):
             key = {QtCore.Qt.Key.Key_Left: "left", QtCore.Qt.Key.Key_Right: "right", QtCore.Qt.Key.Key_Up: "up",
@@ -1069,6 +1087,55 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._do(L.on_arrow_key, key)
                 return True
         return super().eventFilter(obj, event)
+
+    def _pan_key_event(self, event) -> bool:
+        """Space pressed or released (the application's key filter). Held while the pointer is
+        over this window's 2-D image, it makes a drag with the left button move the zoomed image
+        (gui/imageview.py ``set_pan_key``): the key is used up (True) -- not while a text is
+        typed, a dialog is up, another window is the active one or nothing can be zoomed, where
+        Space stays what it is."""
+        image = self.imageView
+        if event.type() == QtCore.QEvent.Type.KeyRelease:
+            if not image.pan_key or event.isAutoRepeat():
+                return image.pan_key
+            image.set_pan_key(False)
+            return True
+        if image.pan_key:                         # (held: its repeats)
+            return True
+        fw = QtWidgets.QApplication.focusWidget()
+        typing = isinstance(fw, (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
+                                 QtWidgets.QAbstractSpinBox))
+        if (typing or event.modifiers() or not self.isActiveWindow()
+                or QtWidgets.QApplication.activeModalWidget() is not None
+                or not image.can_zoom() or not image.pointer_inside()):
+            return False
+        image.set_pan_key(True)
+        return True
+
+    def _zoom_image(self, factor):
+        """View > Zoom In / Zoom Out (``factor``) / Zoom to Fit (None): the 2-D image, about the
+        middle of the view."""
+        image = self.imageView
+        if not image.can_zoom():
+            self.show_message("Zoom: of a single 2-D image (a surface turns and zooms with the mouse)")
+        elif factor is None:
+            image.zoom_fit()
+        elif not image.zoom_at(factor):
+            self.show_message("Zoom: the whole image is shown" if factor < 1 else
+                              "Zoom: no closer (%.3g times the fitted image)" % image.zoom)
+
+    def _view_changed(self, zoom):
+        """The 2-D image was zoomed or moved (gui/imageview.py ``view_changed``): an ROI tool's
+        distances are measured on the screen and its feedback is drawn for the screen's pixels,
+        so both follow; without a tool the status bar says a new zoom."""
+        if self._tool is not None:
+            self._tool_scale()
+            self._tool_update()
+        elif zoom != self._zoom_said:
+            self.show_message("Zoom: the whole image" if zoom == 1 else
+                              "Zoom %.3g (View > Zoom to Fit: the whole image; Space and a drag, or a "
+                              "trackpad's scroll, move it)" % zoom, 4000)
+        self._zoom_said = zoom
 
     def show_message(self, msg, ms=8000):
         self.statusBar().showMessage(str(msg), ms)
@@ -1495,10 +1562,12 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             aspect = image_aspect(self.v, base_num, out.sliceIndex, out.rotate)
             from ..core.prefs import get_pref
+            # (the zoom stays while the same base is shown in the same orientation)
             self.imageView.show_image(out.img, out.roi, aspect, labels=bool(view_get(self.v, "labelROIs")),
                                       roi_names=view_get(self.v, "roiNames"),
                                       line_width=float(get_pref("roiContourWidth") or 1),
-                                      contours=out.get("surfaceContours"))
+                                      contours=out.get("surfaceContours"),
+                                      view_key=(_first(base_num, -1), int(out.sliceIndex)))
             if marks is not None:
                 self.imageView.set_marks(marks)
         # the colour bar MATLAB's figure ends up showing (render/display.py)

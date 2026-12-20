@@ -36,7 +36,8 @@ QMainWindow  (title "<session dir>: <scan description>", as mlrGuiSet 'scan')
    │                          Clipping overlays [list];  Min [edit]  Max [edit];  [min slider];  [max slider];
    │                          Alpha [slider][edit]
    └─ RightPane (QVBoxLayout)
-       ├─ ImageView     vispy SceneCanvas: 2-D image (PanZoom camera locked to MATLAB's aspect rules) or
+       ├─ ImageView     vispy SceneCanvas: 2-D image (PanZoom camera locked to MATLAB's aspect rules; since
+       │                session 22 it zooms and moves -- gui/viewport.py has the arithmetic, without Qt) or
        │                3-D surface (orthographic camera, az/el from rotate/tilt); multi-axis = 2×2 grid of views
        ├─ ColorbarView  one row per selected overlay; 5 ticks (1 overlay) or left/right min/max labels (stacked)
        └─ StatusLine    [Interrogator ▾][function]  Scan [x y z]  Base [x y z]  Magnet [x y z]  <overlay> [value]
@@ -97,6 +98,24 @@ Reusable widgets:
   unrounded positions -- and draws the handles
   (`set_preview`); the roiPolygonMethod preference says what ends a polygon (getpts / roipoly /
   getptsNoDoubleClick).
+* **The 2-D image zooms and moves** (2026-12-19, his request; mrLoadRet's window has neither).
+  What is shown is a gui/viewport.py `Viewport` -- Qt-free: the image's extent, the canvas' size,
+  a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave) and a centre kept where no
+  more background shows than has to; tests/test_viewport.py. gui/imageview.py is its shell: the
+  camera stays non-interactive and is given the viewport's rectangle; Qt's events are read in the
+  canvas' event filter, before vispy -- a wheel's notch zooms about the pointer, a scroll that
+  comes with a phase (a trackpad's, a Magic Mouse's) moves the image and zooms it with Command, a
+  pinch (ZoomNativeGesture) zooms, a drag with the middle button or with Space held moves it; the
+  presses, moves and releases of such a drag are used up there, so neither vispy nor an ROI tool
+  sees them. **Not told apart by pixelDelta**: Qt's Cocoa plugin gives a classic wheel's notch a
+  distance in pixels too (scrollWheel: in qnsview_mouse.mm); the scroll phase is what a classic
+  wheel lacks. Space is seen by the window's application-wide key filter (`_pan_key_event`: only
+  while the pointer is over the image, the window active, no text being typed, no dialog up).
+  The zoom and place stay while `show_image`'s `view_key` (base number, slice orientation), the
+  image's shape and its aspect are the same. `view_changed` tells the window, which gives an
+  active ROI tool its new `scale` and redraws its feedback (the dark surround is laid out in
+  screen pixels). View > Zoom In / Zoom Out / Zoom to Fit (Ctrl+=, Ctrl+-, Ctrl+0: Command on
+  the Mac). The surface and the multi-axis pages have views of their own and are unchanged.
 
 ## 4. Rendering
 

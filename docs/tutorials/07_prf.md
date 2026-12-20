@@ -270,7 +270,10 @@ regions: slice 9 of the stand-in's 18, where both hemispheres' regions show.
 coloured region, a voxel outside it all round, and press Return to finish it (Esc cancels; with
 the default roiPolygonMethod preference a double-click on the last corner finishes it too). Until
 then its corners can be changed: drag one to move it, drag an edge to pull a new corner out of it,
-and Backspace removes the corner under the pointer (or else the last one). For the other
+and Backspace removes the corner under the pointer (or else the last one). On a larger image the
+outline is easier to place: the mouse wheel, a pinch on the trackpad and **View > Zoom In** zoom
+in, also while you draw; a two-finger scroll, or a drag with Space held, moves the zoomed image,
+and **View > Zoom to Fit** shows all of it again. For the other
 hemisphere's region choose **ROI > Add > Polygon** and draw around it the same way. A polygon
 covers the voxels of the slice you drew it on; to add the region on other slices, go to them and
 use **ROI > Add > Polygon** again. Save the ROI with **File > ROI > Save selected ROI(s)**: it

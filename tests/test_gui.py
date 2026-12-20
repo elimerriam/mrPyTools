@@ -3031,11 +3031,13 @@ def _drag(qtbot, native, points):
     qtbot.wait(50)
 
 
-def _send_wheel(native, pos, steps=1):
+def _send_wheel(native, pos, steps=1, pixels=0):
+    """``steps`` notches of a mouse wheel at canvas position ``pos`` (``pixels``: the distance
+    macOS gives with a notch)."""
     from PySide6 import QtCore, QtGui, QtWidgets
     p = QtCore.QPointF(float(pos[0]), float(pos[1]))
     QtWidgets.QApplication.sendEvent(native, QtGui.QWheelEvent(
-        p, p, QtCore.QPoint(0, 0), QtCore.QPoint(0, 120 * steps), QtCore.Qt.MouseButton.NoButton,
+        p, p, QtCore.QPoint(0, int(pixels)), QtCore.QPoint(0, 120 * steps), QtCore.Qt.MouseButton.NoButton,
         QtCore.Qt.KeyboardModifier.NoModifier, QtCore.Qt.ScrollPhase.NoScrollPhase, False))
 
 
@@ -8413,6 +8415,16 @@ def test_disp_overlay_command_opens_the_window(dispov, qtbot, monkeypatch):
 # the polygon tool's corners can be moved, added and removed until the polygon is accepted
 # (roi/tools.py, "Editing"; gui/imageview.py set_preview's handles)
 # ----------------------------------------------------------------------------------------------
+def _show_the_tseries_volume(win, qtbot):
+    """The tseries volume as the window's base (a single 2-D image), if a flat or surface is
+    shown."""
+    if win.stackA.currentIndex() != 0:
+        win.basePopup.setCurrentIndex(4)
+        win.basePopup.activated.emit(4)                         # tseries volume (single axis)
+        qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+        qtbot.waitUntil(lambda: win.imageView._shape != (361, 361), timeout=5000)
+
+
 def _polygon_on_the_volume(win, qtbot, monkeypatch, create=True):
     """ROI > Create > Polygon (or Add, on the ROI made before) on the tseries volume, with the
     keyboard's modifiers pinned (test_draw_roi_rectangle_polygon_and_undo says why). Returns the
@@ -8422,11 +8434,7 @@ def _polygon_on_the_volume(win, qtbot, monkeypatch, create=True):
     from mrpytools.core.mlr import mlr
     from mrpytools.roi.tools import CLICK_PX, PICK_PX
     monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
-    if win.stackA.currentIndex() != 0:
-        win.basePopup.setCurrentIndex(4)
-        win.basePopup.activated.emit(4)                         # tseries volume (single axis)
-        qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
-        qtbot.waitUntil(lambda: win.imageView._shape != (361, 361), timeout=5000)
+    _show_the_tseries_volume(win, qtbot)
     monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: d)       # New ROI dialog: defaults
     win._start_tool("polygon", 1, create=create)
     iv = win.imageView
@@ -8629,3 +8637,206 @@ def test_polygon_tool_follows_the_roipolygonmethod_preference(win, qtbot, monkey
     assert win._tool is t and not t.closed and len(t.points) == 4      # no second point per double click
     win._tool_key("escape")
     assert win._tool is None and _roi_pixel_count(win) == n
+
+
+# ----------------------------------------------------------------------------------------------
+# zoom and pan of the 2-D image (gui/imageview.py, "zoom and pan"; the arithmetic: gui/viewport.py,
+# tests/test_viewport.py)
+# ----------------------------------------------------------------------------------------------
+def _send_scroll(native, pos, pixels, modifiers=None):
+    """A trackpad's scroll at canvas position ``pos``: Qt's wheel event with a pixel delta and a
+    scroll phase (a wheel's notches: _send_wheel)."""
+    from PySide6 import QtCore, QtGui, QtWidgets
+    p = QtCore.QPointF(float(pos[0]), float(pos[1]))
+    QtWidgets.QApplication.sendEvent(native, QtGui.QWheelEvent(
+        p, p, QtCore.QPoint(int(pixels[0]), int(pixels[1])), QtCore.QPoint(0, 0), QtCore.Qt.MouseButton.NoButton,
+        modifiers or QtCore.Qt.KeyboardModifier.NoModifier, QtCore.Qt.ScrollPhase.ScrollUpdate, False))
+
+
+@pytest.mark.session
+def test_image_zoom_with_the_wheel_and_the_view_menu(win, qtbot):
+    """The 2-D image zooms with the mouse wheel about the pointer -- the image's point under it
+    stays under it, once the view shows less than the image both ways --, between the fitted
+    image and a limit; View > Zoom In / Zoom Out / Zoom to Fit zoom about the middle; the status
+    bar says the zoom. The zoom stays when the slice changes and goes when another base is
+    shown."""
+    from mrpytools.core.view import view_get
+    flat = win.basePopup.currentIndex()
+    _show_the_tseries_volume(win, qtbot)
+    iv = win.imageView
+    native, vp = iv.canvas.native, iv.viewport
+    assert iv.can_zoom() and iv.zoom == 1.0
+    h, w = iv._shape
+    fitted, scale = iv.canvas_xy(1, 1), iv.pixels_per_unit()
+    p = iv.canvas_xy(0.4 * w, 0.4 * h)                          # the pointer, on the image
+    _send_wheel(native, p)                                      # a notch, away from the hand
+    assert iv.zoom == pytest.approx(1.25)
+    assert iv.pixels_per_unit() == pytest.approx((1.25 * scale[0], 1.25 * scale[1]), rel=1e-4)
+    assert win.statusBar().currentMessage().startswith("Zoom 1.25")
+    _send_wheel(native, p, steps=-1)                            # towards the hand: out
+    assert iv.zoom == 1.0 and iv.canvas_xy(1, 1) == pytest.approx(fitted, abs=1e-3)
+    _send_wheel(native, p, pixels=20)                           # (macOS gives a wheel's notch a distance
+    assert iv.zoom == pytest.approx(1.25)                       #  in pixels too: a wheel all the same --
+    _send_wheel(native, p, steps=-1, pixels=-20)                #  what tells a trackpad's scroll is its phase)
+    assert iv.zoom == 1.0
+    # further in, until the view shows less than the image both ways: from there on the image's
+    # point under the pointer stays where it is
+    for _ in range(40):
+        if min(vp.room()) > 0 or iv.zoom == iv.zoom_max():
+            break
+        _send_wheel(native, p)
+    assert min(vp.room()) > 0, "the image cannot be moved both ways at its largest zoom here"
+    if iv.zoom < iv.zoom_max():
+        zoom, under = iv.zoom, iv._axes_xy(p)
+        _send_wheel(native, p)
+        assert iv.zoom > zoom and iv._axes_xy(p) == pytest.approx(under, abs=1e-3)
+    # the same zoom and place on another slice
+    zoom, centre = iv.zoom, vp.center
+    n = int(view_get(win.v, "curSlice"))
+    other = n - 1 if n > 1 else n + 1
+    win.sliceSE.edit.setText(str(other))
+    win.sliceSE.edit.editingFinished.emit()
+    qtbot.waitUntil(lambda: view_get(win.v, "curSlice") == other, timeout=5000)
+    qtbot.wait(200)                                             # (its redraw)
+    assert iv.zoom == zoom and vp.center == centre
+    # the View menu: about the middle of the view
+    items = {a.text(): a for a in _top_menu(win, "View").actions()}
+    assert [k.toString() for k in items["Zoom In"].shortcuts()] == ["Ctrl+=", "Ctrl++"]
+    assert (items["Zoom Out"].shortcut().toString(), items["Zoom to Fit"].shortcut().toString()) == ("Ctrl+-", "Ctrl+0")
+    middle = (native.width() / 2, native.height() / 2)
+    items["Zoom to Fit"].trigger()
+    assert iv.zoom == 1.0 and iv.canvas_xy(1, 1) == pytest.approx(fitted, abs=1e-3)
+    assert win.statusBar().currentMessage() == "Zoom: the whole image"
+    items["Zoom Out"].trigger()
+    assert iv.zoom == 1.0 and win.statusBar().currentMessage() == "Zoom: the whole image is shown"
+    at_middle = iv._axes_xy(middle)
+    items["Zoom In"].trigger()
+    items["Zoom In"].trigger()
+    assert iv.zoom == pytest.approx(1.25 ** 2) and iv._axes_xy(middle) == pytest.approx(at_middle, abs=1e-3)
+    items["Zoom Out"].trigger()
+    assert iv.zoom == pytest.approx(1.25)
+    for _ in range(40):                                         # the limit
+        items["Zoom In"].trigger()
+    assert iv.zoom == iv.zoom_max() >= 4
+    assert win.statusBar().currentMessage().startswith("Zoom: no closer")
+    # another base: its whole image
+    win.basePopup.setCurrentIndex(flat)
+    win.basePopup.activated.emit(flat)
+    qtbot.waitUntil(lambda: iv._shape == (361, 361), timeout=10000)
+    assert iv.zoom == 1.0
+
+
+@pytest.mark.session
+def test_image_pan_by_dragging_and_scrolling(win, qtbot, monkeypatch):
+    """The zoomed image moves with a drag of the middle button, with a drag of the left button
+    while Space is held (the hand cursor; no click reaches the window then) and with a
+    trackpad's scroll, as far as its edges; with Command held the scroll zooms."""
+    from PySide6 import QtCore, QtGui, QtWidgets
+    _show_the_tseries_volume(win, qtbot)
+    iv = win.imageView
+    native, vp = iv.canvas.native, iv.viewport
+    E, B, cs = QtCore.QEvent.Type, QtCore.Qt.MouseButton, QtCore.Qt.CursorShape
+    clicks = []
+    iv.clicked.connect(lambda row, col: clicks.append((row, col)))
+    while iv.zoom_at(2.0):                                      # as close as it goes, about the middle
+        pass
+    unit = vp.unit()
+    assert min(vp.room()) > 100, "the image cannot be moved 50 pixels both ways at its largest zoom here"
+    p = (native.width() / 2, native.height() / 2)
+    q = (p[0] + 20, p[1] - 10)
+
+    def moved(c, dx, dy):                                       # the view's centre after the image moved
+        return pytest.approx((c[0] - dx * unit, c[1] - dy * unit), abs=1e-6)
+    transparent = QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents
+    native.setAttribute(transparent, True)                      # (the real pointer: not into this)
+    try:
+        # the middle button
+        c, under = vp.center, iv._axes_xy(p)
+        _send_mouse(native, E.MouseButtonPress, p, B.MiddleButton, B.MiddleButton)
+        assert native.cursor().shape() == cs.ClosedHandCursor
+        _send_mouse(native, E.MouseMove, q, B.NoButton, B.MiddleButton)
+        assert vp.center == moved(c, 20, -10)
+        assert iv._axes_xy(q) == pytest.approx(under, abs=1e-3)     # the image went with the pointer
+        _send_mouse(native, E.MouseButtonRelease, q, B.MiddleButton, B.NoButton)
+        c = vp.center
+        _send_mouse(native, E.MouseMove, p, B.NoButton, B.NoButton)
+        assert vp.center == c and clicks == []
+        # Space and the left button (the window active, no text field with the keyboard: pinned,
+        # whatever the desktop is doing meanwhile)
+        win.isActiveWindow = lambda: True
+        monkeypatch.setattr(QtWidgets.QApplication, "focusWidget", staticmethod(lambda: None))
+        monkeypatch.setattr(QtWidgets.QApplication, "activeModalWidget", staticmethod(lambda: None))
+        no, space = QtCore.Qt.KeyboardModifier.NoModifier, QtCore.Qt.Key.Key_Space
+        QtWidgets.QApplication.sendEvent(win, QtGui.QKeyEvent(E.KeyPress, space, no, " ", False))
+        assert iv.pan_key and native.cursor().shape() == cs.OpenHandCursor
+        _send_mouse(native, E.MouseButtonPress, p, B.LeftButton, B.LeftButton)
+        _send_mouse(native, E.MouseMove, q, B.NoButton, B.LeftButton)
+        _send_mouse(native, E.MouseButtonRelease, q, B.LeftButton, B.NoButton)
+        assert vp.center == moved(c, 20, -10) and clicks == []
+        QtWidgets.QApplication.sendEvent(win, QtGui.QKeyEvent(E.KeyRelease, space, no, " ", False))
+        assert not iv.pan_key
+        c = vp.center
+        _send_mouse(native, E.MouseButtonPress, p, B.LeftButton, B.LeftButton)     # without Space: a click
+        _send_mouse(native, E.MouseButtonRelease, p, B.LeftButton, B.NoButton)
+        assert vp.center == c and len(clicks) == 1
+        # a trackpad's scroll moves it, as far as the image's corner
+        _send_scroll(native, p, (12, -7))
+        assert vp.center == moved(c, 12, -7)
+        for _ in range(400):
+            _send_scroll(native, p, (500, 500))
+        corner = iv.canvas.scene.node_transform(iv.view.scene).map((0, 0))[:2]
+        assert tuple(float(v) for v in corner) == pytest.approx((-0.1, -0.1), abs=1e-3)    # (the fit's border)
+        c = vp.center
+        _send_scroll(native, p, (500, 500))
+        assert vp.center == c
+        # with Command held the scroll zooms
+        iv.zoom_fit()
+        c = vp.center
+        _send_scroll(native, p, (0, 40), QtCore.Qt.KeyboardModifier.ControlModifier)
+        assert iv.zoom == pytest.approx(np.exp(0.2)) and vp.center == pytest.approx(c, abs=1e-6)
+    finally:
+        native.setAttribute(transparent, False)
+
+
+@pytest.mark.session
+def test_roi_polygon_in_a_zoomed_view(win, qtbot, monkeypatch):
+    """An ROI polygon drawn while the image is zoomed: the tool's distances are the screen's (its
+    scale follows the zoom), its corners stay on the image when the view is zoomed or moved, a
+    click lands on the image's point under the pointer, and the ROI takes the pixels inside."""
+    from PySide6 import QtCore
+    from mrpytools.core.view import view_get
+    from mrpytools.roi.draw import poly_mask
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    native, vp = iv.canvas.native, iv.viewport
+    E, B = QtCore.QEvent.Type, QtCore.Qt.MouseButton
+    h, w = iv._shape
+    transparent = QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents
+    native.setAttribute(transparent, True)
+    try:
+        _drag(qtbot, native, [iv.canvas_xy(*corners[0])])       # a corner by a click, fitted
+        scale = t.scale
+        _send_wheel(native, iv.canvas_xy(w / 2, h / 2), steps=2)    # zoomed about the image's middle
+        assert iv.zoom == pytest.approx(1.25 ** 2)
+        assert t.scale == pytest.approx((scale[0] * 1.25 ** 2, scale[1] * 1.25 ** 2), rel=1e-4)
+        assert t.points == [pytest.approx(corners[0], abs=1e-3)]
+        for x, y in corners[1:]:
+            _drag(qtbot, native, [iv.canvas_xy(x, y)])          # the others in the zoomed view
+        assert [tuple(p) for p in t.points] == [pytest.approx(c, abs=1e-3) for c in corners]
+        centre = vp.center
+        start = iv.canvas_xy(*corners[1])                       # the middle button on a corner: the image
+        _send_mouse(native, E.MouseButtonPress, start, B.MiddleButton, B.MiddleButton)     # moves, not it
+        _send_mouse(native, E.MouseMove, (start[0] + 16, start[1] + 16), B.NoButton, B.MiddleButton)
+        _send_mouse(native, E.MouseButtonRelease, (start[0] + 16, start[1] + 16), B.MiddleButton, B.NoButton)
+        assert vp.center != centre and not t.dragging
+        assert [tuple(p) for p in t.points] == [pytest.approx(c, abs=1e-3) for c in corners]
+        points = np.array(t.points)
+        win._tool_key("enter")
+        qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+        assert iv.zoom == pytest.approx(1.25 ** 2)              # the zoom stays after the tool
+        inside = int(poly_mask(iv._shape, points[:, 0], points[:, 1]).sum())
+        n = _roi_pixel_count(win)
+        assert 0 < n <= inside
+        if float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 == 0:
+            assert n == inside
+    finally:
+        native.setAttribute(transparent, False)
