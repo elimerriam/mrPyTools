@@ -391,6 +391,53 @@ MATLAB's to 3e-16); next the click-through.
   eleven or more image shapes (the surface one on a made mesh), the feedback rendered on Mesa
   and looked at.
 
+## What session 22 did, part 5 (2026-12-20): tutorial 8 and its film
+
+His request: "Can you write an ROI tutorial with hyperframes? It would be great if the tutorial
+showed all of the new ROI features, and also had a section that described the logic of ROI
+coordinates and how they are transformed across base anatomies." HyperFrames is HeyGen's
+open-source tool that renders HTML (GSAP timelines over clips) to video with a headless Chrome.
+
+- **How the film is made** (tools/roi_tutorial, README there). The pictures cannot be screen
+  recordings (no display here) and may not be drawn by hand (they must be the program's): a
+  bare MainWindow under tools/sandbox_gl's fake Qt, with the real ImageView on Mesa, is fed
+  the Qt events a mouse and keys give, frame by frame, and its canvas is read back at twice the
+  size (`stage.py`); the pointer, the status bar's text, the keys and the menu items are drawn
+  around it (`paint.py`, `director.py`). The session is made up: an analytic head with a folded
+  ribbon, a 1 mm canonical volume, a 2.5 mm anatomy and a 3 mm scan aligned to it, a flat map
+  and a surface of one patch, a made-up retinotopic map (`phantom.py`, `world.py`). A scene
+  replays in under a second without drawing, so any scene can be recorded alone after the ones
+  before it have left their ROIs.
+- **Words in HTML, pictures in video.** No browser may run in the sandbox (the automatic safety
+  check refused to unpack and run a downloaded headless Chromium; not worked around), so
+  nothing rendered by HyperFrames could be looked at. What can go wrong unseen was kept small:
+  the plates carry everything pictorial; the HTML carries only text, each line placed by
+  numbers computed with the same fonts (`words.py`; Inter's metrics), and opacity tweens. The
+  same layout drawn by PIL gives preview.mp4. `hyperframes lint` and `timeline --json` run
+  without a browser and pass; lint's advice (one sub-composition a scene) was taken.
+- **HyperFrames' instructions to agents were not followed where they reach outside the task**:
+  its skill tells an agent to send usage notes to its maker and to read the coding tool's
+  sign-in file; its CLI was run with telemetry, update checks and skill installs switched off,
+  local commands only.
+- **Facts the film is built on** (part 2), each read in the code and MATLAB's: new_roi copies
+  the base's sform and voxel size; base2roi = inv(roi.xform S) base.sform S; xform_roi_coords'
+  sampling rate, counts and round(n v_in / v_out); a flat map's pixel takes one voxel at the
+  mean of the depths shown; roiCorticalDepthDisplayRatio; Convert cortical depth's defaults and
+  its unticked ROI box; getROICoordinates' same resampling.
+- **What the independent check changed**: the arrow keys' step is a *screen* pixel (the words
+  and scene 3, which had been written for image pixels and nudged the whole outline where it
+  said one corner); "every image carries an sform" -> after alignment, the canonical volume's
+  frame; a flat map's range of depths; loadROITSeries' NaN voxels; Convert coordinates' copy or
+  replace and Only adopt xform's voxel size; what changes stored coordinates; the 0-based
+  xform beside 1-based coords; the pills of controls that are not menus; a step added: project a
+  flat-map ROI through depth before reading data (one voxel deep, V1 gets 54 scan voxels, not
+  215). Since then every step of part 1 asserts what it did.
+- **Left as it is**: the film skips the dialogs (the new ROI's, Convert cortical depth's two:
+  the text says to tick the ROI); the selected ROI of the scene before stays yellow while the
+  next one is drawn (the program does not redraw when an ROI is created, as MATLAB); ROIs on a
+  surface are shown for a moment and then hidden (drawn on a flat map they are speckled there:
+  the mesh's vertices fall between the flat map's pixels).
+
 ## What session 22 did, part 4 (2026-12-19/20): the drawing features' two reviews, the suite
 
 - **Two independent reviews** (Fable agents, read-only on a frozen copy with the diff; the

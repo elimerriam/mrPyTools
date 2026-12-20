@@ -1,0 +1,118 @@
+<!-- s09_grids: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="s09"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="s09"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="s09"] .kicker,
+    [data-composition-id="s09"] .title,
+    [data-composition-id="s09"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="s09"] .kicker {
+      font-size: 21px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="s09"] .title {
+      font-size: 44px;
+      font-weight: 700;
+    }
+    [data-composition-id="s09"] .line {
+      left: 1308px;
+      font-size: 26px;
+      opacity: 1;
+    }
+    [data-composition-id="s09"] .badge {
+      position: absolute;
+      left: 1256px;
+      width: 34px;
+      height: 34px;
+      border: 2px solid #969ca8;
+      border-radius: 50%;
+      color: #969ca8;
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 30px;
+      text-align: center;
+    }
+  </style>
+  <div id="root" data-composition-id="s09" data-width="1920" data-height="1080">
+    <video id="s09-plate" class="clip plate" data-start="0" data-duration="33.9" data-track-index="0" src="assets/plates/s09_grids.mp4" muted playsinline></video>
+    <div id="s09-words" class="words">
+      <div class="kicker" style="top: 139.7px">PART 2 · COORDINATES · 2 / 6</div>
+      <div class="title" style="top: 179.4px">Every image</div>
+      <div class="title" style="top: 233.4px">has its own grid</div>
+      <div id="s09-step1" class="step">
+        <div id="s09-badge1" class="badge" style="top: 334px">1</div>
+        <div class="line" style="top: 334.8px">After alignment every image carries an</div>
+        <div class="line" style="top: 369.8px">sform: voxel indices to millimetres in the</div>
+        <div class="line" style="top: 404.8px">canonical volume&#x27;s frame, which all</div>
+        <div class="line" style="top: 439.8px">aligned images share. mrAlign writes it</div>
+      </div>
+      <div id="s09-step2" class="step">
+        <div id="s09-badge2" class="badge" style="top: 494px">2</div>
+        <div class="line" style="top: 494.8px">So one point of cortex has a different</div>
+        <div class="line" style="top: 529.8px">address in each image: the grids differ in</div>
+        <div class="line" style="top: 564.8px">voxel size, tilt and position</div>
+      </div>
+      <div id="s09-step3" class="step">
+        <div id="s09-badge3" class="badge" style="top: 619px">3</div>
+        <div class="line" style="top: 619.8px">Chain two sforms to go from one grid to</div>
+        <div class="line" style="top: 654.8px">another. For an ROI and a base: base2roi</div>
+      </div>
+      <div id="s09-step4" class="step">
+        <div id="s09-badge4" class="badge" style="top: 709px">4</div>
+        <div class="line" style="top: 709.8px">An ROI stays on its own grid. Drawing on</div>
+        <div class="line" style="top: 744.8px">another base is resampled into it; showing</div>
+        <div class="line" style="top: 779.8px">it elsewhere, or reading its data,</div>
+        <div class="line" style="top: 814.8px">resamples a copy</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // a step's number: a ring while it waits and once it is done, filled while it is the current one
+    const OFF = { backgroundColor: "rgba(255, 204, 51, 0)", borderColor: "#969ca8", color: "#969ca8" };
+    const ON = { backgroundColor: "rgba(255, 204, 51, 1)", borderColor: "#ffcc33", color: "#141414" };
+    tl.fromTo("#s09-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.fromTo("#s09-step1", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 0.9);
+    tl.fromTo("#s09-badge1", OFF, { ...ON, duration: 0.3, ease: "none" }, 0.9);
+    tl.to("#s09-step1", { opacity: 0.6, duration: 0.3, ease: "none" }, 9.1);
+    tl.to("#s09-badge1", { ...OFF, duration: 0.3, ease: "none" }, 9.1);
+    tl.fromTo("#s09-step2", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 9.1);
+    tl.fromTo("#s09-badge2", OFF, { ...ON, duration: 0.3, ease: "none" }, 9.1);
+    tl.to("#s09-step2", { opacity: 0.6, duration: 0.3, ease: "none" }, 18.1);
+    tl.to("#s09-badge2", { ...OFF, duration: 0.3, ease: "none" }, 18.1);
+    tl.fromTo("#s09-step3", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 18.1);
+    tl.fromTo("#s09-badge3", OFF, { ...ON, duration: 0.3, ease: "none" }, 18.1);
+    tl.to("#s09-step3", { opacity: 0.6, duration: 0.3, ease: "none" }, 24.9);
+    tl.to("#s09-badge3", { ...OFF, duration: 0.3, ease: "none" }, 24.9);
+    tl.fromTo("#s09-step4", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 24.9);
+    tl.fromTo("#s09-badge4", OFF, { ...ON, duration: 0.3, ease: "none" }, 24.9);
+    tl.to("#s09-words", { opacity: 0, duration: 0.35, ease: "none" }, 33.55);
+    window.__timelines["s09"] = tl;
+  </script>
+</template>

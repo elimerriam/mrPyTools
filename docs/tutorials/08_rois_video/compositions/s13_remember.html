@@ -1,0 +1,125 @@
+<!-- s13_remember: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="s13"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="s13"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="s13"] .kicker,
+    [data-composition-id="s13"] .title,
+    [data-composition-id="s13"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="s13"] .kicker {
+      font-size: 21px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="s13"] .title {
+      font-size: 44px;
+      font-weight: 700;
+    }
+    [data-composition-id="s13"] .line {
+      left: 1308px;
+      font-size: 26px;
+      opacity: 1;
+    }
+    [data-composition-id="s13"] .badge {
+      position: absolute;
+      left: 1256px;
+      width: 34px;
+      height: 34px;
+      border: 2px solid #969ca8;
+      border-radius: 50%;
+      color: #969ca8;
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 30px;
+      text-align: center;
+    }
+  </style>
+  <div id="root" data-composition-id="s13" data-width="1920" data-height="1080">
+    <video id="s13-plate" class="clip plate" data-start="0" data-duration="30.6" data-track-index="0" src="assets/plates/s13_remember.mp4" muted playsinline></video>
+    <div id="s13-words" class="words">
+      <div class="kicker" style="top: 139.7px">PART 2 · COORDINATES · 6 / 6</div>
+      <div class="title" style="top: 179.4px">To remember</div>
+      <div id="s13-step1" class="step">
+        <div id="s13-badge1" class="badge" style="top: 280px">1</div>
+        <div class="line" style="top: 280.8px">An ROI is a list of voxels on one grid:</div>
+        <div class="line" style="top: 315.8px">coords, voxelSize, xform</div>
+      </div>
+      <div id="s13-step2" class="step">
+        <div id="s13-badge2" class="badge" style="top: 370px">2</div>
+        <div class="line" style="top: 370.8px">The grid is that of the base it was</div>
+        <div class="line" style="top: 405.8px">created on; a flat map or a surface</div>
+        <div class="line" style="top: 440.8px">lends its volume&#x27;s</div>
+      </div>
+      <div id="s13-step3" class="step">
+        <div id="s13-badge3" class="badge" style="top: 495px">3</div>
+        <div class="line" style="top: 495.8px">Drawn on a flat map it is one voxel</div>
+        <div class="line" style="top: 530.8px">deep: project it through depth</div>
+        <div class="line" style="top: 565.8px">before reading data</div>
+      </div>
+      <div id="s13-step4" class="step">
+        <div id="s13-badge4" class="badge" style="top: 620px">4</div>
+        <div class="line" style="top: 620.8px">Other bases and scans get a</div>
+        <div class="line" style="top: 655.8px">resampled copy: transformed, ranked,</div>
+        <div class="line" style="top: 690.8px">its volume kept</div>
+      </div>
+      <div id="s13-step5" class="step">
+        <div id="s13-badge5" class="badge" style="top: 745px">5</div>
+        <div class="line" style="top: 745.8px">Showing an ROI or reading its data never</div>
+        <div class="line" style="top: 780.8px">changes what is stored; drawing,</div>
+        <div class="line" style="top: 815.8px">Combine, Restrict, Undo and Convert do</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // a step's number: a ring while it waits and once it is done, filled while it is the current one
+    const OFF = { backgroundColor: "rgba(255, 204, 51, 0)", borderColor: "#969ca8", color: "#969ca8" };
+    const ON = { backgroundColor: "rgba(255, 204, 51, 1)", borderColor: "#ffcc33", color: "#141414" };
+    tl.fromTo("#s13-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.fromTo("#s13-step1", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 0.9);
+    tl.fromTo("#s13-badge1", OFF, { ...ON, duration: 0.3, ease: "none" }, 0.9);
+    tl.to("#s13-step1", { opacity: 0.6, duration: 0.3, ease: "none" }, 5.667);
+    tl.to("#s13-badge1", { ...OFF, duration: 0.3, ease: "none" }, 5.667);
+    tl.fromTo("#s13-step2", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 5.667);
+    tl.fromTo("#s13-badge2", OFF, { ...ON, duration: 0.3, ease: "none" }, 5.667);
+    tl.to("#s13-step2", { opacity: 0.6, duration: 0.3, ease: "none" }, 12.633);
+    tl.to("#s13-badge2", { ...OFF, duration: 0.3, ease: "none" }, 12.633);
+    tl.fromTo("#s13-step3", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 12.633);
+    tl.fromTo("#s13-badge3", OFF, { ...ON, duration: 0.3, ease: "none" }, 12.633);
+    tl.to("#s13-step3", { opacity: 0.6, duration: 0.3, ease: "none" }, 18.633);
+    tl.to("#s13-badge3", { ...OFF, duration: 0.3, ease: "none" }, 18.633);
+    tl.fromTo("#s13-step4", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 18.633);
+    tl.fromTo("#s13-badge4", OFF, { ...ON, duration: 0.3, ease: "none" }, 18.633);
+    tl.to("#s13-step4", { opacity: 0.6, duration: 0.3, ease: "none" }, 23.4);
+    tl.to("#s13-badge4", { ...OFF, duration: 0.3, ease: "none" }, 23.4);
+    tl.fromTo("#s13-step5", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 23.4);
+    tl.fromTo("#s13-badge5", OFF, { ...ON, duration: 0.3, ease: "none" }, 23.4);
+    tl.to("#s13-words", { opacity: 0, duration: 0.35, ease: "none" }, 30.25);
+    window.__timelines["s13"] = tl;
+  </script>
+</template>

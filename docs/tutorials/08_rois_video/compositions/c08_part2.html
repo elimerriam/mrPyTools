@@ -1,0 +1,65 @@
+<!-- c08_part2: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="c08"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="c08"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="c08"] .kicker,
+    [data-composition-id="c08"] .title,
+    [data-composition-id="c08"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="c08"] .kicker {
+      font-size: 22px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="c08"] .title {
+      font-size: 64px;
+      font-weight: 700;
+    }
+    [data-composition-id="c08"] .line {
+      left: 1256px;
+      font-size: 28px;
+      opacity: 0.74;
+    }
+  </style>
+  <div id="root" data-composition-id="c08" data-width="1920" data-height="1080">
+    <video id="c08-plate" class="clip plate" data-start="0" data-duration="5.5" data-track-index="0" src="assets/plates/c08_part2.mp4" muted playsinline></video>
+    <div id="c08-words" class="words">
+      <div class="kicker" style="top: 350.7px">PART 2</div>
+      <div class="title" style="top: 390px">Coordinates</div>
+      <div class="line" style="top: 502.9px">What an ROI stores · every image&#x27;s own</div>
+      <div class="line" style="top: 542.9px">grid · cortical depth · other bases · from an</div>
+      <div class="line" style="top: 582.9px">ROI to its data</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#c08-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.to("#c08-words", { opacity: 0, duration: 0.35, ease: "none" }, 5.15);
+    window.__timelines["c08"] = tl;
+  </script>
+</template>

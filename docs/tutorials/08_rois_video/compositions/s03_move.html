@@ -1,0 +1,121 @@
+<!-- s03_move: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="s03"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="s03"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="s03"] .kicker,
+    [data-composition-id="s03"] .title,
+    [data-composition-id="s03"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="s03"] .kicker {
+      font-size: 21px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="s03"] .title {
+      font-size: 44px;
+      font-weight: 700;
+    }
+    [data-composition-id="s03"] .line {
+      left: 1308px;
+      font-size: 26px;
+      opacity: 1;
+    }
+    [data-composition-id="s03"] .badge {
+      position: absolute;
+      left: 1256px;
+      width: 34px;
+      height: 34px;
+      border: 2px solid #969ca8;
+      border-radius: 50%;
+      color: #969ca8;
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 30px;
+      text-align: center;
+    }
+  </style>
+  <div id="root" data-composition-id="s03" data-width="1920" data-height="1080">
+    <video id="s03-plate" class="clip plate" data-start="0" data-duration="28.1" data-track-index="0" src="assets/plates/s03_move.mp4" muted playsinline></video>
+    <div id="s03-words" class="words">
+      <div class="kicker" style="top: 139.7px">PART 1 · DRAWING · 3 / 7</div>
+      <div class="title" style="top: 179.4px">Close the outline,</div>
+      <div class="title" style="top: 233.4px">move all of it</div>
+      <div id="s03-step1" class="step">
+        <div id="s03-badge1" class="badge" style="top: 334px">1</div>
+        <div class="line" style="top: 334.8px">A click on the first corner</div>
+        <div class="line" style="top: 369.8px">closes the outline</div>
+      </div>
+      <div id="s03-step2" class="step">
+        <div id="s03-badge2" class="badge" style="top: 424px">2</div>
+        <div class="line" style="top: 424.8px">Drag inside a closed outline:</div>
+        <div class="line" style="top: 459.8px">all of it moves</div>
+      </div>
+      <div id="s03-step3" class="step">
+        <div id="s03-badge3" class="badge" style="top: 514px">3</div>
+        <div class="line" style="top: 514.8px">The arrow keys nudge it by one screen</div>
+        <div class="line" style="top: 549.8px">pixel; with Shift, by ten</div>
+      </div>
+      <div id="s03-step4" class="step">
+        <div id="s03-badge4" class="badge" style="top: 604px">4</div>
+        <div class="line" style="top: 604.8px">With the pointer on a corner, the arrows</div>
+        <div class="line" style="top: 639.8px">move that corner alone</div>
+      </div>
+      <div id="s03-step5" class="step">
+        <div id="s03-badge5" class="badge" style="top: 694px">5</div>
+        <div class="line" style="top: 694.8px">Return applies it</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // a step's number: a ring while it waits and once it is done, filled while it is the current one
+    const OFF = { backgroundColor: "rgba(255, 204, 51, 0)", borderColor: "#969ca8", color: "#969ca8" };
+    const ON = { backgroundColor: "rgba(255, 204, 51, 1)", borderColor: "#ffcc33", color: "#141414" };
+    tl.fromTo("#s03-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.fromTo("#s03-step1", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 8.5);
+    tl.fromTo("#s03-badge1", OFF, { ...ON, duration: 0.3, ease: "none" }, 8.5);
+    tl.to("#s03-step1", { opacity: 0.6, duration: 0.3, ease: "none" }, 12);
+    tl.to("#s03-badge1", { ...OFF, duration: 0.3, ease: "none" }, 12);
+    tl.fromTo("#s03-step2", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 12);
+    tl.fromTo("#s03-badge2", OFF, { ...ON, duration: 0.3, ease: "none" }, 12);
+    tl.to("#s03-step2", { opacity: 0.6, duration: 0.3, ease: "none" }, 15.5);
+    tl.to("#s03-badge2", { ...OFF, duration: 0.3, ease: "none" }, 15.5);
+    tl.fromTo("#s03-step3", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 15.5);
+    tl.fromTo("#s03-badge3", OFF, { ...ON, duration: 0.3, ease: "none" }, 15.5);
+    tl.to("#s03-step3", { opacity: 0.6, duration: 0.3, ease: "none" }, 20.267);
+    tl.to("#s03-badge3", { ...OFF, duration: 0.3, ease: "none" }, 20.267);
+    tl.fromTo("#s03-step4", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 20.267);
+    tl.fromTo("#s03-badge4", OFF, { ...ON, duration: 0.3, ease: "none" }, 20.267);
+    tl.to("#s03-step4", { opacity: 0.6, duration: 0.3, ease: "none" }, 24.733);
+    tl.to("#s03-badge4", { ...OFF, duration: 0.3, ease: "none" }, 24.733);
+    tl.fromTo("#s03-step5", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 24.733);
+    tl.fromTo("#s03-badge5", OFF, { ...ON, duration: 0.3, ease: "none" }, 24.733);
+    tl.to("#s03-words", { opacity: 0, duration: 0.35, ease: "none" }, 27.75);
+    window.__timelines["s03"] = tl;
+  </script>
+</template>

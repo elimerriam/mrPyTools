@@ -1,0 +1,68 @@
+<!-- c00_title: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="c00"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="c00"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="c00"] .kicker,
+    [data-composition-id="c00"] .title,
+    [data-composition-id="c00"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="c00"] .kicker {
+      font-size: 22px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="c00"] .title {
+      font-size: 64px;
+      font-weight: 700;
+    }
+    [data-composition-id="c00"] .line {
+      left: 1256px;
+      font-size: 28px;
+      opacity: 0.74;
+    }
+  </style>
+  <div id="root" data-composition-id="c00" data-width="1920" data-height="1080">
+    <video id="c00-plate" class="clip plate" data-start="0" data-duration="8.5" data-track-index="0" src="assets/plates/c00_title.mp4" muted playsinline></video>
+    <div id="c00-words" class="words">
+      <div class="kicker" style="top: 350.7px">mrPyTools · tutorial 8</div>
+      <div class="title" style="top: 390px">Regions of interest</div>
+      <div class="line" style="top: 502.9px">Part 1 · Drawing them: polygon, freehand,</div>
+      <div class="line" style="top: 542.9px">brush, and the polygon on a surface</div>
+      <div class="line" style="top: 604.9px">Part 2 · Where their coordinates live, and</div>
+      <div class="line" style="top: 644.9px">how they reach other images</div>
+      <div class="line" style="top: 706.9px">There is no sound: pause where</div>
+      <div class="line" style="top: 746.9px">you need to</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#c00-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.to("#c00-words", { opacity: 0, duration: 0.35, ease: "none" }, 8.15);
+    window.__timelines["c00"] = tl;
+  </script>
+</template>

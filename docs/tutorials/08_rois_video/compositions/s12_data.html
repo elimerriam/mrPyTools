@@ -1,0 +1,130 @@
+<!-- s12_data: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="s12"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="s12"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="s12"] .kicker,
+    [data-composition-id="s12"] .title,
+    [data-composition-id="s12"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="s12"] .kicker {
+      font-size: 21px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="s12"] .title {
+      font-size: 44px;
+      font-weight: 700;
+    }
+    [data-composition-id="s12"] .line {
+      left: 1308px;
+      font-size: 26px;
+      opacity: 1;
+    }
+    [data-composition-id="s12"] .badge {
+      position: absolute;
+      left: 1256px;
+      width: 34px;
+      height: 34px;
+      border: 2px solid #969ca8;
+      border-radius: 50%;
+      color: #969ca8;
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 30px;
+      text-align: center;
+    }
+  </style>
+  <div id="root" data-composition-id="s12" data-width="1920" data-height="1080">
+    <video id="s12-plate" class="clip plate" data-start="0" data-duration="42.8" data-track-index="0" src="assets/plates/s12_data.mp4" muted playsinline></video>
+    <div id="s12-words" class="words">
+      <div class="kicker" style="top: 139.7px">PART 2 · COORDINATES · 5 / 6</div>
+      <div class="title" style="top: 179.4px">From an ROI to its data</div>
+      <div id="s12-step1" class="step">
+        <div id="s12-badge1" class="badge" style="top: 280px">1</div>
+        <div class="line" style="top: 280.8px">loadROITSeries reads data the same way:</div>
+        <div class="line" style="top: 315.8px">the ROI is resampled into the scan&#x27;s grid</div>
+        <div class="line" style="top: 350.8px">(scan2roi, inverted); voxels inside the</div>
+        <div class="line" style="top: 385.8px">scan are kept, each once</div>
+      </div>
+      <div id="s12-step2" class="step">
+        <div id="s12-badge2" class="badge" style="top: 440px">2</div>
+        <div class="line" style="top: 440.8px">It returns those coordinates with their time</div>
+        <div class="line" style="top: 475.8px">series, voxels × frames: 215 by 4 here.</div>
+        <div class="line" style="top: 510.8px">Voxels with a NaN are dropped unless</div>
+        <div class="line" style="top: 545.8px">keepNAN is set</div>
+      </div>
+      <div id="s12-step3" class="step">
+        <div id="s12-badge3" class="badge" style="top: 600px">3</div>
+        <div class="line" style="top: 600.8px">Project a flat-map ROI through depth</div>
+        <div class="line" style="top: 635.8px">before reading its data: one voxel deep, V1</div>
+        <div class="line" style="top: 670.8px">would get 54 scan voxels, not 215</div>
+      </div>
+      <div id="s12-step4" class="step">
+        <div id="s12-badge4" class="badge" style="top: 725px">4</div>
+        <div class="line" style="top: 725.8px">Convert coordinates makes a copy on</div>
+        <div class="line" style="top: 760.8px">another base&#x27;s grid, or the current scan&#x27;s.</div>
+        <div class="line" style="top: 795.8px">&#x27;Only adopt xform&#x27; keeps the coordinates</div>
+        <div class="line" style="top: 830.8px">and takes that grid&#x27;s matrix and voxel size:</div>
+        <div class="line" style="top: 865.8px">for a changed alignment</div>
+      </div>
+      <div id="s12-step5" class="step">
+        <div id="s12-badge5" class="badge" style="top: 920px">5</div>
+        <div class="line" style="top: 920.8px">A saved ROI carries coords, xform and</div>
+        <div class="line" style="top: 955.8px">voxel size, so it loads into any session</div>
+        <div class="line" style="top: 990.8px">aligned to the same volume</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // a step's number: a ring while it waits and once it is done, filled while it is the current one
+    const OFF = { backgroundColor: "rgba(255, 204, 51, 0)", borderColor: "#969ca8", color: "#969ca8" };
+    const ON = { backgroundColor: "rgba(255, 204, 51, 1)", borderColor: "#ffcc33", color: "#141414" };
+    tl.fromTo("#s12-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.fromTo("#s12-step1", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 0.9);
+    tl.fromTo("#s12-badge1", OFF, { ...ON, duration: 0.3, ease: "none" }, 0.9);
+    tl.to("#s12-step1", { opacity: 0.6, duration: 0.3, ease: "none" }, 9.1);
+    tl.to("#s12-badge1", { ...OFF, duration: 0.3, ease: "none" }, 9.1);
+    tl.fromTo("#s12-step2", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 9.1);
+    tl.fromTo("#s12-badge2", OFF, { ...ON, duration: 0.3, ease: "none" }, 9.1);
+    tl.to("#s12-step2", { opacity: 0.6, duration: 0.3, ease: "none" }, 17.6);
+    tl.to("#s12-badge2", { ...OFF, duration: 0.3, ease: "none" }, 17.6);
+    tl.fromTo("#s12-step3", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 17.6);
+    tl.fromTo("#s12-badge3", OFF, { ...ON, duration: 0.3, ease: "none" }, 17.6);
+    tl.to("#s12-step3", { opacity: 0.6, duration: 0.3, ease: "none" }, 24.867);
+    tl.to("#s12-badge3", { ...OFF, duration: 0.3, ease: "none" }, 24.867);
+    tl.fromTo("#s12-step4", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 24.867);
+    tl.fromTo("#s12-badge4", OFF, { ...ON, duration: 0.3, ease: "none" }, 24.867);
+    tl.to("#s12-step4", { opacity: 0.6, duration: 0.3, ease: "none" }, 35.267);
+    tl.to("#s12-badge4", { ...OFF, duration: 0.3, ease: "none" }, 35.267);
+    tl.fromTo("#s12-step5", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 35.267);
+    tl.fromTo("#s12-badge5", OFF, { ...ON, duration: 0.3, ease: "none" }, 35.267);
+    tl.to("#s12-words", { opacity: 0, duration: 0.35, ease: "none" }, 42.45);
+    window.__timelines["s12"] = tl;
+  </script>
+</template>

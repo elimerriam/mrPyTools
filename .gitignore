@@ -19,3 +19,11 @@ validation/out/
 # scan date or data path may be committed) -- tests/_example_data.py, HANDOFF.md "Start here"
 tests/local_data_paths.json
 HANDOFF.local.md
+# the ROI tutorial's film (docs/tutorials/08_rois_video, tools/roi_tutorial): its footage and
+# renders are made, not kept in git -- the footage is 65 MB of video
+docs/tutorials/08_rois_video/assets/plates/
+docs/tutorials/08_rois_video/renders/
+docs/tutorials/08_rois_video/preview.mp4
+docs/tutorials/08_rois_video/.hyperframes/
+tools/roi_tutorial/fonts/
+tools/roi_tutorial/out/

@@ -1,0 +1,128 @@
+<!-- s01_polygon: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="s01"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="s01"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="s01"] .kicker,
+    [data-composition-id="s01"] .title,
+    [data-composition-id="s01"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="s01"] .kicker {
+      font-size: 21px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="s01"] .title {
+      font-size: 44px;
+      font-weight: 700;
+    }
+    [data-composition-id="s01"] .line {
+      left: 1308px;
+      font-size: 26px;
+      opacity: 1;
+    }
+    [data-composition-id="s01"] .badge {
+      position: absolute;
+      left: 1256px;
+      width: 34px;
+      height: 34px;
+      border: 2px solid #969ca8;
+      border-radius: 50%;
+      color: #969ca8;
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 30px;
+      text-align: center;
+    }
+  </style>
+  <div id="root" data-composition-id="s01" data-width="1920" data-height="1080">
+    <video id="s01-plate" class="clip plate" data-start="0" data-duration="30" data-track-index="0" src="assets/plates/s01_polygon.mp4" muted playsinline></video>
+    <div id="s01-words" class="words">
+      <div class="kicker" style="top: 139.7px">PART 1 · DRAWING · 1 / 7</div>
+      <div class="title" style="top: 179.4px">Polygon: every</div>
+      <div class="title" style="top: 233.4px">corner is a handle</div>
+      <div id="s01-step1" class="step">
+        <div id="s01-badge1" class="badge" style="top: 334px">1</div>
+        <div class="line" style="top: 334.8px">ROI &gt; Create &gt; Polygon: name the ROI,</div>
+        <div class="line" style="top: 369.8px">then click the corners</div>
+      </div>
+      <div id="s01-step2" class="step">
+        <div id="s01-badge2" class="badge" style="top: 424px">2</div>
+        <div class="line" style="top: 424.8px">Drag a corner to move it</div>
+      </div>
+      <div id="s01-step3" class="step">
+        <div id="s01-badge3" class="badge" style="top: 479px">3</div>
+        <div class="line" style="top: 479.8px">Drag an edge to pull a new corner out of it</div>
+      </div>
+      <div id="s01-step4" class="step">
+        <div id="s01-badge4" class="badge" style="top: 534px">4</div>
+        <div class="line" style="top: 534.8px">Backspace (delete, on a Mac) removes the</div>
+        <div class="line" style="top: 569.8px">corner under the pointer</div>
+      </div>
+      <div id="s01-step5" class="step">
+        <div id="s01-badge5" class="badge" style="top: 624px">5</div>
+        <div class="line" style="top: 624.8px">The tint is what Return will take, the status</div>
+        <div class="line" style="top: 659.8px">bar counts it; F hides it</div>
+      </div>
+      <div id="s01-step6" class="step">
+        <div id="s01-badge6" class="badge" style="top: 714px">6</div>
+        <div class="line" style="top: 714.8px">Return applies the outline to the ROI</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // a step's number: a ring while it waits and once it is done, filled while it is the current one
+    const OFF = { backgroundColor: "rgba(255, 204, 51, 0)", borderColor: "#969ca8", color: "#969ca8" };
+    const ON = { backgroundColor: "rgba(255, 204, 51, 1)", borderColor: "#ffcc33", color: "#141414" };
+    tl.fromTo("#s01-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.fromTo("#s01-step1", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 1);
+    tl.fromTo("#s01-badge1", OFF, { ...ON, duration: 0.3, ease: "none" }, 1);
+    tl.to("#s01-step1", { opacity: 0.6, duration: 0.3, ease: "none" }, 9.433);
+    tl.to("#s01-badge1", { ...OFF, duration: 0.3, ease: "none" }, 9.433);
+    tl.fromTo("#s01-step2", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 9.433);
+    tl.fromTo("#s01-badge2", OFF, { ...ON, duration: 0.3, ease: "none" }, 9.433);
+    tl.to("#s01-step2", { opacity: 0.6, duration: 0.3, ease: "none" }, 12.667);
+    tl.to("#s01-badge2", { ...OFF, duration: 0.3, ease: "none" }, 12.667);
+    tl.fromTo("#s01-step3", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 12.667);
+    tl.fromTo("#s01-badge3", OFF, { ...ON, duration: 0.3, ease: "none" }, 12.667);
+    tl.to("#s01-step3", { opacity: 0.6, duration: 0.3, ease: "none" }, 16.8);
+    tl.to("#s01-badge3", { ...OFF, duration: 0.3, ease: "none" }, 16.8);
+    tl.fromTo("#s01-step4", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 16.8);
+    tl.fromTo("#s01-badge4", OFF, { ...ON, duration: 0.3, ease: "none" }, 16.8);
+    tl.to("#s01-step4", { opacity: 0.6, duration: 0.3, ease: "none" }, 20.933);
+    tl.to("#s01-badge4", { ...OFF, duration: 0.3, ease: "none" }, 20.933);
+    tl.fromTo("#s01-step5", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 20.933);
+    tl.fromTo("#s01-badge5", OFF, { ...ON, duration: 0.3, ease: "none" }, 20.933);
+    tl.to("#s01-step5", { opacity: 0.6, duration: 0.3, ease: "none" }, 26.333);
+    tl.to("#s01-badge5", { ...OFF, duration: 0.3, ease: "none" }, 26.333);
+    tl.fromTo("#s01-step6", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 26.333);
+    tl.fromTo("#s01-badge6", OFF, { ...ON, duration: 0.3, ease: "none" }, 26.333);
+    tl.to("#s01-words", { opacity: 0, duration: 0.35, ease: "none" }, 29.65);
+    window.__timelines["s01"] = tl;
+  </script>
+</template>

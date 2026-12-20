@@ -16,7 +16,7 @@
 #                                          references present (2026-11-29) test_[g-g] alone
 #                                          runs past the limit. The twenty parts that fit:
 #                                          a-d al e-f g1 g2 g3 g4 h-m n-p prf1 prf2 prf3 prf4 q-r
-#                                          s-s t-z tut tut6 tut7 tut7f (a-d leaves out
+#                                          s-s t-z tut tut6 tut7 tut7f tut8 (a-d leaves out
 #                                          test_align*.py, which is part al: mrAlign's tests,
 #                                          2026-12-01; n-p leaves out test_prf*.py, part prf:
 #                                          pRFv2's, 2026-12-02 -- in three parts since
@@ -25,7 +25,7 @@
 #                                          model-comparison tests since 2026-12-04; t-z leaves
 #                                          out test_tutorial*.py since 2026-12-08: tut is
 #                                          test_tutorials.py, tut6 tutorial 6's file, tut7 and
-#                                          tut7f tutorial 7's)
+#                                          tut7f tutorial 7's, tut8 tutorial 8's since 2026-12-20)
 #                                          (any letter range works; these five take 35-125 s
 #                                          each with the eight MATLAB references of the work
 #                                          Mac, 2026-11-28; e-m in one part takes ~125 s alone
@@ -181,6 +181,7 @@ case "${1:-}" in
     tut6) shift; run "$REPO"/tests/test_tutorial_retinotopy.py "$@" ;;
     tut7) shift; run "$REPO"/tests/test_tutorial_prf.py "$@" ;;
     tut7f) shift; run $(ls "$REPO"/tests/test_tutorial_prf_*.py) "$@" ;;
+    tut8) shift; run "$REPO"/tests/test_tutorial_rois.py "$@" ;;
     t-z) shift; run $(ls "$REPO"/tests/test_[t-z]*.py | grep -v '/test_tutorial') "$@" ;;
     # (with all five data sets configured, 2026-12-10, a-d, g2, g4 and s-s run past the limit --
     # a-d 215 s, g2 205 s, g4 180 s, s-s 180 s: their smaller parts; h-m: h-l and m-m below)

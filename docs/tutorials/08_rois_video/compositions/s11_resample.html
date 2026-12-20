@@ -1,0 +1,120 @@
+<!-- s11_resample: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="s11"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="s11"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="s11"] .kicker,
+    [data-composition-id="s11"] .title,
+    [data-composition-id="s11"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="s11"] .kicker {
+      font-size: 21px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="s11"] .title {
+      font-size: 44px;
+      font-weight: 700;
+    }
+    [data-composition-id="s11"] .line {
+      left: 1308px;
+      font-size: 26px;
+      opacity: 1;
+    }
+    [data-composition-id="s11"] .badge {
+      position: absolute;
+      left: 1256px;
+      width: 34px;
+      height: 34px;
+      border: 2px solid #969ca8;
+      border-radius: 50%;
+      color: #969ca8;
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 30px;
+      text-align: center;
+    }
+  </style>
+  <div id="root" data-composition-id="s11" data-width="1920" data-height="1080">
+    <video id="s11-plate" class="clip plate" data-start="0" data-duration="38.8" data-track-index="0" src="assets/plates/s11_resample.mp4" muted playsinline></video>
+    <div id="s11-words" class="words">
+      <div class="kicker" style="top: 139.7px">PART 2 · COORDINATES · 4 / 6</div>
+      <div class="title" style="top: 179.4px">On another base:</div>
+      <div class="title" style="top: 233.4px">resampled, its volume kept</div>
+      <div id="s11-step1" class="step">
+        <div id="s11-badge1" class="badge" style="top: 334px">1</div>
+        <div class="line" style="top: 334.8px">The same ROI on three bases: 5795 voxels</div>
+        <div class="line" style="top: 369.8px">of 1 mm, 371 on the 2.5 mm anatomy, 215</div>
+        <div class="line" style="top: 404.8px">on the 3 mm scan</div>
+      </div>
+      <div id="s11-step2" class="step">
+        <div id="s11-badge2" class="badge" style="top: 459px">2</div>
+        <div class="line" style="top: 459.8px">Each ROI voxel is filled with points, 5 a</div>
+        <div class="line" style="top: 494.8px">side. Each point goes through the</div>
+        <div class="line" style="top: 529.8px">transform and into the voxel of the new</div>
+        <div class="line" style="top: 564.8px">grid where it lands</div>
+      </div>
+      <div id="s11-step3" class="step">
+        <div id="s11-badge3" class="badge" style="top: 619px">3</div>
+        <div class="line" style="top: 619.8px">The new voxels are ranked by how full</div>
+        <div class="line" style="top: 654.8px">they are and the fullest are kept: as many</div>
+        <div class="line" style="top: 689.8px">as give the ROI&#x27;s volume back: 5795 mm³</div>
+        <div class="line" style="top: 724.8px">÷ 27 mm³ makes 215</div>
+      </div>
+      <div id="s11-step4" class="step">
+        <div id="s11-badge4" class="badge" style="top: 779px">4</div>
+        <div class="line" style="top: 779.8px">So an ROI neither swells nor shrinks on</div>
+        <div class="line" style="top: 814.8px">a coarser grid. What is stored is not</div>
+        <div class="line" style="top: 849.8px">touched: this is worked out for the</div>
+        <div class="line" style="top: 884.8px">base on display</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // a step's number: a ring while it waits and once it is done, filled while it is the current one
+    const OFF = { backgroundColor: "rgba(255, 204, 51, 0)", borderColor: "#969ca8", color: "#969ca8" };
+    const ON = { backgroundColor: "rgba(255, 204, 51, 1)", borderColor: "#ffcc33", color: "#141414" };
+    tl.fromTo("#s11-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.fromTo("#s11-step1", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 0.8);
+    tl.fromTo("#s11-badge1", OFF, { ...ON, duration: 0.3, ease: "none" }, 0.8);
+    tl.to("#s11-step1", { opacity: 0.6, duration: 0.3, ease: "none" }, 10.2);
+    tl.to("#s11-badge1", { ...OFF, duration: 0.3, ease: "none" }, 10.2);
+    tl.fromTo("#s11-step2", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 10.2);
+    tl.fromTo("#s11-badge2", OFF, { ...ON, duration: 0.3, ease: "none" }, 10.2);
+    tl.to("#s11-step2", { opacity: 0.6, duration: 0.3, ease: "none" }, 19.333);
+    tl.to("#s11-badge2", { ...OFF, duration: 0.3, ease: "none" }, 19.333);
+    tl.fromTo("#s11-step3", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 19.333);
+    tl.fromTo("#s11-badge3", OFF, { ...ON, duration: 0.3, ease: "none" }, 19.333);
+    tl.to("#s11-step3", { opacity: 0.6, duration: 0.3, ease: "none" }, 29.4);
+    tl.to("#s11-badge3", { ...OFF, duration: 0.3, ease: "none" }, 29.4);
+    tl.fromTo("#s11-step4", { opacity: 0.32 }, { opacity: 1, duration: 0.3, ease: "none" }, 29.4);
+    tl.fromTo("#s11-badge4", OFF, { ...ON, duration: 0.3, ease: "none" }, 29.4);
+    tl.to("#s11-words", { opacity: 0, duration: 0.35, ease: "none" }, 38.45);
+    window.__timelines["s11"] = tl;
+  </script>
+</template>

@@ -12,7 +12,7 @@ notes/08_prf_model_comparison.md (pRF model comparison), notes/01–04 (specs ex
 MATLAB source), docs/gui_mockup.html (interactive replica of the MATLAB window), and
 notes/handoff_history.md (what each session did: this file's history).
 
-Last updated: 2026-12-19, session 22: **the polygon and line ROI tools' corners can be edited
+Last updated: 2026-12-20, session 22: **the polygon and line ROI tools' corners can be edited
 until the ROI is accepted** (his request: "the ability to move the nodes around before hitting
 'return' to accept the ROI boundary"). On the 2-D image (volume slices, flat maps) a click does
 what getpts does and a drag edits: a dragged corner moves, a dragged edge gives a new corner,
@@ -58,6 +58,20 @@ shown hold. **His Mac ran it all on 2026-12-20** (f83a5af, which he pushed): the
 of 216, none skipped -- the one that sends the keys through Qt's shortcuts among them --, the
 others 5176 with 31 skipped, none failed. **Open: the click-through by hand and his word on the
 calls made without him (Open items (n)).**
+**Then, the same day, tutorial 8 and its film** (his request: "an ROI tutorial with hyperframes
+... all of the new ROI features, and also ... the logic of ROI coordinates and how they are
+transformed across base anatomies"): docs/tutorials/08_rois.md (the drawing tools; what an ROI
+stores, every image's own grid, the one-voxel-deep ROI of a flat map and Convert cortical
+depth, the resampling that keeps an ROI's volume, reading its data; a script, run by
+tests/test_tutorial_rois.py) and **docs/tutorials/08_rois_video**, a HyperFrames project
+(HeyGen's HTML-to-video tool) of sixteen scenes, 6 min 58 s, silent: each scene a plate -- the
+image area drawn by the program's own window code on a made-up session, played by
+tools/roi_tutorial through the fake Qt of tools/sandbox_gl -- with its words in HTML. Part 2's
+numbers are measured from the program with assertions; one independent check of every statement
+(63: 52 right, 10 imprecise, 1 wrong, and one scene whose footage did not show what it said: all
+changed). `hyperframes lint` passes; **the film itself has not been rendered: no browser may
+run in the sandbox. Next for him: Open items (o)** (the render on his Mac, his read, and his
+word on a tutorial that shows a flat map and a surface before that area's development is done).
 Still open from session 21: Open items (m), his cross-validated model comparison. Earlier status
 paragraphs, every "What session N did" and the notes of sessions 1-10:
 **notes/handoff_history.md**.
@@ -220,7 +234,7 @@ paragraphs, every "What session N did" and the notes of sessions 1-10:
 | setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his Mac's tests pass (GUI 191 of 191; the non-GUI ones 281 of 281 at 3a0d7dc); **the click-through pending** (Open items 00000 (f)) |
 | loadROITSeries | **ported with every option** (session 15 part 5, 2026-12-05): io/roitseries.py `load_roi_tseries` = `loadROITSeries` (names, files, paths, numbers, structs, lists, the ROI dialog; scan lists; groups by number or name; loadType block/vox/none, keepNAN, matchScanNum/matchGroupNum, straightXform as Python keywords or MATLAB's getArgs strings; MATLAB's messages and return shapes), its docstring the extensive help; core/getargs.py (getArgs), get_roi_coordinates_matching; his two answers (the view's ROIs untouched; matched voxels outside the scan NaN); API only. **validated against his MATLAB** (loadroitseries_check, 87 cases, 2026-12-05 21:43: 85 of 85 reference tests after the disppercent line followed his path's mgl disppercent); his read of the help pending (Open items 00000 (g)) |
 | mrDispOverlay | **shows maps in the window** (session 18, 2026-12-07): `mr_disp_overlay(map, scan, group)` opens the mrLoadRet window in-process (IPython / Jupyter live; a script waits, or `block=False` + `wait_for_windows()`), `get_mlr_view()`, every MATLAB option (keywords or evalargs strings), `mrpytools disp-overlay` for NIfTI maps made by other programs; read-only sticks to the folder (core/mlr.py); save_analysis prints 'Saving <file>...done'. **Validated against his MATLAB** (dispoverlay_check, 2026-12-08: 71 of 71); his GUI tests pass (202 of 203, the error test-side and fixed) and the non-GUI suite (4808). **The guide: docs/mr_disp_overlay.md** (session 18 part 2; its tests pass on his Mac, 2026-12-08 14:59). **Left**: his read of the guide and a click-through (Open items 00000 (j)) |
-| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Tutorials 6 (retinotopy with corAnal) and 7 (pRF fitting: core, then going further) since session 19 (2026-12-09), on tutorial 1-3's session with a synthetic retinotopy subject and real mglRetinotopy stimfiles (his runs and read: Open items 00000 (k)). Next candidates: surfaces and flat maps (after their development, his decision) |
+| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Tutorials 6 (retinotopy with corAnal) and 7 (pRF fitting: core, then going further) since session 19 (2026-12-09), on tutorial 1-3's session with a synthetic retinotopy subject and real mglRetinotopy stimfiles (his runs and read: Open items 00000 (k)). **Tutorial 8, regions of interest (drawing; coordinates across bases), with a film** (session 22, 2026-12-20: docs/tutorials/08_rois.md, 08_rois_video, tools/roi_tutorial; tests/test_tutorial_rois.py; his render and read: Open items (o)). Next candidates: surfaces and flat maps (after their development, his decision) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext; **since session 21 (2026-12-15/16, notes/09)** the fitting engine is analysis/prf/pool.py (FitStatic with every fit switch, VoxelFit, fit_voxel, fit_voxels, FitPool), crossval.cross_validate, fit.model_context; the compatibility checks are one module (analysis/prf/signature.py, with a crossValidation key ready), the per-voxel fields one table (fields.py), and each scan's d keeps provenance records (core/provenance.py; they warn, never refuse) -- and since the same session **the cross-validated mode** (pRFGUI's crossval box: crossvalFolds, crossvalFullFit; d.crossValidation; overlays cvR2, cvr) with **tools/prf_compare_cv.py** (notes/08 "Built since"; his Mac runs and first real comparison: Open items (m)) |
@@ -236,6 +250,24 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
 
 **Runs on his Mac** (venv active, in the repository's folder):
 
+- (o) **Session 22 -- tutorial 8 (ROIs) and its film** (2026-12-20; docs/tutorials/08_rois.md,
+  docs/tutorials/08_rois_video with its README, tools/roi_tutorial with its README). (1) **Render
+  the film** (Node.js 22.19 or later, FFmpeg): the commands in notes/open_items_detail.md, item
+  (o) -- `npx hyperframes doctor`, `lint`, a `--quality draft` render, then `delivery`; look at
+  the draft against `preview.mp4` (the plates with the words drawn by PIL: the same film, not
+  the render). The footage (assets/plates, 65 MB) and the preview are in his working folder, not
+  in git: on another computer they must be copied or made again. (2) **Read tutorial 8** and run
+  its script on a session (it opens read-only); its tests are the sandbox part tut8, on the Mac:
+  ```
+  python -m pytest tests/test_tutorial_rois.py tests/test_tutorials.py -k "rois or names_exists or shell or index" -rs
+  ```
+  (3) **His decisions**: the film and tutorial 8 show a flat map and a surface, which he had
+  kept out of tutorials 6 and 7 until that area is developed -- here the request named base
+  anatomies and the surface tool, and the images are synthetic; and where the footage should
+  live (now: his working folder only; a release asset or git-lfs would share it). (4) A side
+  finding of the check: core/xforms.py `_to_roi` falls back to the identity matrix without a
+  word where MATLAB's viewGet warns once ("Using the identity matrix to transform from base to
+  ROI"): Development candidates 0c.
 - (n) **Session 22 -- the ROI tools' editable corners, zoom and pan, six drawing features**
   (2026-12-19/20; docs/differences/general.md: the row "mrLoadRet's window always shows the
   whole image" and the drawROI rows; notes/06_gui_plan.md). **The test runs on his Mac are done
@@ -512,6 +544,14 @@ manifest).
 
 ### Development candidates (roughly in the order they'd pay off)
 
+0c. **A warning where an ROI and a base (or scan) share no frame** (found by the check of
+   tutorial 8, 2026-12-20): core/xforms.py `_to_roi` returns the identity when neither a
+   Talairach nor a magnet chain exists -- the ROI is then shown at the same indices, in the
+   wrong place -- and says nothing; MATLAB's viewGet warns once (View/viewGet.m:2163-2187, three
+   messages: the base has no transform, ROI and base are not compatible, the Talairach one
+   ignored). base2scan in the same file does warn (`_one_time_warning`). To do: the three
+   warnings, keyed as MATLAB keys them, a test, and no row in docs/differences (it would be
+   MATLAB's behaviour again).
 0a. **ROI drawing: what next** (his request of 2026-12-19: "improve the ROI drawing capabilities
    ... and add some functionality"). **Built in session 22: the editable corners; zoom and pan;
    and all six features he chose** -- (a) the whole outline dragged and the arrow keys, (b)
@@ -1302,6 +1342,12 @@ recorded ones.
   (Session 22, 2026-12-19: web_fetch reached github.com -- Qt's sources were read there, as
   pages, `https://github.com/qt/qtbase/blob/6.8/...`; raw.githubusercontent.com and doc.qt.io
   were not reachable. The Mac venv's PySide6 `.pyi` stubs can be read for the API's names.)
+- **No browser runs in the sandbox** (2026-12-20): unpacking and running a downloaded headless
+  Chromium was refused by the automatic safety check, and is not to be worked around (he can ask
+  for it by name). What needs one -- a HyperFrames render, any page's screenshot -- runs on his
+  Mac; `hyperframes lint` and `hyperframes timeline --json` need none. The program's own window
+  can be filmed here without one: tools/roi_tutorial/stage.py (a bare MainWindow under the fake
+  Qt, the real image view, Qt's events fed in, the canvas read back).
 - **vispy can draw in the sandbox** (session 9): tools/sandbox_gl/fakegl.py imports vispy from the
   repository's .venv (the Mac venv's pure-Python parts run on the sandbox's Python), gives vispy's
   'osmesa' backend an OpenGL context made with GLX pbuffers on Xvfb (Mesa's llvmpipe, OpenGL 4.5)

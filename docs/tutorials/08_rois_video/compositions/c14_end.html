@@ -1,0 +1,68 @@
+<!-- c14_end: written by tools/roi_tutorial/build_html.py -->
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      font-family: Inter, sans-serif;
+      color: #eef0f4;
+    }
+    [data-composition-id="c14"] .plate {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: contain;
+    }
+    [data-composition-id="c14"] .words {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    [data-composition-id="c14"] .kicker,
+    [data-composition-id="c14"] .title,
+    [data-composition-id="c14"] .line {
+      position: absolute;
+      left: 1256px;
+      white-space: nowrap;
+      line-height: 1.21;
+    }
+    [data-composition-id="c14"] .kicker {
+      font-size: 22px;
+      font-weight: 700;
+      color: #ffcc33;
+      opacity: 0.9;
+    }
+    [data-composition-id="c14"] .title {
+      font-size: 64px;
+      font-weight: 700;
+    }
+    [data-composition-id="c14"] .line {
+      left: 1256px;
+      font-size: 28px;
+      opacity: 0.74;
+    }
+  </style>
+  <div id="root" data-composition-id="c14" data-width="1920" data-height="1080">
+    <video id="c14-plate" class="clip plate" data-start="0" data-duration="7.5" data-track-index="0" src="assets/plates/c14_end.mp4" muted playsinline></video>
+    <div id="c14-words" class="words">
+      <div class="kicker" style="top: 350.7px">mrPyTools</div>
+      <div class="title" style="top: 390px">That is all</div>
+      <div class="line" style="top: 502.9px">The same in writing:</div>
+      <div class="line" style="top: 542.9px">docs/tutorials/08_rois.md</div>
+      <div class="line" style="top: 604.9px">The image area is the program&#x27;s own</div>
+      <div class="line" style="top: 644.9px">drawing; the diagrams are made from its</div>
+      <div class="line" style="top: 684.9px">numbers. The head is made up: no</div>
+      <div class="line" style="top: 724.9px">subject&#x27;s data</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#c14-words", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "none" }, 0);
+    tl.to("#c14-words", { opacity: 0, duration: 0.35, ease: "none" }, 7.15);
+    window.__timelines["c14"] = tl;
+  </script>
+</template>
