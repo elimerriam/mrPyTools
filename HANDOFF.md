@@ -30,6 +30,23 @@ help. Sandbox: twenty parts, 4564 passed, 513 skipped (no data folder
 connected), and the window's tool code under a fake Qt (tools/sandbox_gl/fakeqt.py, new) --
 **the GUI itself has not run: next for him, Open items (n)** (the GUI tests on his Mac, a
 click-through, and which further ROI-drawing functions he wants: Development candidates 0a).
+**Later the same day** his Mac ran that commit (10da99b, pushed): the GUI tests 206 of 206, the
+others 5075 passed, 31 skipped, none failed. And he chose what comes next: "pan and zoom would be
+wonderful features to add to the GUI. After thats done, I also agree with all of the canidate
+drawing features that you recommend" -- the six offered him: the whole polygon dragged and
+arrow-key nudges; a freehand lasso; the outline's pixels shown while it is edited, with their
+count; a brush and an eraser; the surface polygon's corners dragged; borders shared between
+neighbouring ROIs. **Built: zoom and pan of the 2-D image** (61f8432, fffeede): the mouse wheel
+and a pinch zoom about the pointer, a trackpad's scroll moves the zoomed image (with Command it
+zooms), a drag with the middle button or with Space held moves it, View > Zoom In / Zoom Out /
+Zoom to Fit; from the fitted image -- exactly the old view -- to 8 image pixels along the
+canvas' smaller side; the zoom stays while the same base is shown in the same orientation; the
+ROI tools work on the zoomed image. gui/viewport.py (new, Qt-free: tests/test_viewport.py) has
+the arithmetic, gui/imageview.py is its shell, gui/cameras.py (new) keeps vispy's Backspace
+reset away from every camera of the program (an old bug the review found). One independent
+review (its report's findings all handled: notes/handoff_history.md); **none of it has run on
+real Qt: Open items (n)**. **Next: the six drawing features, in the order above** (Development
+candidates 0a says which are done).
 Still open from session 21: Open items (m), his cross-validated model comparison. Earlier status
 paragraphs, every "What session N did" and the notes of sessions 1-10:
 **notes/handoff_history.md**.
@@ -106,6 +123,7 @@ paragraphs, every "What session N did" and the notes of sessions 1-10:
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-19 (session 22, zoom and pan: commits 61f8432, fffeede): not the whole suite -- the change is in the gui modules (not imported without Qt), gui/viewport.py and the documents: tests/test_viewport.py (51), the repository-rule tests (public_repo, hygiene, layering, mlab_rule), test_roi_tools.py, test_gui_logic.py and part `tut` (32) pass; the window's code under the fake Qt (scratch scripts: the zoom's scenarios, the review's findings as fixed, the three new GUI tests mirrored on fourteen image shapes, canvas sizes and aspects). The whole suite is run again at the end of the session's drawing features.
    On 2026-12-19 (session 22, the ROI tools' editable corners): all twenty parts pass, **4564 passed**, 513 skipped -- **no data folder connected** (only the repository and the MATLAB sources of mrTools: the skips are the data sets', scipy's, PySide6's, the four missing references' and the opt-in ones'; the change touches no code that reads the data). fsync slow again: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py; the parts one after the other (a-d in parallel with another part ran past the limit twice, alone 45 s).
    On 2026-12-16 (session 21, the end: the second design review's restructurings, the cross-validated pRF mode and tools/prf_compare_cv.py): all pass, 27 parts, **5002 passed**, 39 skipped (the same reasons as the next line's), all 32 references compared, = manifest -- prf2 now takes ~112 s and prf4 ~110 s (the CV tests): split them if they near the limit. Earlier the same day, after the restructurings: all pass with **all five data sets connected**, as 27 parts (the 26 above, `al` counted apart): 4968 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle, three glmv2plots cases MATLAB failed), 0 deselected (2.5 GB free: the 1.2 GB copy ran); all 32 MATLAB / AFNI references present compared, = manifest. Runner used: two parts per shell call, each with its own TMPDIR, logs outside it (a 20-line script in that session's outputs folder; `PYTEST_ADDOPTS=-rs`, not `-rs -q`: with the script's own -q, pytest drops its summary line).
    On 2026-12-10/11 (session 20, the public-repository scrub): all pass with **all five data sets connected**, as the 26 parts above: 4858 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle), 1 deselected (the 1.2 GB copy: 0.85 GB free); all 32 MATLAB / AFNI references present compared, = manifest. fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
@@ -206,30 +224,32 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
 
 **Runs on his Mac** (venv active, in the repository's folder):
 
-- (n) **Session 22 -- the ROI polygon and line tools' editable corners** (2026-12-19;
-  docs/differences/general.md, the three drawROI rows from "drawROI 'polygon' and 'line' take
-  their points with getpts"; the rules: roi/tools.py's module docstring, "Editing"). None of it
-  has run in a real window. First the GUI tests (three new ones at the end of the file -- on the
-  tool through the window, on Qt's own mouse events, on the preference --; the two Calculate
-  Distance tests and the rectangle test changed: a release after each double click or before
-  Esc; don't move the mouse over the window during the run), then the others:
+- (n) **Session 22 -- the ROI tools' editable corners, then zoom and pan** (2026-12-19).
+  **The editable corners' runs are done**: on his Mac, commit 10da99b, the same day -- the GUI
+  tests 206 of 206 (validation/out/gui22.xml), the others 5075 passed, 31 skipped, 0 failed
+  (session22.xml). **Zoom and pan have not run in a real window** (docs/differences/general.md,
+  the row "mrLoadRet's window always shows the whole image"; notes/06_gui_plan.md). First the GUI
+  tests -- three new ones at the end of the file: the wheel, a pinch and the View menu; the drags
+  and a trackpad's scroll; an ROI polygon drawn in a zoomed view (don't move the mouse over the
+  window during the run) --, then the others (tests/test_viewport.py is new):
   ```
-  python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui22.xml
+  python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui23.xml
   ```
   ```
-  python -m pytest -m "not gui" -rs --junitxml=validation/out/session22.xml
+  python -m pytest -m "not gui" -rs --junitxml=validation/out/session23.xml
   ```
-  Then the click-through, in a window opened `--read-only` on any session (an ROI lives in the
-  view: nothing is written unless he saves it): the fifteen steps in
-  notes/open_items_detail.md, item (n) -- ROI > Create > Polygon, the handles and their feel
-  (6 pixels to take a corner, 4 an edge, 5 make a drag), the first corner, Backspace, Esc during
-  a drag, Return; a double click; ROI > Create > Line and Plots > Calculate Distance; a flat map
-  with a bright overlay; Edit > Preferences' roiPolygonMethod. **Check first what his
-  ~/.mrDefaults.mat says for roiPolygonMethod** (Edit > Preferences shows it): the tool now
-  follows it, so with 'roipoly' or 'getptsNoDoubleClick' set for MATLAB a double click no longer
-  finishes a polygon here. **His calls, open to veto** (below). **Then: which further
-  ROI-drawing functions he wants** (he asked to "improve the ROI drawing capabilities ... and add
-  some functionality", naming the node moving as an example: Development candidates 0a).
+  Then by hand, in a window opened `--read-only` on any session, what no test can show -- his
+  devices: the steps (z1)-(z9) in notes/open_items_detail.md, item (n): a pinch and a two-finger
+  scroll on the trackpad, Command + scroll, a mouse wheel if he has one (and which way it should
+  zoom with his "natural scrolling" setting), Space + drag, the middle button, Cmd = / Cmd - /
+  Cmd 0, a polygon drawn while zoomed. And the fifteen steps of the editable corners' click-through
+  (the same item, (c)), still open: ROI > Create > Polygon, the handles and their feel (6 pixels
+  to take a corner, 4 an edge, 5 make a drag), the first corner, Backspace, Esc during a drag,
+  Return; a double click; ROI > Create > Line and Plots > Calculate Distance; a flat map with a
+  bright overlay; Edit > Preferences' roiPolygonMethod. **Check first what his ~/.mrDefaults.mat
+  says for roiPolygonMethod** (Edit > Preferences shows it): the tool follows it, so with
+  'roipoly' or 'getptsNoDoubleClick' set for MATLAB a double click does not finish a polygon
+  here. **His calls, open to veto** (below).
 - (m) **Session 21** -- the second design review's restructurings and the cross-validated pRF
   mode with its comparison tool (notes/09; docs/differences/prf.md, "Cross-validation: crossval is
   the port's cross-validated mode"; README, "pRF model comparison: comparing two cross-validated
@@ -316,8 +336,17 @@ writes, the real sessions only with `--read-only`):
 | 0 (4) | mrAlign (`python -m mrpytools.align` on copies in a new folder) |
 | 1, 2, 4 | the menu round (17 steps), GLM_v2 (8 steps), sessions 8-9 (26 steps) |
 
-**His calls, open to veto** (each listed where it was made): **session 22's** (the ROI tools'
-editing, made by the main session: (1) a click does what getpts does and a drag edits -- so an
+**His calls, open to veto** (each listed where it was made): **session 22's zoom and pan** (made
+by the main session: (z1) the wheel zooms and a trackpad's or Magic Mouse's scroll moves the
+image -- Apple's way; on the fitted image such a scroll does nothing but make the status bar say
+how to zoom; (z2) the wheel's direction is the system's as it comes: with "natural scrolling" on,
+away from the hand zooms out; (z3) the closest view shows 8 image pixels along the canvas'
+smaller side; (z4) the zoom stays for the same base in the same orientation -- also through a
+surface or the multi-axis display in between -- and goes with another base; it is not saved
+with the session; (z5) Cmd = / Cmd + / Cmd - / Cmd 0; (z6) Space + drag and the middle button
+move the image -- **the middle button no longer clicks** (before, a middle click was a click:
+the interrogator's, and getpts' 'extend' click, which ends a polygon); (z7) a scroll does not
+step through the slices); **session 22's ROI editing** (made by the main session: (1) a click does what getpts does and a drag edits -- so an
 edge takes a new corner by a drag, not by a click, while the outline is drawn (a click there adds
 at the end, as before), and by a click once it is closed; (2) a polygon's corners cannot be
 clicked closer than 6 screen pixels to one another (a click there takes the corner: drag a new
@@ -461,15 +490,18 @@ manifest).
 ### Development candidates (roughly in the order they'd pay off)
 
 0a. **ROI drawing: what next** (his request of 2026-12-19: "improve the ROI drawing capabilities
-   ... and add some functionality"; the node moving he named is built, session 22 -- ask him
-   which of these, after his click-through of Open items (n)). On the same state machine
+   ... and add some functionality"; the node moving he named is built, session 22). **He chose,
+   the same day: zoom and pan first -- built (61f8432, fffeede) -- then all six features offered
+   him: (a) the whole polygon dragged and arrow-key nudges, (b) a freehand lasso, (c) the
+   outline's pixels shown while it is edited, with their count, (d) a brush and an eraser, (e) the
+   surface polygon's corners dragged, (f) borders shared between neighbouring ROIs. None of the
+   six is built yet (this line is kept current as they are).** The longer list they came from,
+   for later: on the same state machine
    (roi/tools.py; each small): the whole polygon dragged (a drag inside a closed outline) and
    arrow keys nudging the corner under the pointer; a freehand (lasso) tool whose trace becomes
    an editable outline; the pixels the outline would take shown as it is edited (a translucent
    fill) with their count in the status bar; an ellipse / circle tool, the rectangle with
-   handles. Larger: **zoom and pan of the 2-D image** (the wheel, a drag with Space) -- there
-   is none (as in mrLoadRet), on a flat map a screen pixel is half an image pixel and a
-   polygon's corners cannot be clicked closer than 6 pixels; a brush / eraser of a chosen radius;
+   handles. Larger: a brush / eraser of a chosen radius;
    the surface polygon's vertices dragged (its paths recomputed; a drag turns the surface now, so
    it needs a modifier or its own mode) and a path preview to the vertex under the pointer; an
    existing ROI's outline on the slice opened again as a polygon; borders shared between ROIs
@@ -1242,23 +1274,34 @@ recorded ones.
   to use its own and never `rm -rf` a pattern in the shared TMPDIR (one fixer deleted the other's
   `tmp.*` folders that way, 2026-12-03).
 - No PyPI or GitHub from the sandbox; web_fetch is blocked for every host, web_search works.
+  (Session 22, 2026-12-19: web_fetch reached github.com -- Qt's sources were read there, as
+  pages, `https://github.com/qt/qtbase/blob/6.8/...`; raw.githubusercontent.com and doc.qt.io
+  were not reachable. The Mac venv's PySide6 `.pyi` stubs can be read for the API's names.)
 - **vispy can draw in the sandbox** (session 9): tools/sandbox_gl/fakegl.py imports vispy from the
   repository's .venv (the Mac venv's pure-Python parts run on the sandbox's Python), gives vispy's
   'osmesa' backend an OpenGL context made with GLX pbuffers on Xvfb (Mesa's llvmpipe, OpenGL 4.5)
   and puts a fake PySide6 in place -- enough to import gui/sceneview.py and gui/multiview.py and
   draw scenes offscreen: `canvas.render()` gives the pixels, tools/sandbox_gl/rec.py records what
-  reaches the GPU. `timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_render.py` is the
+  reaches the GPU. `timeout 170 xvfb-run -a python3 -I -B tools/sandbox_gl/example_render.py` is the
   smoke test. It checks rendering and a drawer's logic, not Qt (widgets, events, focus, styles):
   those run only on the Mac. Agents in session 9 also built throwaway fake-PySide6 harnesses for
   the panel's logic (/tmp; not kept). **Since session 22 one is kept: tools/sandbox_gl/fakeqt.py**
   -- a permissive fake PySide6 (every Qt name a dummy class, working signals) under which
   gui/mainwindow.py imports and its methods run on a bare `MainWindow.__new__(MainWindow)` with a
   real offscreen ImageView; tools/sandbox_gl/example_roi_tool.py drives the polygon tool that
-  way (`timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_roi_tool.py out.png` also
-  saves the canvas: the outline with its handles). Mirroring a new GUI test's steps and
+  way (`timeout 170 xvfb-run -a python3 -I -B tools/sandbox_gl/example_roi_tool.py out.png` also
+  saves the canvas: the outline with its handles; **-B**: `-I` makes Python ignore
+  PYTHONDONTWRITEBYTECODE, and without -B a run leaves cpython-310 `__pycache__` files in the
+  tree it runs from). Mirroring a new GUI test's steps and
   assertions in such a script, on several image shapes and canvas sizes, caught wrong
   assumptions of the tests before his run (one xvfb-run at a time: two in parallel failed, and a
-  large canvas makes every `canvas.update()` slow on Mesa).
+  large canvas makes every `canvas.update()` slow on Mesa). **What such a harness cannot show is
+  what Qt really sends**: the zoom's first version told a trackpad's scroll from a wheel by
+  `pixelDelta`, the fake events agreed, and Qt's Cocoa source showed that a classic wheel has a
+  pixel delta too (the scroll phase tells them apart) -- read Qt's source for every event the
+  code interprets. A while-the-user-tests working copy: `git clone --no-hardlinks` of the
+  repository into the session's outputs folder, `.venv` and validation/reference_* linked into
+  it, commits there, then `git pull --ff-only <clone> main` in the repository (session 22).
 - Tests must not assume a path stored in a session is missing (a surface's coordMap.path exists
   on the Mac but not in the sandbox) or depend on which preferences file is present.
 - `copy.copy` on a MatStruct shares the field dict (it uses __slots__): use `.copy(deep=False)`.

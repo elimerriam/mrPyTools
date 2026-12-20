@@ -2,7 +2,7 @@
 MainWindow, a real offscreen ImageView, the mouse events as ImageView gets them -- presses,
 releases and double clicks from vispy's canvas events, moves from Qt's event filter.
 
-    timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_roi_tool.py [picture.png]
+    timeout 170 xvfb-run -a python3 -I -B tools/sandbox_gl/example_roi_tool.py [picture.png]
 
 It draws a polygon by clicks, drags a corner, drags a new corner out of an edge, closes the
 outline on the first corner and accepts it with Return, checking the tool, the handles drawn,

@@ -1,6 +1,6 @@
 """Smoke test of the sandbox renderer (fakegl.py): a SceneDrawer draws a four-colour square.
 
-    timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_render.py
+    timeout 170 xvfb-run -a python3 -I -B tools/sandbox_gl/example_render.py
 """
 import os
 import sys

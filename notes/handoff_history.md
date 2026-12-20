@@ -312,6 +312,56 @@ MATLAB's to 3e-16); next the click-through.
   (Return first), Edit > Preferences' help, notes/06.
 - **Not done**: nothing ran on real Qt (Open items (n)); surfaces are as before.
 
+## What session 22 did, part 2 (2026-12-19): zoom and pan of the 2-D image
+
+- **His runs of part 1** (10da99b, pushed by him): GUI 206 of 206, the others 5075 passed, 31
+  skipped, 0 failed. **His choice**: "pan and zoom would be wonderful features to add to the GUI.
+  After thats done, I also agree with all of the canidate drawing features that you recommend"
+  (the six offered: whole-polygon drag and arrow nudges, freehand lasso, the outline's pixels
+  shown with a count, brush and eraser, the surface polygon's corners dragged, shared borders).
+- **How it was worked on**: his tests were running in the repository, so the work went into a
+  clone in the session's outputs folder (`git clone --no-hardlinks`, `.venv` and
+  validation/reference_* linked in), committed there and brought over with `git pull --ff-only`.
+- **The design**: gui/viewport.py (Qt-free) owns what is shown -- extent, canvas size, zoom,
+  centre; `rect()` is the camera's rectangle -- and is unit-tested; gui/imageview.py reads Qt's
+  events in the canvas' event filter (before vispy) and is the camera's only writer;
+  gui/mainwindow.py has the menu items, the Space key (application-wide filter) and the status
+  bar. notes/06_gui_plan.md has the details.
+- **What the sandbox could not show, and Qt's source did**: the first version took a wheel event
+  with a pixel delta for a trackpad's scroll. The fake-Qt harness agreed (its events were made
+  that way). Qt's Cocoa plugin (qnsview_mouse.mm, scrollWheel:) gives a classic wheel's notch a
+  pixel delta as well -- on the Mac every wheel would have moved the image instead of zooming.
+  The scroll phase is what a classic wheel lacks; the rule is the phase now.
+- **The review** (one independent Fable agent, read-only on a frozen copy, 107 minutes; it read
+  Qt 6.8's sources, the venv's PySide6 stubs and vispy, fuzzed the viewport and the image view on
+  real vispy, and ran 92 mutants against tests/test_viewport.py). Found and fixed: (1) **vispy's
+  cameras reset themselves when Backspace reaches their canvas** (`BaseCamera.viewbox_key_event`,
+  whatever `interactive` says) -- an old bug of every canvas of the program (the view broken
+  until the next redraw), made worse by a second owner of the view: gui/cameras.py, and Zoom to
+  Fit always gives the camera the fitted rectangle; (2) Calculate Distance's line, which outlives
+  its tool, kept its dark surround's old offsets after a zoom or a resize: ImageView lays the
+  surround out again itself; (3) a pinch told an ROI tool that no button is held (a gesture event
+  has none): a held corner was dropped, a held getpts double click applied the polygon -- the
+  application's buttons are asked; (4) a second pan button during a pan let a release through to
+  the tool (the rectangle finished): every button whose press was used up has its release used
+  up; (5) the status bar's memory of the zoom went stale over a base change. Taken from its
+  design remarks: **the zoom's limit is defined on the canvas** (the closest view shows 8 image
+  pixels along the canvas' smaller side; before, a multiple of the fitted view, which left long
+  images far away and made the Mac tests depend on the data's shape); the readout and a tool are
+  told what is under the pointer after every zoom (the menu's included); a trackpad's scroll on
+  the fitted image makes the status bar say how to zoom; the base's name in the zoom's key;
+  Space's auto-repeats and an open popup left alone; NaN kept out of the viewport. Tests: the
+  eight mutants that survived are killed now; the Mac tests got a real QNativeGestureEvent, a
+  Backspace sent to the canvas, two buttons at once, the menu during a tool, the window left
+  with Space held. Documented, not changed: the middle button no longer clicks; a helper program
+  that gives a wheel scroll phases makes the wheel move the image; the wheel follows "natural
+  scrolling"; the pan key stays on if Space's release never reaches Qt (a tap heals it).
+- **The reviewer's own slip, kept for the next brief**: its first harness run used the command it
+  was given, `python3 -I`, which ignores PYTHONDONTWRITEBYTECODE and wrote `__pycache__` into the
+  frozen copy -- the documented commands now say `-I -B`.
+- **Tests**: tests/test_viewport.py (new, 51); tests/test_gui.py +3 (his GUI run counted 206
+  tests before: 209 now). Not run on real Qt: Open items (n).
+
 ## What session 21 did (2026-12-15/16): the second design review and its restructurings
 
 - **His runs**: the session-20b re-run (2026-12-15 15:58-16:02, validation/out/session20b.xml):

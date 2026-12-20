@@ -72,7 +72,51 @@ python -m pytest -m "not gui" -rs --junitxml=validation/out/session22.xml
 15. A surface base: the polygon tool as before (vertices, the click inside to finish).
 
 (d) What to tell: anything that feels wrong in (c) -- the calls made without him are listed in
-HANDOFF.md, "His calls, open to veto" --, and which of Development candidates 0a he wants next.
+HANDOFF.md, "His calls, open to veto". (Which of Development candidates 0a he wants next: answered
+2026-12-19 -- zoom and pan, then all six offered.)
+
+**(a) and (b) are done** (2026-12-19, commit 10da99b): gui22.xml 206 of 206; session22.xml 5075
+passed, 31 skipped, 0 failed. (c) is open.
+
+### Zoom and pan of the 2-D image (the same session, commits 61f8432 and fffeede)
+
+The tests (venv active, in the repository's folder; keep the mouse off the window meanwhile):
+```
+python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui23.xml
+```
+```
+python -m pytest -m "not gui" -rs --junitxml=validation/out/session23.xml
+```
+New GUI tests: test_image_zoom_with_the_wheel_and_the_view_menu,
+test_image_pan_by_dragging_and_scrolling, test_roi_polygon_in_a_zoomed_view. Their events are
+made by the tests: they show how the code reads Qt's events, not what his devices send -- that is
+this click-through (a window opened read-only on any session, a volume slice or a flat map):
+
+- (z1) **Trackpad**: a pinch zooms about the pointer; a two-finger scroll moves the zoomed image,
+  with momentum, and stops at the image's edges; on the fitted image a scroll does nothing and
+  the status bar says how to zoom; Command + scroll zooms.
+- (z2) **A mouse with a wheel**, if he uses one: a notch zooms about the pointer by 1.25. With
+  "natural scrolling" on, away from the hand zooms out (the system's direction as it comes): is
+  that the way he wants it? (One line to turn it: `event.inverted()` in gui/imageview.py `_wheel`.)
+  A Magic Mouse scrolls as a trackpad does: it moves the image, Command makes it zoom.
+- (z3) **Space held over the image**: the pointer becomes a hand, a drag moves the image, no
+  click reaches the window; Space released: the pointer is as before. Space in a text box still
+  types a space. The middle button, if he has one, drags the image too.
+- (z4) **View > Zoom In / Zoom Out / Zoom to Fit**, Cmd =, Cmd +, Cmd -, Cmd 0; the status bar
+  says the zoom; at the closest view 8 image pixels span the canvas' smaller side.
+- (z5) The zoom stays over another slice, scan, overlay, an ROI shown or hidden; another base or
+  another slice orientation shows the whole image; back from a surface or the multi-axis display
+  the same base is as it was left.
+- (z6) The window resized while zoomed: the same zoom and place.
+- (z7) **ROI > Create > Polygon on a zoomed image**: corners are taken within 6 screen pixels at
+  any zoom; zoom and move the image in the middle of the drawing (pinch, scroll, Space + drag):
+  the corners stay on the image, the outline's dark edge stays one pixel wide, the rubber band
+  ends at the pointer. A corner held while the image is pinched stays held.
+- (z8) The mouse readout (the coordinates under the image) and Interrogate Overlay on a zoomed
+  image: the voxel under the pointer.
+- (z9) Backspace pressed with the pointer over the image and no tool active: nothing changes
+  (before, vispy reset the view to the image's first pixel until the next redraw -- also on the
+  surface and in the multi-axis display: try it there too).
 
 ## Awaiting the user (as of the end of session 21)
 

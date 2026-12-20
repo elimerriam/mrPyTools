@@ -9,7 +9,7 @@ SceneDrawer draws into an offscreen canvas whose pixels ``canvas.render()`` retu
 ``rec.py`` records what reaches the GPU (uploads, shader programs). Qt widgets, events and the
 main window do NOT run here: this checks rendering and the drawer's logic, not the GUI.
 
-    timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_render.py
+    timeout 170 xvfb-run -a python3 -I -B tools/sandbox_gl/example_render.py
 
 (from the repository; needs the Mac's .venv in the repository and Xvfb + Mesa in the sandbox).
 In a script: put this folder on sys.path, ``import fakegl`` first, then

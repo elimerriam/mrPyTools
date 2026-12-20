@@ -19,7 +19,7 @@ events' delivery, focus, styles and layouts run only on a computer with a displa
     w = MW.MainWindow.__new__(MW.MainWindow)     # bare: no __init__, set what the method reads
 
 example_roi_tool.py drives the ROI polygon tool that way:
-``timeout 170 xvfb-run -a python3 -I tools/sandbox_gl/example_roi_tool.py``.
+``timeout 170 xvfb-run -a python3 -I -B tools/sandbox_gl/example_roi_tool.py``.
 """
 import importlib
 import os
