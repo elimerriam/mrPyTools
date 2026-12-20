@@ -8639,6 +8639,61 @@ def test_polygon_tool_follows_the_roipolygonmethod_preference(win, qtbot, monkey
     assert win._tool is None and _roi_pixel_count(win) == n
 
 
+@pytest.mark.session
+def test_closed_polygon_is_dragged_whole_and_nudged_with_the_arrow_keys(win, qtbot, monkeypatch):
+    """A closed outline is moved as a whole by a drag that starts inside it (the four-arrows
+    cursor there). The arrow keys move the corner under the pointer -- and go on moving it when
+    it has left the pointer --, away from the corners the whole outline: a screen pixel a press,
+    ten with Shift. They are the tool's only while its outline has a corner. Return applies the
+    outline where it then is."""
+    from PySide6 import QtCore
+    from mrpytools.core.view import view_get
+    from mrpytools.roi.draw import poly_mask
+    t, iv, corners, (ux, uy) = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    native = iv.canvas.native
+    E, B, cs = QtCore.QEvent.Type, QtCore.Qt.MouseButton, QtCore.Qt.CursorShape
+    keys = {sc.key().toString(): sc for sc in win._nudge_shortcuts}
+    assert sorted(keys) == sorted(m + k for m in ("", "Shift+") for k in ("Left", "Right", "Up", "Down"))
+    assert not any(sc.isEnabled() for sc in keys.values())      # no corner yet: the arrow keys are the window's
+    # (the real pointer: not into this -- the window is this test's own)
+    native.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    for c in corners + corners[:1]:                             # four corners, and the first again: closed
+        _drag(qtbot, native, [iv.canvas_xy(*c)])
+    assert t.closed and len(t.points) == 4 and all(sc.isEnabled() for sc in keys.values())
+    assert "drag inside it to move it all" in win.statusBar().currentMessage()
+    # inside it: the four arrows, and a drag moves every corner
+    x0, y0 = sum(c[0] for c in corners) / 4, sum(c[1] for c in corners) / 4
+    start = iv.canvas_xy(x0, y0)
+    _send_mouse(native, E.MouseMove, start, B.NoButton, B.NoButton)
+    assert t.hot_inside and iv.cursor().shape() == cs.SizeAllCursor
+    _drag(qtbot, native, [start, iv.canvas_xy(x0 + ux, y0 + uy / 2), iv.canvas_xy(x0 + 2 * ux, y0 + uy)])
+    moved = [(c[0] + 2 * ux, c[1] + uy) for c in corners]       # 16 pixels to the right, 8 down
+    assert [tuple(p) for p in t.points] == [pytest.approx(m, abs=1e-3) for m in moved]
+    assert t.closed and not t.dragging and iv.handle_count() == 4
+    # the arrow keys, the pointer inside: the whole outline
+    sx, sy = iv.pixels_per_unit()
+    keys["Right"].activated.emit()
+    keys["Shift+Down"].activated.emit()
+    moved = [(m[0] + 1 / sx, m[1] + 10 / sy) for m in moved]
+    assert [tuple(p) for p in t.points] == [pytest.approx(m, abs=1e-3) for m in moved]
+    # the pointer on a corner: that corner, also once it has left the pointer (8 pixels: out of reach)
+    _send_mouse(native, E.MouseMove, iv.canvas_xy(*moved[2]), B.NoButton, B.NoButton)
+    assert t.hot_corner == 2 and iv.cursor().shape() == cs.OpenHandCursor
+    for _ in range(8):
+        keys["Left"].activated.emit()
+    moved[2] = (moved[2][0] - 8 / sx, moved[2][1])
+    assert [tuple(p) for p in t.points] == [pytest.approx(m, abs=1e-3) for m in moved] and t.hot_corner == 2
+    points = np.array(t.points)
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert not any(sc.isEnabled() for sc in keys.values())      # the arrow keys are the window's again
+    inside = int(poly_mask(iv._shape, points[:, 0], points[:, 1]).sum())
+    n = _roi_pixel_count(win)
+    assert 0 < n <= inside
+    if float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 == 0:
+        assert n == inside
+
+
 # ----------------------------------------------------------------------------------------------
 # zoom and pan of the 2-D image (gui/imageview.py, "zoom and pan"; the arithmetic: gui/viewport.py,
 # tests/test_viewport.py). The events are made here and sent to the canvas: the tests show how the

@@ -973,6 +973,233 @@ def test_escape_undoes_a_press_that_holds_else_cancels():
     assert not t.cancelled
 
 
+def _closed_square(scale=(10.0, 10.0), bounds=None):
+    """A closed outline (10, 10) - (30, 10) - (30, 30) - (10, 30), the pointer away from it."""
+    t = _editable(scale=scale)
+    t.bounds = bounds
+    for p in ((10, 10), (30, 10), (30, 30), (10, 30), (10, 10)):
+        _click(t, *p)
+    assert t.closed and t.points == [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]
+    t.move(50, 50, down=False)
+    return t
+
+
+def test_a_drag_inside_a_closed_outline_moves_it_all():
+    t = _closed_square()
+    assert not t.hot_inside and "drag inside it to move it all" in t.hint
+    t.move(20, 20, down=False)
+    assert t.hot_inside and t.hot_corner is None and not t.moving      # the pointer inside: a drag would move it
+    t.move(10.2, 20, down=False)
+    assert not t.hot_inside and t.handles()["insert"] is not None      # on an edge: the edge's
+    t.move(9, 20, down=False)
+    assert not t.hot_inside                                            # outside
+    # a press inside holds the whole outline; less than a drag moves nothing
+    t.press(20, 20)
+    assert t.dragging and t.moving and t.hot_inside and t.hot_corner is None
+    assert t.handles()["insert"] is None and t.handles()["hot"] is None
+    t.move(20.4, 20, down=True)
+    assert t.points[0] == (10.0, 10.0)
+    t.move(25, 22, down=True)                                          # dragged: every corner by (5, 2)
+    assert t.points == [(15.0, 12.0), (35.0, 12.0), (35.0, 32.0), (15.0, 32.0)] and t.closed
+    t.key("backspace")                                                 # (no corner is meant: nothing)
+    assert t.moving and len(t.points) == 4 and t.closed
+    t.move(18, 20, down=True)                                          # from where it was pressed, not step by step
+    assert t.points == [(8.0, 10.0), (28.0, 10.0), (28.0, 30.0), (8.0, 30.0)]
+    t.release(18, 20)
+    assert not t.dragging and not t.moving and t.closed and t.points[0] == (8.0, 10.0)
+    assert t.hot_inside                                                # (the pointer is still inside)
+    # a click inside does nothing
+    _click(t, 18, 20)
+    assert t.points[0] == (8.0, 10.0) and t.closed and not t.finished
+    # Esc during the drag puts the outline back
+    t.press(18, 20)
+    t.move(40, 40, down=True)
+    assert t.points[0] == (30.0, 30.0)
+    t.key("escape")
+    assert not t.dragging and not t.finished and t.closed and t.points[0] == (8.0, 10.0)
+    # Return during the drag accepts it where it is
+    t.press(18, 20)
+    t.move(19, 21, down=True)
+    t.key("enter")
+    assert t.done and t.result["points"] == [(9.0, 11.0), (29.0, 11.0), (29.0, 31.0), (9.0, 31.0)]
+    # a double click inside, away from the corners and edges, applies the outline, as before
+    t = _closed_square()
+    _click(t, 20, 20)
+    t.double_click(20, 20)
+    assert t.done and t.result["points"][0] == (10.0, 10.0)
+
+
+def test_the_whole_outline_stays_inside_the_bounds():
+    t = _closed_square(bounds=(0.5, 0.5, 40.5, 35.5))
+    t.press(20, 20)
+    t.move(60, 60, down=True)                                          # as far as its last corner goes: its
+    assert t.points == [(20.5, 15.5), (40.5, 15.5), (40.5, 35.5), (20.5, 35.5)]     # shape is kept
+    t.move(-60, 21, down=True)
+    assert t.points == [(0.5, 11.0), (20.5, 11.0), (20.5, 31.0), (0.5, 31.0)]
+    t.release(-60, 21)
+    # an outline with a corner beyond the bounds (clicked in the margin) is brought in when moved;
+    # one larger than the bounds does not move that way
+    t = _editable()
+    for p in ((-3, 10), (30, 10), (30, 30), (-3, 10)):
+        _click(t, *p)
+    assert t.closed
+    t.bounds = (0.5, 0.5, 40.5, 40.5)
+    t.press(20, 15)
+    t.move(20, 16, down=True)
+    assert t.points == [(0.5, 11.0), (33.5, 11.0), (33.5, 31.0)]
+    t.release(20, 16)
+    t.bounds = (5.0, 0.5, 20.0, 40.5)                                  # narrower than the outline
+    t.press(20, 16)
+    t.move(27, 19, down=True)
+    assert t.points == [(0.5, 14.0), (33.5, 14.0), (33.5, 34.0)]
+
+
+def test_only_a_closed_editable_polygon_is_moved_by_a_drag_inside():
+    # while the outline is drawn a press inside it adds a corner, as anywhere (getpts)
+    t = _editable()
+    for p in ((10, 10), (30, 10), (30, 30), (10, 30)):
+        _click(t, *p)
+    t.move(20, 20, down=False)
+    assert not t.hot_inside
+    t.press(20, 20)
+    t.move(25, 25, down=True)
+    assert not t.moving and len(t.points) == 5 and t.points[4] == (25.0, 25.0) and t.points[0] == (10.0, 10.0)
+    # outside a closed outline: nothing is held
+    t = _closed_square()
+    t.press(50, 50)
+    assert not t.dragging
+    t.move(60, 60, down=True)
+    t.release(60, 60)
+    assert t.points[0] == (10.0, 10.0)
+    # a tool without a scale (a script, the tests before the editing): nothing is held
+    t = RoiTool("polygon", 1, method="roipoly")
+    for p in ((10, 10), (30, 10), (30, 30)):
+        t.press(*p)
+    t.double_click(30, 30)
+    assert t.closed and not t.editable
+    t.press(20, 15)
+    assert not t.dragging and not t.hot_inside
+    # inside by the even-odd rule: the notch of a concave outline is outside
+    t = _editable()
+    for p in ((0, 0), (40, 0), (40, 40), (20, 10), (0, 40), (0, 0)):
+        _click(t, *p)
+    assert t.closed and len(t.points) == 5
+    t.move(20, 30, down=False)
+    assert not t.hot_inside                                            # in the notch
+    t.move(20, 5, down=False)
+    assert t.hot_inside
+    t.move(5, 30, down=False)
+    assert t.hot_inside
+
+
+def test_arrow_keys_move_the_corner_under_the_pointer_or_the_whole_outline():
+    t = _editable()                                                    # 10 screen pixels a unit: a pixel is 0.1
+    assert "the arrow keys move the corner under the pointer, else all" in t.hint
+    for p in ((10, 10), (30, 10), (30, 30)):
+        _click(t, *p)
+    t.move(30.2, 10.1, down=False)
+    assert t.hot_corner == 1
+    assert t.nudge(1, 0) and t.points == [(10.0, 10.0), (30.1, 10.0), (30.0, 30.0)]
+    for _ in range(9):                                                 # the same corner, though it leaves the
+        t.key("right")                                                 # pointer's reach (6 pixels)
+    assert t.points[1] == pytest.approx((31.0, 10.0)) and t.points[0] == (10.0, 10.0) and t.hot_corner == 1
+    t.key("Up")
+    t.key("shift+down")
+    assert t.points[1] == pytest.approx((31.0, 10.9))
+    t.move(30.3, 10.1, down=False)                                     # the pointer moved: what is under it now
+    assert t.hot_corner is None
+    t.key("left")                                                      # nothing: the whole outline
+    assert t.points == [pytest.approx(q) for q in ((9.9, 10.0), (30.9, 10.9), (29.9, 30.0))]
+    t.key("shift+down")
+    assert t.points == [pytest.approx(q) for q in ((9.9, 11.0), (30.9, 11.9), (29.9, 31.0))]
+    assert not t.finished and not t.closed and len(t.preview()[0][0]) == 4     # (the rubber band is still there)
+    # a closed outline: the same
+    t = _closed_square()
+    t.key("right")
+    assert t.points == [pytest.approx(q) for q in ((10.1, 10.0), (30.1, 10.0), (30.1, 30.0), (10.1, 30.0))]
+    t.move(30.1, 30.0, down=False)
+    t.key("shift+right")
+    assert t.points == [pytest.approx(q) for q in ((10.1, 10.0), (30.1, 10.0), (31.1, 30.0), (10.1, 30.0))]
+    assert t.closed and t.hot_corner == 2
+    # a press ends it: the corner under it now is another
+    t.press(10.1, 30.0)
+    t.release(10.1, 30.0)
+    t.key("down")
+    assert t.points[3] == pytest.approx((10.1, 30.1)) and t.points[2] == pytest.approx((31.1, 30.0))
+
+
+def test_arrow_keys_while_a_press_holds_something():
+    # a corner held: it moves, stays moved when the drag goes on, and the click is no click any more
+    t = _closed_square()
+    t.press(10.2, 10.1)                                                # on the first corner (a click: nothing)
+    t.key("shift+right")
+    assert t.points[0] == pytest.approx((11.0, 10.0)) and t.dragging and t.hot_corner == 0
+    t.move(12.2, 10.1, down=True)                                      # 2 units on: the corner too, from where it is
+    assert t.points[0] == pytest.approx((13.0, 10.0))
+    t.release(12.2, 10.1)
+    assert t.points[0] == pytest.approx((13.0, 10.0)) and t.closed
+    # an edge held while the outline is drawn: the arrows take its corner out
+    t = _editable()
+    for p in ((10, 10), (30, 10), (30, 30)):
+        _click(t, *p)
+    t.press(20, 10.1)
+    assert t.dragging and t.hot_corner is None and len(t.points) == 3
+    t.key("down")
+    assert len(t.points) == 4 and t.points[1] == pytest.approx((20.0, 10.1)) and t.hot_corner == 1
+    t.release(20, 10.1)
+    assert len(t.points) == 4                                          # (not a click: no corner at the end)
+    # the whole outline held
+    t = _closed_square()
+    t.press(20, 20)
+    t.key("shift+up")
+    assert t.moving and t.points[0] == pytest.approx((10.0, 9.0))
+    t.move(23, 20, down=True)
+    assert t.points[0] == pytest.approx((13.0, 9.0))
+    t.release(23, 20)
+    assert t.points == [pytest.approx(q) for q in ((13.0, 9.0), (33.0, 9.0), (33.0, 29.0), (13.0, 29.0))]
+
+
+def test_arrow_keys_keep_to_the_bounds_and_to_polygons_and_lines():
+    t = _closed_square(bounds=(0.5, 0.5, 30.5, 40.5))
+    for _ in range(3):
+        t.key("shift+right")                                           # the whole outline: half a unit is left
+    assert t.points == [pytest.approx(q) for q in ((10.5, 10.0), (30.5, 10.0), (30.5, 30.0), (10.5, 30.0))]
+    assert not t.nudge(1, 0) and t.nudge(0, 1)
+    t.move(30.5, 30.1, down=False)
+    assert t.hot_corner == 2
+    t.key("shift+right")                                               # a corner: no further than the image
+    assert t.points[2] == pytest.approx((30.5, 30.1))
+    # the line tool, as the polygon
+    t = _editable("line")
+    for p in ((10, 10), (30, 10)):
+        _click(t, *p)
+    t.move(20, 20, down=False)
+    t.key("down")
+    assert t.points == [pytest.approx(q) for q in ((10.0, 10.1), (30.0, 10.1))]
+    # nothing to move: no corner yet, another tool, a tool without a scale, a finished one
+    assert not _editable().nudge(1, 0)
+    r = RoiTool("rectangle", 1)
+    r.scale = (10.0, 10.0)
+    r.press(2, 3)
+    r.key("right")
+    assert r._pts == [(2.0, 3.0)] and not r.nudge(1, 0)
+    t = RoiTool("polygon", 1)
+    t.press(10, 10)
+    t.press(20, 10)
+    t.key("right")
+    assert t.points == [(10.0, 10.0), (20.0, 10.0)] and not t.nudge(1, 1)
+    t = _closed_square()
+    t.key("enter")
+    t.key("shift+left")
+    assert t.done and t.result["points"][0] == (10.0, 10.0) and t.hot_corner is None
+    t = _closed_square()
+    assert not t.nudge(float("nan"), 0) and not t.nudge(0, 0) and t.points[0] == (10.0, 10.0)
+    # with other pixels per unit across than down, a pixel is a pixel each way
+    t = _closed_square(scale=(4.0, 20.0))
+    t.nudge(2, 2)
+    assert t.points[0] == pytest.approx((10.5, 10.1))
+
+
 @pytest.mark.parametrize("descriptor,method", [("polygon", "getpts"), ("polygon", "roipoly"),
                                                ("polygon", "getptsNoDoubleClick"), ("line", "getpts")])
 def test_random_events_keep_the_tool_sound(descriptor, method):
@@ -991,7 +1218,8 @@ def test_random_events_keep_the_tool_sound(descriptor, method):
                 x, y = q[0] + rng.normal(0, 0.5), q[1] + rng.normal(0, 0.5)
             else:
                 x, y = rng.uniform(-5, 65, 2)
-            what = rng.choice(["press", "press", "move", "move", "release", "release", "double", "key", "leave"])
+            what = rng.choice(["press", "press", "move", "move", "release", "release", "double", "key", "leave",
+                               "arrow"])
             if what == "press":
                 t.press(x, y, button=int(rng.choice([1, 1, 1, 2])), shift=bool(rng.random() < 0.1))
             elif what == "move":
@@ -1002,6 +1230,16 @@ def test_random_events_keep_the_tool_sound(descriptor, method):
                 t.double_click(x, y)
             elif what == "leave":
                 t.leave()
+            elif what == "arrow":
+                were, held = list(t._pts), t._drag
+                edge = held is not None and held["k"] is None and held.get("whole") is None
+                t.key(str(rng.choice(["left", "right", "up", "down", "shift+left", "Shift+Right", "shift+up",
+                                      "shift+down"])))
+                assert len(t._pts) == len(were) + edge  # (an edge held gives its corner; else none comes or goes)
+                if t.bounds is not None and were and all(
+                        t.bounds[0] <= q[0] <= t.bounds[2] and t.bounds[1] <= q[1] <= t.bounds[3] for q in were):
+                    assert all(t.bounds[0] <= q[0] <= t.bounds[2] and t.bounds[1] <= q[1] <= t.bounds[3]
+                               for q in t._pts)         # the arrows take nothing off the image
             else:
                 t.key(str(rng.choice(["backspace", "backspace", "delete", "enter", "escape", "escape", "x"])))
             n = len(t._pts)
@@ -1009,14 +1247,16 @@ def test_random_events_keep_the_tool_sound(descriptor, method):
             assert not t.closed or (descriptor == "polygon" and n >= 3)
             assert t.hot_corner is None or 0 <= t.hot_corner < n
             g = t._drag
-            if g is not None and g["k"] is None:        # an edge held, not dragged yet: an edge of the open outline
-                assert 0 <= g["edge"] < n - 1 and not t.closed and not g["moved"]
+            whole = g is not None and g.get("whole") is not None
+            assert t.moving == whole and (not whole or (t.closed and len(g["whole"]) == n and g["k"] is None))
+            if g is not None and g["k"] is None and not whole:      # an edge held, not dragged yet: an edge of
+                assert 0 <= g["edge"] < n - 1 and not t.closed and not g["moved"]     # the open outline
             assert isinstance(t.hint, str) and t.hint.startswith("Outline closed") == t.closed
             h = t.handles()
             assert (h is None) == (t.finished or not n)
             if h is not None:
                 assert h["points"].shape == (n, 2) and h["hot"] == t.hot_corner
-                assert (h["insert"] is not None) == ((g is not None and g["k"] is None)
+                assert (h["insert"] is not None) == ((g is not None and g["k"] is None and not whole)
                                                      or (g is None and t._hot is not None and t._hot[0] == "edge"))
             if n:
                 (pts, closed), = t.preview()
@@ -1026,8 +1266,10 @@ def test_random_events_keep_the_tool_sound(descriptor, method):
                 assert closed == (descriptor == "polygon" and len(pts) > 2)
             else:
                 assert t.preview() == []
-            if not t.finished and g is None and t._cursor is not None:
-                assert t._hot == t._hit(*t._cursor)     # what is under the pointer is never stale
+            if not t.finished and g is None and t._cursor is not None:      # what is under the pointer is never stale
+                inside = ("inside",) if t.closed and t._contains(*t._cursor) else None
+                assert t._hot == (t._hit(*t._cursor) or inside)
+                assert t.hot_inside == (t._hot == ("inside",))
             if t.finished:
                 assert not t.dragging and t.hot_corner is None
                 state = (t.done, t.cancelled, list(t._pts), None if t.result is None else list(t.result["points"]))

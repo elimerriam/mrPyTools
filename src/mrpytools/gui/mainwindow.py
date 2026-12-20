@@ -140,6 +140,7 @@ class MainWindow(QtWidgets.QMainWindow):
     _tool_prefix = ""               # the active ROI tool's status-bar text: 'Add: ' ... (_show_tool_hint)
     _tool_hint = None               # ... and the text shown last
     _zoom_said = 1.0                # the 2-D image's zoom the status bar said last (_view_changed)
+    _nudge_shortcuts = ()           # the arrow keys of the polygon and line tools (_build_tool_shortcuts)
     _read_only = False              # opened with --read-only (the read_only property)
 
     @property
@@ -2127,14 +2128,33 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_tool_shortcuts(self):
         """Keys the tools use (Enter finishes, Esc cancels, Backspace removes a point: the one
         under the pointer, else the last); only enabled while a tool is active so they don't
-        steal keys from the text fields."""
-        self._tool_shortcuts = []
+        steal keys from the text fields. And the arrow keys, with Shift for ten pixels, which
+        move a polygon's or line's corner or all of it (roi/tools.py ``RoiTool.nudge``): enabled
+        only while such an outline has a corner (_tool_update) -- until then, and with the other
+        tools, the arrow keys are View > Arrow Keys' (the slice and the scan)."""
+        self._tool_shortcuts, self._nudge_shortcuts = [], []
         for seq, name in (("Return", "enter"), ("Enter", "enter"), ("Escape", "escape"),
                           ("Backspace", "backspace"), ("Delete", "delete")):
             sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
             sc.setEnabled(False)
             sc.activated.connect(lambda n=name: self._tool_key(n))
             self._tool_shortcuts.append(sc)
+        for key in ("Left", "Right", "Up", "Down"):
+            for seq, name in ((key, key.lower()), ("Shift+" + key, "shift+" + key.lower())):
+                sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
+                sc.setEnabled(False)
+                sc.activated.connect(lambda n=name: self._tool_key(n))
+                self._nudge_shortcuts.append(sc)
+
+    def _enable_nudge_keys(self):
+        """The arrow keys are the active tool's while it is a polygon or line with a corner that
+        can be moved (_build_tool_shortcuts)."""
+        t = self._tool
+        on = t is not None and not t.finished and t.descriptor in ("polygon", "line") and t.editable \
+            and bool(t.points)
+        for sc in self._nudge_shortcuts:
+            if sc.isEnabled() != on:
+                sc.setEnabled(on)
 
     @_in_window
     def _start_tool(self, descriptor, sgn, create=False):
@@ -2250,10 +2270,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _tool_cursor(self):
         """Over the 2-D image a polygon's or line's corner shows a hand -- open on it, closed while
-        a press holds something (a corner, the corner it added, an edge) --, the cross elsewhere."""
+        a press holds something (a corner, the corner it added, an edge) --, the inside of a
+        closed outline, where a drag moves all of it, the four arrows, the cross elsewhere."""
         t = self._tool
         cs = QtCore.Qt.CursorShape
-        self.imageView.setCursor(cs.ClosedHandCursor if t.dragging else
+        self.imageView.setCursor(cs.SizeAllCursor if t.hot_inside else
+                                 cs.ClosedHandCursor if t.dragging else
                                  cs.OpenHandCursor if t.hot_corner is not None else cs.CrossCursor)
 
     def _tool_update(self):
@@ -2269,6 +2291,7 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 self.imageView.set_preview(t.preview(), width=3.0, handles=t.handles())
                 self._tool_cursor()
+                self._enable_nudge_keys()
             return
         if t.done:
             self._finish_tool()
@@ -2285,13 +2308,14 @@ class MainWindow(QtWidgets.QMainWindow):
             if t.descriptor in ("polygon", "line"):
                 self._tool_cursor()
                 self._show_tool_hint()
+                self._enable_nudge_keys()
 
     def _end_tool(self):
         self._tool = None
         self.imageView.set_tool_active(False)
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)   # (a corner's hand: gone with the tool)
         self._set_surface_preview()
-        for sc in getattr(self, "_tool_shortcuts", []):
+        for sc in list(getattr(self, "_tool_shortcuts", [])) + list(self._nudge_shortcuts):
             sc.setEnabled(False)
         picking = self._picking
         if picking is not None and picking.get("loop") is not None:
@@ -2324,7 +2348,8 @@ class MainWindow(QtWidgets.QMainWindow):
             sc.setEnabled(True)
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)
         self.statusBar().showMessage((prompt or "Click to add a point, double-click to finish")
-                                     + " (drag a point to move it, Backspace removes one, Esc cancels)")
+                                     + " (drag a point to move it, Backspace removes one, Esc cancels; the arrow"
+                                       " keys move the point under the pointer, else all)")
         loop = QtCore.QEventLoop()
         self._picking["loop"] = loop
         try:

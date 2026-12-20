@@ -384,8 +384,10 @@ undershoot), and returns to zero 15 to 25 s after the event.
 name (type `visual`), a colour and notes. Then click the corners of the region on the image and
 press Return to finish the polygon (Esc cancels; with the default roiPolygonMethod preference a
 double-click on the last corner finishes it too). Until then its corners can be changed: drag one
-to move it, drag an edge to pull a new corner out of it, and Backspace removes the corner under
-the pointer (or else the last one). A small region is easier to outline on a larger image: a
+to move it (the arrow keys move the corner under the pointer by a pixel), drag an edge to pull a
+new corner out of it, and Backspace removes the corner under the pointer (or else the last one).
+A click on the first corner closes the outline; a drag that starts inside a closed outline moves
+all of it. A small region is easier to outline on a larger image: a
 pinch on the trackpad, the wheel of a mouse and **View > Zoom In** zoom in, also while a polygon
 is being drawn (a Magic Mouse scrolls as a trackpad does: hold Command to zoom with it); a
 two-finger scroll, or a drag with Space held, moves the zoomed image, and

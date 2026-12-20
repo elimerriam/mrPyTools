@@ -45,7 +45,13 @@ the pointer goes with the button held -- ``move`` with ``down=True`` -- or is re
 * A closed outline (polygons): the rubber band to the pointer goes, a click on an edge (the
   closing edge too) adds a corner there, a press away from the outline adds nothing, and Return
   accepts. Backspace away from the corners -- and, right after the click that closed it, also on
-  the first corner -- opens it again.
+  the first corner -- opens it again. **A drag that starts inside it moves the whole outline**
+  (inside: by the even-odd rule, away from the corners and edges) -- as far as ``tool.bounds``
+  lets all its corners go.
+* The arrow keys (``nudge``; ``key('left')`` ..., ``key('shift+left')`` ... for ten) move the
+  corner that is held or under the pointer by a screen pixel -- and go on moving that corner,
+  though it leaves the pointer, until the pointer moves --, else the whole outline, drawn or
+  closed; inside ``tool.bounds``.
 * Backspace/Delete removes the corner that is dragged, else the one under the pointer -- the
   last one if that is in reach too (getpts' Backspace, also where a line came back to a point)
   --, else, while the outline is drawn, the last one (getpts). A click still held is done first.
@@ -142,6 +148,9 @@ class RoiTool:
         # ('append' -- a corner at the end on free ground --, 'edge' -- one at the end, clicked on
         # an edge --, 'close', 'edit' -- a drag --, or 'corner', the corner's number)
         self._last = None
+        # what the arrow keys move, from the first press of one until the pointer moves: a corner's
+        # number, 'all' (the whole outline) or None
+        self._nudged = None
 
     @property
     def draw_descriptor(self) -> str:
@@ -186,9 +195,22 @@ class RoiTool:
         """The number (0-based) of the corner held, else of the one under the pointer, or None."""
         if self._drag is not None:
             return self._drag["k"]
+        if isinstance(self._nudged, int):               # (the arrow keys' corner: it may have left the pointer)
+            return self._nudged
         if self._hot is not None and self._hot[0] == "node":
             return self._hot[1]
         return None
+
+    @property
+    def moving(self) -> bool:
+        """A press holds the whole outline (a drag that started inside a closed outline)."""
+        return self._drag is not None and self._drag.get("whole") is not None
+
+    @property
+    def hot_inside(self) -> bool:
+        """The pointer is inside a closed outline, where a drag moves the whole of it (or it is
+        being moved)."""
+        return self.moving or (self._hot is not None and self._hot[0] == "inside")
 
     @property
     def hint(self) -> str:
@@ -204,7 +226,8 @@ class RoiTool:
                       "roipoly": "Return or a double-click away from it applies it",
                       "getptsNoDoubleClick": "Return applies it"}[m]
             return (f"Outline closed: {accept}, Esc cancels; drag a corner to move it, click an edge to add one, "
-                    "Backspace removes the corner under the pointer (elsewhere it opens the outline again)")
+                    "Backspace removes the corner under the pointer (elsewhere it opens the outline again); "
+                    "drag inside it to move it all; the arrow keys move the corner under the pointer, else all")
         if not self.editable:
             if m == "getpts":
                 return HINTS[d]
@@ -216,9 +239,10 @@ class RoiTool:
                "getptsNoDoubleClick": "Return finishes"}[m]
         if d == "polygon":
             return (f"Click the polygon corners; {end}, Esc cancels; drag a corner to move it or an edge to add "
-                    "one, Backspace removes one, a click on the first corner closes the outline")
+                    "one, Backspace removes one, a click on the first corner closes the outline; the arrow keys "
+                    "move the corner under the pointer, else all")
         return (f"Click the points of the line; {end}, Esc cancels; drag a point to move it or a segment to add "
-                "one, Backspace removes one")
+                "one, Backspace removes one; the arrow keys move the point under the pointer, else all")
 
     @property
     def finished(self) -> bool:
@@ -275,10 +299,25 @@ class RoiTool:
         hurry to take hold of it again, does not."""
         return self._hit(x, y, reach=2.0) is None
 
+    def _contains(self, x, y) -> bool:
+        """(x, y) is inside the outline (the even-odd rule; three corners at least)."""
+        pts = self._pts
+        n = len(pts)
+        if n < 3:
+            return False
+        inside = False
+        for k in range(n):
+            (ax, ay), (bx, by) = pts[k], pts[(k + 1) % n]
+            if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+                inside = not inside
+        return inside
+
     def _update_hot(self):
         c = self._cursor
         free = c is not None and self._drag is None and not self.finished
         self._hot = self._hit(*c) if free else None
+        if free and self._hot is None and self._closed and self.editable and self._contains(*c):
+            self._hot = ("inside",)                     # a drag from here moves the whole outline
 
     def _inside(self, x, y):
         """(x, y) kept inside ``bounds``."""
@@ -286,6 +325,19 @@ class RoiTool:
         if b is None:
             return (x, y)
         return (min(max(x, b[0]), b[2]), min(max(y, b[1]), b[3]))
+
+    def _shifted(self, pts, dx, dy) -> list:
+        """The corners ``pts`` moved by (dx, dy), as far as ``bounds`` lets all of them go (the
+        outline keeps its shape; one that reaches beyond the bounds one way is brought in, one
+        larger than them is not moved that way)."""
+        b = self.bounds
+        if b is not None and pts:
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            for lo, hi, axis in ((b[0] - min(xs), b[2] - max(xs), 0), (b[1] - min(ys), b[3] - max(ys), 1)):
+                d = (dx, dy)[axis]
+                d = min(max(d, lo), hi) if lo <= hi else 0.0
+                dx, dy = (d, dy) if axis == 0 else (dx, d)
+        return [(q[0] + dx, q[1] + dy) for q in pts]
 
     def _snapshot(self):
         """The corners as they are, for Escape while a press holds something."""
@@ -302,12 +354,15 @@ class RoiTool:
 
     def _drag_to(self, x, y):
         g = self._drag
+        whole = g.get("whole")
         if not g["moved"] and self._px((x, y), g["press"]) >= CLICK_PX:
             g["moved"] = True
-            if g["k"] is None:                          # an edge: the drag takes a new corner out of it
+            if whole is None and g["k"] is None:        # an edge: the drag takes a new corner out of it
                 g["k"] = g["edge"] + 1
                 self._pts.insert(g["k"], g["q"])
-        if g["moved"]:
+        if g["moved"] and whole is not None:            # the whole outline, from where it was pressed
+            self._pts = self._shifted(whole, x - g["press"][0], y - g["press"][1])
+        elif g["moved"]:
             self._pts[g["k"]] = self._inside(x + g["off"][0], y + g["off"][1])
 
     def _let_go(self) -> bool:
@@ -359,12 +414,15 @@ class RoiTool:
                 if not self._closed and not (poly and on_corner):
                     self._pts.append((x, y))            # (a polygon's corner under the click is the final point)
                 self._finish(points=list(self._pts))
-        elif self._closed:                              # only its corners and edges take a press
-            if on_corner:
+        elif self._closed:                              # its corners and edges take a press; its inside,
+            if on_corner:                               # dragged, moves it all
                 self._hold(hit[1], x, y, click="corner")
             elif hit is not None:
                 self._pts.insert(hit[1] + 1, hit[2])
                 self._hold(hit[1] + 1, x, y, undo=before)
+            elif self.editable and self._contains(x, y):
+                self._drag = {"k": None, "whole": list(self._pts), "off": (0.0, 0.0), "press": (x, y),
+                              "moved": False, "click": None, "ends": False, "undo": before}
             self._last = ("edit", None) if hit is not None else None
         elif on_corner:                                 # a line may come back to a point; a polygon's first
             click = "append" if not poly else "close" if hit[1] == 0 else "corner"     # corner closes it
@@ -395,6 +453,8 @@ class RoiTool:
 
     def _remove_corner(self):
         """Backspace / Delete (module docstring, "Editing")."""
+        if self.moving:                                 # (the whole outline is held: no corner is meant)
+            return
         g, self._drag = self._drag, None
         k = None
         if g is not None:
@@ -424,6 +484,8 @@ class RoiTool:
         of what a press holds (its release was not seen); True, or None (not known), and a held
         corner follows the pointer."""
         x, y = float(x), float(y)
+        if (x, y) != self._cursor:
+            self._nudged = None                         # (the arrow keys' corner: until the pointer moves)
         self._cursor = (x, y)
         if self.finished:
             return
@@ -448,6 +510,7 @@ class RoiTool:
         x, y = float(x), float(y)
         self._cursor = (x, y)
         self._press_pos = (x, y)
+        self._nudged = None
         d = self.descriptor
         if d == "rectangle":
             if button != 1:
@@ -507,6 +570,7 @@ class RoiTool:
         if self.finished or self.descriptor not in ("polygon", "line"):
             return
         x, y = float(x), float(y)
+        self._nudged = None
         if self.method == "getptsNoDoubleClick":
             self.press(x, y)                            # two single clicks
             return
@@ -540,10 +604,59 @@ class RoiTool:
             self._hold(corner, x, y, click="corner", ends=ends)
         self._update_hot()
 
+    def nudge(self, dx, dy) -> bool:
+        """The arrow keys: move the corner that is held or under the pointer -- else the whole
+        outline -- by (dx, dy) screen pixels, to the right and down, inside ``bounds``. The first
+        press says which, and the following ones move the same until the pointer moves (a corner
+        nudged leaves the pointer). Polygons and lines with a ``scale``; True if something moved."""
+        scale = self._scale()
+        if self.finished or scale is None or self.descriptor not in ("polygon", "line") or not self._pts:
+            return False
+        ux, uy = float(dx) / scale[0], float(dy) / scale[1]
+        if not (np.isfinite(ux) and np.isfinite(uy)):
+            return False
+        g, before = self._drag, list(self._pts)
+        if g is not None and g.get("whole") is None:
+            if g["k"] is None:                          # an edge held: the arrows take its corner out
+                g["k"] = g["edge"] + 1
+                self._pts.insert(g["k"], g["q"])
+            g["moved"] = True                           # (no click any more: the corner was moved)
+            k = g["k"]
+            q = self._pts[k]
+            self._pts[k] = self._inside(q[0] + ux, q[1] + uy)
+            g["off"] = (g["off"][0] + self._pts[k][0] - q[0], g["off"][1] + self._pts[k][1] - q[1])
+        elif g is not None:                             # the whole outline held: from where it now is
+            g["moved"] = True
+            now = self._shifted(self._pts, ux, uy)
+            shift = (now[0][0] - self._pts[0][0], now[0][1] - self._pts[0][1])
+            g["whole"] = [(q[0] + shift[0], q[1] + shift[1]) for q in g["whole"]]
+            self._pts = now
+        else:
+            if self._nudged is None:
+                hot = self._hot
+                self._nudged = hot[1] if hot is not None and hot[0] == "node" else "all"
+            if self._nudged == "all":
+                self._pts = self._shifted(self._pts, ux, uy)
+            else:
+                q = self._pts[self._nudged]
+                self._pts[self._nudged] = self._inside(q[0] + ux, q[1] + uy)
+            self._last = ("edit", None)
+            self._update_hot()                          # (what is under the pointer now)
+        return self._pts != before
+
+    #: the arrow keys' names for :meth:`key`, and what each moves by (screen pixels; ten with Shift)
+    ARROWS = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
+
     def key(self, name: str):
         n = name.lower()
         if self.finished:
             return
+        if n.split("+")[-1] in self.ARROWS:
+            dx, dy = self.ARROWS[n.split("+")[-1]]
+            step = 10 if n.startswith("shift+") else 1
+            self.nudge(dx * step, dy * step)
+            return
+        self._nudged = None
         if n == "escape":
             if self._drag is not None:                  # the press that holds something is undone
                 (self._pts, self._closed, self._last), self._drag = self._drag["undo"], None
@@ -568,7 +681,7 @@ class RoiTool:
     def _finish(self, **result):
         self.result = result
         self.done = True
-        self._drag = self._hot = None
+        self._drag = self._hot = self._nudged = None
 
     # -- feedback ---------------------------------------------------------------------------
     def preview(self):
@@ -603,7 +716,7 @@ class RoiTool:
             return None
         g, insert = self._drag, None
         if g is not None:
-            insert = g["q"] if g["k"] is None else None
+            insert = g.get("q") if g["k"] is None else None
         elif self._hot is not None and self._hot[0] == "edge":
             insert = self._hot[2]
         return {"points": np.array(self._pts, float), "hot": self.hot_corner, "insert": insert}

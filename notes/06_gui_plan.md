@@ -97,7 +97,12 @@ Reusable widgets:
   moves carry the button of the press it saw, none for a double click's second press),
   unrounded positions -- and draws the handles
   (`set_preview`); the roiPolygonMethod preference says what ends a polygon (getpts / roipoly /
-  getptsNoDoubleClick).
+  getptsNoDoubleClick). Since the same session's second part: a drag that starts inside a closed
+  outline moves all of it (`RoiTool.moving`, `hot_inside`: the four-arrows cursor), and the arrow
+  keys move the corner under the pointer or the whole outline (`RoiTool.nudge`; the window's
+  `_nudge_shortcuts`, QShortcuts enabled only while a polygon or line has a corner, so that
+  View > Arrow Keys keeps the keys otherwise -- a QShortcut is found before the KeyPress that the
+  application-wide filter reads).
 * **The 2-D image zooms and moves** (2026-12-19, his request; mrLoadRet's window has neither).
   What is shown is a gui/viewport.py `Viewport` -- Qt-free: the image's extent, the canvas' size,
   a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave; the closest view shows 8 image
