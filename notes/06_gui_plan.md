@@ -120,6 +120,13 @@ Reusable widgets:
   ends with them as `selected`, so draw_roi needs nothing new ('single voxels'); its size is
   `tool.radius`, kept by the window (`_brush_radius`) from one brush to the next. Their
   `pending()` feeds the tint as the other tools' does.
+* **ROI > Draw Around Other ROIs** (2026-12-19, his choice: borders shared between neighbouring
+  ROIs): a checkable item after Undo -- the window's state, not a preference (MATLAB's
+  ~/.mrDefaults.mat is not given a key it does not know). roi/draw.py `draw_roi(keep_out=True)`
+  drops, when adding, the coordinates whose voxel another *shown* ROI holds
+  (`held_by_other_rois`: viewGet visibleROIs without the current ROI, in the base's voxels as
+  the display places them); `other_rois_mask` is the same test on the image's pixels, for the
+  tint. The window finds that mask once a redraw (`_others_now`; `_draw` forgets it).
 * **The 2-D image zooms and moves** (2026-12-19, his request; mrLoadRet's window has neither).
   What is shown is a gui/viewport.py `Viewport` -- Qt-free: the image's extent, the canvas' size,
   a zoom (1 = fitted, exactly the view `set_range(margin=0)` gave; the closest view shows 8 image

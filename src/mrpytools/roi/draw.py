@@ -17,7 +17,8 @@ from ..mlab import mround
 from .ops import modify_roi, roi_overlay_mask
 
 __all__ = ["DESCRIPTORS", "find_line_points", "poly_mask", "pixel_mask", "rectangle_coords",
-           "polygon_coords", "line_coords", "single_voxel_coords", "contiguous_coords", "draw_roi"]
+           "polygon_coords", "line_coords", "single_voxel_coords", "contiguous_coords", "draw_roi",
+           "held_by_other_rois", "other_rois_mask"]
 
 DESCRIPTORS = ("rectangle", "polygon", "line", "contiguous", "single voxels")
 
@@ -326,15 +327,77 @@ def contiguous_coords(v, base_coords, seed, across_volume=False):
 
 
 # ----------------------------------------------------------------------------------------------
+# the voxels other ROIs hold (the port's: drawing around them)
+# ----------------------------------------------------------------------------------------------
+def _voxel_keys(xyz):
+    """One integer per column of ``xyz`` (3 x N whole numbers within +-2^20): a voxel's name."""
+    off, span = 1 << 20, 1 << 21
+    a = np.asarray(xyz, dtype=np.int64)[:3] + off
+    return (a[0] * span + a[1]) * span + a[2]
+
+
+def held_by_other_rois(v, coords):
+    """For base coordinates ``coords`` (3 x N or 4 x N, in the current base's voxels): True where
+    the voxel a coordinate rounds to belongs to **another ROI that is shown** (viewGet
+    visibleROIs: all of them, the selected ones or the group, as ROI > Show says; the current
+    ROI apart) -- judged in the base's voxels, as the display places the ROIs
+    (render/rois.py get_roi_base_coords). Coordinates that are no voxel (NaN: beside a flat
+    map) are held by none."""
+    from ..render.rois import get_roi_base_coords
+    xyz = np.asarray(coords, dtype=float)[:3]
+    held = np.zeros(xyz.shape[1], dtype=bool)
+    cur = view_get(v, "currentROI")
+    cur = set() if is_empty(cur) else {int(r) for r in np.ravel(cur)}
+    shown = view_get(v, "visibleROIs")
+    others = [] if is_empty(shown) else sorted({int(r) for r in np.ravel(shown)} - cur)
+    if not others or not held.size:
+        return held
+    ok = np.all(np.isfinite(xyz), axis=0) & np.all(np.abs(xyz) < (1 << 20) - 1, axis=0)
+    keys = _voxel_keys(mround(xyz[:, ok]))
+    base_num = view_get(v, "currentBase")
+    theirs = [get_roi_base_coords(v, base_num, r) for r in others]
+    theirs = [_voxel_keys(c) for c in theirs if c is not None and np.size(c)]
+    if theirs:
+        held[ok] = np.isin(keys, np.concatenate(theirs))
+    return held
+
+
+def _base_coords_shown(v):
+    """cursliceBaseCoords as draw_roi reads it: rows x columns x 3 (a flat map's mean over its
+    cortical depths), or None when no 2-D image's coordinates are there."""
+    base_coords = view_get(v, "cursliceBaseCoords")
+    if is_empty(base_coords):
+        return None
+    base_coords = np.asarray(base_coords, dtype=float)
+    if base_coords.ndim == 4:
+        base_coords = base_coords.mean(axis=3)
+    return base_coords
+
+
+def other_rois_mask(v):
+    """The pixels of the displayed 2-D image (rows x columns, bool) that ``draw_roi(...,
+    keep_out=True)`` leaves out: those whose voxel another shown ROI holds
+    (:func:`held_by_other_rois`); None when no 2-D image's coordinates are there."""
+    base_coords = _base_coords_shown(v)
+    if base_coords is None or base_coords.ndim != 3:
+        return None
+    rows, cols = base_coords.shape[:2]
+    return held_by_other_rois(v, base_coords[:, :, :3].reshape(rows * cols, 3).T).reshape(rows, cols)
+
+
+# ----------------------------------------------------------------------------------------------
 # drawROI
 # ----------------------------------------------------------------------------------------------
 def draw_roi(v, descriptor="rectangle", sgn=1, *, region=None, points=None, selected=None,
-             seed=None, across_volume=False, vertices=None) -> bool:
+             seed=None, across_volume=False, vertices=None, keep_out=False) -> bool:
     """``drawROI(view, descriptor, sgn)`` with the mouse input given: add (``sgn`` != 0) or remove
     (``sgn`` == 0) voxels to/from the current ROI. Inputs: ``region`` (rectangle: two corners),
     ``points`` (polygon / line vertices), ``selected`` (single voxels), ``seed`` (contiguous:
     (row, col)), all x = column, y = row in axes units; surfaces: ``vertices`` (0-based; the
-    boundary vertices in click order, then one inside vertex). Returns True if the ROI was modified."""
+    boundary vertices in click order, then one inside vertex). ``keep_out`` (the port's; drawROI
+    has no such thing): when adding, the voxels another shown ROI holds are left out
+    (:func:`held_by_other_rois`) -- neighbouring ROIs drawn with it share a border and no voxel.
+    Returns True if the ROI was modified."""
     cur = view_get(v, "currentROI")
     if is_empty(cur):
         mlr.warn("(drawROI) No ROI currently selected.")
@@ -353,15 +416,15 @@ def draw_roi(v, descriptor="rectangle", sgn=1, *, region=None, points=None, sele
         coords = surface_polygon_coords(v, vertices if vertices is not None else [])
         if coords is None:
             return False
+        if keep_out and sgn and np.size(coords):
+            coords = np.asarray(coords, dtype=float)
+            coords = coords[:, ~held_by_other_rois(v, coords)]
         modify_roi(v, coords, view_get(v, "base2roi", None, base_num), view_get(v, "baseVoxelSize", base_num), sgn)
         return True
-    base_coords = view_get(v, "cursliceBaseCoords")
-    if is_empty(base_coords):
+    base_coords = _base_coords_shown(v)
+    if base_coords is None:
         mlr.warn("Load base anatomy before drawing an ROI")
         return False
-    base_coords = np.asarray(base_coords, dtype=float)
-    if base_coords.ndim == 4:
-        base_coords = base_coords.mean(axis=3)
 
     if descriptor == "rectangle":
         coords = rectangle_coords(base_coords, region)
@@ -378,6 +441,9 @@ def draw_roi(v, descriptor="rectangle", sgn=1, *, region=None, points=None, sele
         if coords is None:
             return False
 
+    if keep_out and sgn and np.size(coords):
+        coords = np.asarray(coords, dtype=float)
+        coords = coords[:, ~held_by_other_rois(v, coords)]
     base2roi = view_get(v, "base2roi", None, base_num)
     voxel_size = view_get(v, "baseVoxelSize", base_num)
     modify_roi(v, coords, base2roi, voxel_size, sgn)

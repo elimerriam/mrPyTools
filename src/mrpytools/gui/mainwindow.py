@@ -146,6 +146,8 @@ class MainWindow(QtWidgets.QMainWindow):
     _fill_count = None              # ... how many pixels it is (None: no tool that takes pixels),
     _count_label = None             # ... and the status bar's label that says so
     _brush_radius = None            # the brush's size as [ and ] left it (the next brush starts with it)
+    _keep_out = False               # ROI > Draw Around Other ROIs: drawing leaves out the voxels they hold
+    _others_mask = None             # ... the image's pixels that show them (None: to be found: _others_now)
     _read_only = False              # opened with --read-only (the read_only property)
 
     @property
@@ -628,6 +630,9 @@ class MainWindow(QtWidgets.QMainWindow):
         act(rs, "Selected ROI(s)", lambda: self._roi_command(self._restrict, False), shortcut="Ctrl+X")
         act(rs, "All", lambda: self._roi_command(self._restrict, True))
         self._undo_action = act(ro, "Undo", lambda: self._roi_command(ROPS.undo_roi))
+        # the port's (drawROI has nothing of the kind): while checked, the drawing tools leave out the
+        # voxels the other ROIs shown hold -- neighbouring ROIs share a border and no voxel
+        self._keep_out_action = act(ro, "Draw Around Other ROIs", self._set_keep_out, checkable=True)
         ro.addSeparator()                 # GLM_v2Plugin.m:254: deleteRoiMenu separator on
         rm = menu(ro, "Remove")
         act(rm, "Selected ROI(s)", lambda: self._roi_command(RC.cmd_remove_rois, "selected"))
@@ -1569,6 +1574,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _draw(self, out, base_num):
         from ..core.view import view_get
+        self._others_mask = None            # (another slice, an ROI changed: the pixels other ROIs show)
         if self._tool is None:              # (Calculate Distance's line stays until the redraw)
             self.imageView.set_preview([])
         # an interrogator's marks (searchForVoxel): drawn by this redraw over the new image, gone
@@ -1598,6 +1604,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                       view_key=(_first(base_num, -1), str(view_get(self.v, "baseName", base_num)),
                                                 int(out.sliceIndex)))
             self._zoom_said = self.imageView.zoom       # (another image is shown fitted, without a word)
+            if self._tool is not None:                  # (a tool at work: its tint, for this image)
+                self._tool_fill()
             if marks is not None:
                 self.imageView.set_marks(marks)
         # the colour bar MATLAB's figure ends up showing (render/display.py)
@@ -2296,6 +2304,32 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._brush_radius = self._tool.radius
             self._tool_update()
 
+    def _set_keep_out(self, on=False):
+        """ROI > Draw Around Other ROIs (checkable; off when the window opens): while it is on,
+        adding to an ROI with a drawing tool leaves out the voxels that another ROI shown holds
+        (roi/draw.py draw_roi ``keep_out``), and the tint of the pixels a tool would take leaves
+        them out too."""
+        self._keep_out = bool(on)
+        self._others_mask = self._fill_key = None
+        self.show_message("Draw Around Other ROIs: drawing leaves out the voxels of the other ROIs shown"
+                          if self._keep_out else "Draw Around Other ROIs: off", 5000)
+        if self._tool is not None:
+            self._tool_fill()
+
+    def _others_now(self):
+        """The pixels of the 2-D image that show a voxel of another ROI shown (roi/draw.py
+        other_rois_mask), found once a redraw (_draw forgets them)."""
+        if self._others_mask is None:
+            from ..roi.draw import other_rois_mask
+            mask = None
+            try:
+                mask = other_rois_mask(self.v)
+            except Exception:  # noqa: BLE001   (a picture of what would happen: draw_roi itself reports)
+                pass
+            shape = tuple(self.imageView._shape)
+            self._others_mask = mask if mask is not None and mask.shape == shape else np.zeros(shape, dtype=bool)
+        return self._others_mask
+
     def _tool_fill(self):
         """The pixels the active ROI tool would take if it ended now -- a rectangle to the pointer,
         the inside of a polygon's corners, a line's pixels, the voxels toggled -- are tinted in
@@ -2308,15 +2342,24 @@ class MainWindow(QtWidgets.QMainWindow):
         picking = self._picking is not None and t is self._picking["tool"]
         counts = t is not None and not picking and t.descriptor not in ("surface polygon", "contiguous")
         pending = t.pending() if counts else None
-        key = (counts, None if t is None else t.descriptor, repr(pending), tuple(iv._shape), self._fill_on)
+        around = counts and self._keep_out and bool(t.sgn)       # (taking voxels out is not held back)
+        key = (counts, None if t is None else t.descriptor,
+               None if pending is None else tuple((k, tuple(map(tuple, val))) for k, val in pending.items()),
+               tuple(iv._shape), self._fill_on, around, id(self._others_mask) if around else None)
         if key == self._fill_key:
             return
         self._fill_key = key
+        left_out = 0
         if pending is None:
             iv.set_fill(None)
             self._fill_count = 0 if counts else None
         else:
             mask = pixel_mask(iv._shape, t.draw_descriptor, **pending)
+            if around:
+                others = self._others_now()
+                self._fill_key = key[:-1] + (id(others),)
+                left_out = int((mask & others).sum())
+                mask = mask & ~others
             self._fill_count = int(mask.sum())
             iv.set_fill(mask if self._fill_on else None, self._fill_color())
         label = self._count_label
@@ -2325,8 +2368,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if n is None:
                 label.hide()
             else:
-                label.setText("%d pixel%s inside (F %s the tint)" % (n, "" if n == 1 else "s",
-                                                                     "hides" if self._fill_on else "shows"))
+                label.setText("%d pixel%s inside%s (F %s the tint)" % (
+                    n, "" if n == 1 else "s", ", %d of other ROIs left out" % left_out if left_out else "",
+                    "hides" if self._fill_on else "shows"))
                 label.show()
 
     def _fill_color(self):
@@ -2459,8 +2503,11 @@ class MainWindow(QtWidgets.QMainWindow):
         t = self._tool
         self._end_tool()
         self.statusBar().clearMessage()
+        result = dict(t.result)
+        if self._keep_out:                        # ROI > Draw Around Other ROIs
+            result["keep_out"] = True
         try:
-            draw_roi(self.v, t.draw_descriptor, t.sgn, **t.result)
+            draw_roi(self.v, t.draw_descriptor, t.sgn, **result)
         except Exception as e:  # noqa: BLE001
             report_error(e, title="ROI")
         self.schedule_sync()

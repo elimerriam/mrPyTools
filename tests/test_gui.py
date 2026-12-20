@@ -8870,6 +8870,75 @@ def test_brush_paints_and_erases_voxels(win, qtbot, monkeypatch):
     assert turned or _roi_pixel_count(win) == 8 - 3
 
 
+@pytest.mark.session
+def test_draw_around_other_rois(win, qtbot, monkeypatch):
+    """ROI > Draw Around Other ROIs: while it is checked, a polygon drawn over another ROI that is
+    shown takes none of that ROI's voxels -- the tint leaves its pixels out, the status bar says
+    how many, and the two ROIs share no voxel; unchecked, the next polygon overlaps."""
+    from mrpytools.core.view import view_get
+    from mrpytools.roi.draw import other_rois_mask, poly_mask
+
+    def click(x, y):
+        win._tool_pointer("press", x, y, 1)
+        win._tool_pointer("release", x, y, 1)
+
+    def voxels(roi):
+        c = view_get(win.v, "roiCoords", roi)
+        return set() if c is None else {tuple(col) for col in np.asarray(c)[:3].T.round().astype(int).tolist()}
+
+    def polygon(points):
+        """ROI > Create > Polygon through ``points``; its tool, before it is applied."""
+        t, iv, _, _ = _polygon_on_the_volume(win, qtbot, monkeypatch)
+        for p in points:
+            click(*p)
+        return t, iv
+    win._roi_show_actions["all perimeter"].trigger()            # the ROIs are shown: they count
+    t, iv, corners, _ = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    for c in corners:
+        click(*c)
+    first_mask = poly_mask(iv._shape, *np.array(t.points).T)
+    turned = float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 != 0
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    first = int(np.ravel(view_get(win.v, "currentROI"))[0])
+    assert voxels(first)
+    item = win._keep_out_action
+    assert item.text() == "Draw Around Other ROIs" and item.isCheckable() and not item.isChecked() and not win._keep_out
+    item.trigger()
+    assert item.isChecked() and win._keep_out
+    assert win.statusBar().currentMessage().startswith("Draw Around Other ROIs: drawing leaves out")
+    # a second ROI: the same rectangle half its width further right, over the first one's half
+    shift = (corners[1][0] - corners[0][0]) / 2
+    moved = [(x + shift, y) for x, y in corners]
+    t, iv = polygon(moved)
+    second = int(np.ravel(view_get(win.v, "currentROI"))[0])
+    assert second != first
+    full = poly_mask(iv._shape, *np.array(t.points).T)
+    others = other_rois_mask(win.v)                             # the pixels that show other ROIs' voxels
+    assert (full & others).sum() > 0 and (others & first_mask).sum() >= (0.9 if turned else 1) * first_mask.sum()
+    assert np.array_equal(iv.fill_mask, full & ~others)         # the tint leaves them out
+    assert win._count_label.text() == "%d pixels inside, %d of other ROIs left out (F hides the tint)" % (
+        (full & ~others).sum(), (full & others).sum())
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert voxels(second) and not (voxels(second) & voxels(first))      # a border, no voxel shared
+    # taking voxels out is not held back: ROI > Subtract > Polygon over both
+    t, iv, _, _ = _polygon_on_the_volume(win, qtbot, monkeypatch, create=False, sgn=0)
+    for p in moved:
+        click(*p)
+    assert np.array_equal(iv.fill_mask, full) and "left out" not in win._count_label.text()
+    win._tool_key("escape")
+    # unchecked: the next ROI overlaps the first
+    item.trigger()
+    assert not item.isChecked() and not win._keep_out
+    t, iv = polygon(moved)
+    third = int(np.ravel(view_get(win.v, "currentROI"))[0])
+    assert np.array_equal(iv.fill_mask, full) and win._count_label.text().startswith(f"{int(full.sum())} pixels inside (")
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert voxels(third) & voxels(first) and voxels(third) >= voxels(second)
+
+
 # ----------------------------------------------------------------------------------------------
 # zoom and pan of the 2-D image (gui/imageview.py, "zoom and pan"; the arithmetic: gui/viewport.py,
 # tests/test_viewport.py). The events are made here and sent to the canvas: the tests show how the

@@ -462,3 +462,76 @@ def test_roi_on_a_base_with_a_singular_sform_shows_no_voxels(rv, headless_ui):  
     assert headless_ui.messages[n:] == ["Warning: Matrix is singular to working precision."] * 2
     out = refresh_display(v)                                             # no LinAlgError
     assert out.roi and all(r is None or np.size(r.x) == 0 for r in out.roi)
+
+
+# ----------------------------------------------------------------------------------------------
+# drawing around the other ROIs (draw_roi keep_out: the port's)
+# ----------------------------------------------------------------------------------------------
+def test_keep_out_leaves_the_voxels_other_shown_rois_hold(rv):
+    """With keep_out the voxels another shown ROI holds are not added: two ROIs drawn over each
+    other share no voxel. Which ROIs count is ROI > Show's: all, the selected one, none. (The
+    image: 4 rows, 5 columns.)"""
+    v = rv
+    a = ops.new_roi(v, name="A")
+    draw.draw_roi(v, "rectangle", 1, region=[(2, 1), (4, 3)])                    # A: columns 2-4, rows 1-3
+    held = {(r, c, 2) for r in (1, 2, 3) for c in (2, 3, 4)}
+    assert vox(v) == held
+    b = ops.new_roi(v, name="B")
+    view_set(v, "showROIs", "all perimeter")
+    mask = draw.other_rois_mask(v)                                               # the pixels that show A's voxels
+    assert mask.shape == DIMS[:2] and {(r + 1, c + 1, 2) for r, c in np.argwhere(mask)} == held
+    wide = {(r, c, 2) for r in (2, 3, 4) for c in (3, 4, 5)}                     # B's rectangle overlaps A's
+    everything = [(1, 1), (5, 4)]
+    assert draw.draw_roi(v, "rectangle", 1, region=[(3, 2), (5, 4)], keep_out=True)
+    assert vox(v) == wide - held and vox(v, a) == held and len(wide & held) == 4
+    # the other tools too: a polygon, a line through A, single voxels
+    draw.draw_roi(v, "polygon", 1, points=[(1.5, 0.5), (4.5, 0.5), (4.5, 3.5), (1.5, 3.5)], keep_out=True)
+    assert vox(v) == wide - held                                                 # (all of it is A's)
+    draw.draw_roi(v, "line", 1, points=[(1, 2), (5, 2)], keep_out=True)
+    assert vox(v) == (wide - held) | {(2, 1, 2)}                                 # row 2: columns 2-4 are A's
+    draw.draw_roi(v, "single voxels", 1, selected=[(2.0, 1.0), (1.0, 4.0)], keep_out=True)
+    assert vox(v) == (wide - held) | {(2, 1, 2), (4, 1, 2)}
+    # taking voxels out is not held back, and neither is drawing without the option
+    assert draw.draw_roi(v, "rectangle", 0, region=everything, keep_out=True) and vox(v) == set()
+    draw.draw_roi(v, "rectangle", 1, region=[(3, 2), (5, 4)])
+    assert vox(v) == wide
+    draw.draw_roi(v, "rectangle", 0, region=everything)
+    # only the ROIs that are shown: with the selected ROI alone, or none, nothing is held back
+    for show in ("selected", "selected perimeter", "hide"):
+        view_set(v, "showROIs", show)
+        assert not draw.other_rois_mask(v).any()
+        draw.draw_roi(v, "rectangle", 1, region=[(3, 2), (5, 4)], keep_out=True)
+        assert vox(v) == wide
+        draw.draw_roi(v, "rectangle", 0, region=everything)
+    view_set(v, "showROIs", "all")
+    assert draw.other_rois_mask(v).sum() == 9
+    # the current ROI's own voxels do not hold anything back
+    view_set(v, "currentROI", a)
+    assert not draw.other_rois_mask(v).any()
+    draw.draw_roi(v, "rectangle", 1, region=[(2, 1), (5, 3)], keep_out=True)
+    assert vox(v, a) == held | {(r, 5, 2) for r in (1, 2, 3)}
+    # another slice: A's voxels are on slice 2
+    view_set(v, "currentROI", b)
+    set_slice(v, 3)
+    assert not draw.other_rois_mask(v).any()
+    draw.draw_roi(v, "rectangle", 1, region=[(2, 1), (4, 3)], keep_out=True)
+    assert vox(v) == {(r, c, 3) for r in (1, 2, 3) for c in (2, 3, 4)}
+
+
+def test_held_by_other_rois_judges_rounded_base_voxels(rv):
+    v = rv
+    ops.new_roi(v, name="A")
+    draw.draw_roi(v, "single voxels", 1, selected=[(3.0, 2.0)])                  # the voxel (2, 3, 2)
+    ops.new_roi(v, name="B")
+    view_set(v, "showROIs", "all")
+    coords = np.array([[2.0, 2.4, 1.6, 2.5, np.nan, 2.0, 2.0],
+                       [3.0, 2.6, 3.4, 3.0, 3.0, 4.0, 3.0],
+                       [2.0, 2.2, 1.8, 2.0, 2.0, 2.0, 3.0],
+                       [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]])
+    assert draw.held_by_other_rois(v, coords).tolist() == [True, True, True, False, False, False, False]
+    assert draw.held_by_other_rois(v, coords[:3]).tolist() == [True, True, True, False, False, False, False]
+    assert draw.held_by_other_rois(v, np.zeros((4, 0))).shape == (0,)
+    assert not draw.held_by_other_rois(v, np.array([[1e30], [3.0], [2.0]])).any()      # (no voxel at all)
+    # no base image: no mask
+    view_set(v, "cursliceBaseCoords", None)
+    assert draw.other_rois_mask(v) is None
