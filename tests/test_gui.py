@@ -8850,24 +8850,37 @@ def test_brush_paints_and_erases_voxels(win, qtbot, monkeypatch):
     _drag(qtbot, native, [iv.canvas_xy(x0, y0)])
     monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
     assert win._fill_count == 13 - 5 and (x0, y0) not in painted() and (x0 + 1, y0 + 1) in painted()
+    # two quick unpainting dabs at one place reach the tool as a click and a double click (Qt
+    # sends the second press as one): both unpaint
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (True, False))
+    p = iv.canvas_xy(x0 + 1, y0 + 1)
+    E, B = QtCore.QEvent.Type, QtCore.Qt.MouseButton
+    for kind, button, buttons in ((E.MouseButtonPress, B.LeftButton, B.LeftButton),
+                                  (E.MouseButtonRelease, B.LeftButton, B.NoButton),
+                                  (E.MouseButtonDblClick, B.LeftButton, B.LeftButton),
+                                  (E.MouseButtonRelease, B.LeftButton, B.NoButton)):
+        _send_mouse(native, kind, p, button, buttons)
+    qtbot.wait(50)
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
+    assert win._fill_count == 7 and (x0 + 1, y0 + 1) not in painted()
     mask = iv.fill_mask.copy()
     win._tool_key("enter")
     qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
     assert iv.fill_mask is None and not keys["["].isEnabled()
     turned = float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 != 0
     n = _roi_pixel_count(win)
-    assert 0 < n <= int(mask.sum()) and (turned or n == 8)
+    assert 0 < n <= int(mask.sum()) and (turned or n == 7)
     # the eraser: ROI > Subtract > Brush on the same ROI
     t, iv, corners, _ = _polygon_on_the_volume(win, qtbot, monkeypatch, create=False, tool="brush", sgn=0)
     assert t.sgn == 0 and t.radius == 1.0                       # (the brush's size is the window's to remember)
     assert win.statusBar().currentMessage().startswith("Subtract: Brush, radius 1 pixel:")
     keys["]"].activated.emit()
     assert t.radius == 1.5
-    _drag(qtbot, native, [iv.canvas_xy(x0 + 2, y0)])            # over the ring's right side: three of its pixels
+    _drag(qtbot, native, [iv.canvas_xy(x0 + 2, y0)])            # over the ring's right side: two of its pixels
     assert painted() == block(range(x0 + 1, x0 + 4), range(y0 - 1, y0 + 2))
     win._tool_key("enter")
     qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
-    assert turned or _roi_pixel_count(win) == 8 - 3
+    assert turned or _roi_pixel_count(win) == 7 - 2
 
 
 @pytest.mark.session
@@ -8900,6 +8913,7 @@ def test_draw_around_other_rois(win, qtbot, monkeypatch):
     turned = float(np.ravel(view_get(win.v, "rotate"))[0]) % 90 != 0
     win._tool_key("enter")
     qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    qtbot.wait(50)                                              # (the redraw, as in the window's real course)
     first = int(np.ravel(view_get(win.v, "currentROI"))[0])
     assert voxels(first)
     item = win._keep_out_action
@@ -8921,7 +8935,24 @@ def test_draw_around_other_rois(win, qtbot, monkeypatch):
         (full & ~others).sum(), (full & others).sum())
     win._tool_key("enter")
     qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    qtbot.wait(50)
     assert voxels(second) and not (voxels(second) & voxels(first))      # a border, no voxel shared
+    # an Add tool on the first ROI, given up, and a new ROI at once (no redraw in between): the
+    # pixels left out are the new ROI's others -- the first ROI among them
+    from mrpytools.core.view import view_set
+    view_set(win.v, "currentROI", first)
+    win._start_tool("polygon", 1)
+    for p in moved[:3]:
+        click(*p)
+    win._tool_key("escape")
+    down = [(x, y + (corners[2][1] - corners[1][1]) / 2) for x, y in corners]    # half its height further down
+    t, iv = polygon(down)
+    lower = poly_mask(iv._shape, *np.array(t.points).T)
+    others = other_rois_mask(win.v)
+    assert (others & first_mask).sum() > 0 and (lower & ~others).sum() > 0
+    assert np.array_equal(iv.fill_mask, lower & ~others)
+    win._tool_key("escape")
+    view_set(win.v, "currentROI", second)
     # taking voxels out is not held back: ROI > Subtract > Polygon over both
     t, iv, _, _ = _polygon_on_the_volume(win, qtbot, monkeypatch, create=False, sgn=0)
     for p in moved:
@@ -8936,6 +8967,7 @@ def test_draw_around_other_rois(win, qtbot, monkeypatch):
     assert np.array_equal(iv.fill_mask, full) and win._count_label.text().startswith(f"{int(full.sum())} pixels inside (")
     win._tool_key("enter")
     qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    qtbot.wait(50)
     assert voxels(third) & voxels(first) and voxels(third) >= voxels(second)
 
 
@@ -8988,6 +9020,51 @@ def test_surface_polygon_point_is_picked_up_with_m_and_put_down(win, qtbot, monk
     win._tool_key("escape")                                     # nothing carried: the tool is cancelled
     assert win._tool is None
     qtbot.waitUntil(lambda: len(dots()) == 0, timeout=5000)
+
+
+@pytest.mark.session
+def test_roi_tool_keys_through_qts_shortcuts(win, qtbot, monkeypatch):
+    """The polygon tool's keys the way Qt takes them (the other tests call the shortcuts' slots):
+    with View > Arrow Keys on, an arrow key moves the tool's corner and the slice stays; while a
+    text field has the keyboard the arrow keys and the tools' letters are the field's. The
+    shortcuts serve the active window only: skipped where the desktop does not make this one
+    active."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.view import view_get
+    t, iv, corners, _ = _polygon_on_the_volume(win, qtbot, monkeypatch)
+    native = iv.canvas.native
+    for c in corners[:3]:
+        win._tool_pointer("press", *c, 1)
+        win._tool_pointer("release", *c, 1)
+    win._tool_pointer("move", *corners[2], 1)                   # the pointer on the third corner
+    assert t.hot_corner == 2 and all(sc.isEnabled() for sc in win._nudge_shortcuts)
+    win.raise_()
+    win.activateWindow()
+    native.setFocus()
+    qtbot.wait(200)
+    if QtWidgets.QApplication.activeWindow() is not win:
+        pytest.skip("the window is not the active one here: Qt's shortcuts do not serve it")
+    K, keypad = QtCore.Qt.Key, QtCore.Qt.KeyboardModifier.KeypadModifier     # (the Mac's arrow keys carry it)
+    win._arrow_action.trigger()                                 # View > Arrow Keys on: the tool's keys still win
+    assert win._arrow_keys
+    slice_before, before = view_get(win.v, "curSlice"), np.array(t.points)
+    sx, sy = iv.pixels_per_unit()
+    qtbot.keyClick(native, K.Key_Right, keypad)
+    assert win._tool is t and view_get(win.v, "curSlice") == slice_before
+    assert np.array(t.points)[2] == pytest.approx(before[2] + (1 / sx, 0), abs=1e-3)
+    assert np.array(t.points)[:2] == pytest.approx(before[:2])
+    edit = win.sliceSE.edit                                     # a text field: its keys are its own
+    edit.setFocus()
+    qtbot.wait(50)
+    assert not any(sc.isEnabled() for sc in win._nudge_shortcuts)
+    before = np.array(t.points)
+    qtbot.keyClick(edit, K.Key_Left, keypad)
+    qtbot.keyClicks(edit, "f]m")
+    assert np.array_equal(np.array(t.points), before) and win._fill_on and win._tool is t
+    edit.setText(str(int(slice_before)))                        # (as it was, for when the field is left)
+    win._arrow_action.trigger()
+    win._cancel_tool()
+    assert win._tool is None and not any(sc.isEnabled() for sc in win._nudge_shortcuts)
 
 
 # ----------------------------------------------------------------------------------------------

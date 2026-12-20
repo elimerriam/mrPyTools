@@ -133,10 +133,12 @@ def new_roi(v, name=None, select=True, color="black", notes="", xform=None, voxe
 # ----------------------------------------------------------------------------------------------
 # modifyROI
 # ----------------------------------------------------------------------------------------------
-def modify_roi(v, coords, xform, voxel_size, sgn=1):
+def modify_roi(v, coords, xform, voxel_size, sgn=1, exclude=None):
     """``modifyROI(view,coords,xform,voxelSize,sgn)``: add (sgn > 0), remove (sgn == 0) or replace
     (sgn < 0) ``coords`` (4 x N in the frame of ``xform``, which maps them to the ROI's frame) in
-    the current ROI. The previous coordinates are kept for Undo."""
+    the current ROI. The previous coordinates are kept for Undo. ``exclude`` (the port's: roi/
+    draw.py draw_roi ``keep_out``): voxels of the ROI's own grid (3 x M or 4 x M) that are not
+    added -- nor put in when replacing; taking out is not held back."""
     cur = view_get(v, "currentROI")
     if is_empty(cur):
         raise RuntimeError("No ROI currently selected.")
@@ -145,6 +147,11 @@ def modify_roi(v, coords, xform, voxel_size, sgn=1):
     view_set(v, "prevROIcoords", cur_coords)
     roi_vox = view_get(v, "roiVoxelSize", roi_num)
     new = xform_roi_coords(coords, xform, voxel_size, roi_vox) if not _is_empty_coords(coords) else None
+    if sgn != 0 and not _is_empty_coords(new) and not _is_empty_coords(exclude):
+        drop = {tuple(r) for r in np.asarray(mround(np.asarray(exclude, dtype=float)[:3]), dtype=float).T}
+        new = np.asarray(new, dtype=float)
+        keep = [k for k, r in enumerate(np.asarray(mround(new[:3]), dtype=float).T) if tuple(r) not in drop]
+        new = new[:, keep] if keep else None
     if sgn < 0:
         out = new
     elif sgn == 0:                                    # setdiff(curCoords', newCoords', 'rows')'

@@ -1679,8 +1679,11 @@ def test_brush_strokes_keep_to_the_bounds_and_end_as_the_other_tools():
     t.move(40, 40, down=False)
     assert t._stroke is None and max(x for x, y in t.pending()["selected"]) == 15
     t.press(30, 30)                                             # and a press starts the next
-    t.double_click(30, 30)                                      # (a double click's second press: a dab too)
-    t.release(30, 30)
+    t.double_click(30, 30)                                      # (a double click's second press: a dab too --
+    t.release(30, 30)                                           #  one that paints nothing new is no stroke)
+    assert len(t._strokes) == 2
+    t.double_click(34, 30)
+    t.release(34, 30)
     assert len(t._strokes) == 3
     # Return while a stroke is under way takes the stroke too
     t = RoiTool("brush", 0)

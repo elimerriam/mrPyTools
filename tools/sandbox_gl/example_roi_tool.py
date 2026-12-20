@@ -35,6 +35,9 @@ class Status:
     def clearMessage(self):
         self.messages.append(None)
 
+    def setToolTip(self, text):                 # (the hint in full, for a pointer on the bar)
+        self.tip = text
+
 
 def bare_window(shape=(60, 80), size=(480, 360)):
     """A MainWindow without __init__: what the ROI tools' methods read, an ImageView showing a
@@ -55,6 +58,7 @@ def bare_window(shape=(60, 80), size=(480, 360)):
     w.imageView = iv
     IV.ImageView.pointer._slots.clear()
     iv.pointer.connect(w._tool_pointer)
+    MW.QtWidgets.QApplication.focusWidget = staticmethod(lambda: None)      # (no text field has the keyboard)
     answers = {"curBase": 1, "baseType": 0, "currentROI": 1}
     CV.view_get = MW.view_get = lambda v, what, *a: answers[what]
     MW.L.multi_axis_mode = lambda v: 0

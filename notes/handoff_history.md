@@ -391,6 +391,46 @@ MATLAB's to 3e-16); next the click-through.
   eleven or more image shapes (the surface one on a made mesh), the feedback rendered on Mesa
   and looked at.
 
+## What session 22 did, part 4 (2026-12-19/20): the drawing features' two reviews, the suite
+
+- **Two independent reviews** (Fable agents, read-only on a frozen copy with the diff; the
+  Qt-free logic: 37 million random events against models of its own, 169 mutants; the window:
+  the fake-Qt harness, PySide6's stubs, Qt 6.12's and vispy's sources). Both found the same
+  bug from two sides: **a brush stroke begun by a double click's second press lost Alt /
+  Command** (two quick unpainting dabs: the second painted) -- `double_click` now takes the
+  keys. The others, fixed: Backspace after the arrow keys took the last corner, not the one
+  shown as the keys' corner; a second drag of the whole outline right after the first reached
+  the tool as a double click and applied the outline (on a closed outline a double click that
+  follows an edit is a press now); the tint's "other ROIs" were those of the tool before, when
+  ROI > Create made a new ROI without a redraw; `_shifted` could leave a corner the next
+  number beyond the bounds; a freehand stroke out and back became an outline of no pixel, and a
+  freehand tool emptied by Backspace never traced again; the other ROIs' NaN columns were cast
+  to integers; M and F repeated while held; F flipped the tint where none is shown; a timed
+  message took the tool's hint away for good; Shift+Left / Right in a text field would have
+  moved the outline on the Mac (the arrow keys are the tool's only while no text field has the
+  keyboard); a black ROI (the default) tinted by darkening only -- the tint is the colour the
+  current ROI is drawn in.
+- **Draw Around Other ROIs, the larger change**: leaving out the *base's* voxels that show
+  another ROI left ROIs on another grid sharing voxels (the review: 9 of 30 rectangle pairs on
+  a 3 mm grid over a 2 mm base). Now also, on the ROI's own grid, every voxel another shown ROI
+  has is kept out (`other_rois_coords`, roi/ops.py modify_roi ``exclude``): exact for ROIs on
+  one grid whatever the base (tests/test_roi.py).
+- **Tests**: the review's thirty tests are in the repository (tests/test_roi_drawing_edges.py:
+  one for each mutant that had survived, one for each finding); the Mac's tests got the brush's
+  double click, redraws between the Draw Around tools and the mask after a tool on another
+  ROI, and a test that sends the keys through Qt's shortcut map (skipped unless the window is
+  the active one). The author's differential fuzzer compared the hints and so stopped every
+  surface-polygon sequence at once; the reviewer's own found no difference in 13.9 million
+  events.
+- **Taken as they are** (HANDOFF, Development candidates 0a, "Known limits"): the brush's cost
+  a move grows with what is painted; one class for eight tools; the status bar shows the hints'
+  beginnings (their whole is the bar's tooltip now); Return / Enter / Esc typed in a text field
+  act on the tool.
+- **The whole sandbox suite** on the features' commit (7f32beb, before the reviews' fixes), no
+  data folder connected, in a clone without validation/out: twenty parts, 4406 passed, 741
+  skipped, none failed. After the fixes: the ROI tests, the repository-rule tests and part
+  `tut` again.
+
 ## What session 21 did (2026-12-15/16): the second design review and its restructurings
 
 - **His runs**: the session-20b re-run (2026-12-15 15:58-16:02, validation/out/session20b.xml):

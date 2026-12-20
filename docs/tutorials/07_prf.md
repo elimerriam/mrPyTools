@@ -270,11 +270,11 @@ regions: slice 9 of the stand-in's 18, where both hemispheres' regions show.
 coloured region, a voxel outside it all round, and press Return to finish it (Esc cancels; with
 the default roiPolygonMethod preference a double-click on the last corner finishes it too). Until
 then its corners can be changed: drag one to move it (the arrow keys move the corner under the
-pointer by a pixel), drag an edge to pull a new corner out of it, and Backspace removes the corner
-under the pointer (or else the last one). A click on the first corner closes the outline; a drag
-that starts inside a closed outline moves all of it. The pixels the polygon would take are tinted
-while you draw, and the right end of the status bar counts them (F hides the tint). On a larger
-image the
+pointer by a screen pixel), drag an edge to pull a new corner out of it, and Backspace removes the
+corner under the pointer (or else the last one). A click on the first corner closes the outline; a
+drag that starts inside a closed outline moves all of it. The pixels the polygon would take are
+tinted while you draw, and the right end of the status bar counts them (F hides the tint). On a
+larger image the
 outline is easier to place: a pinch on the trackpad, the wheel of a mouse and
 **View > Zoom In** zoom in, also while you draw (a Magic Mouse scrolls as a trackpad does: hold
 Command to zoom with it); a two-finger scroll, or a drag with Space held, moves the zoomed image,

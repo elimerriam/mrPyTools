@@ -252,6 +252,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._count_label = QtWidgets.QLabel("")
         self.statusBar().addPermanentWidget(self._count_label)
         self._count_label.hide()
+        # a timed message (a zoom's, a menu item's) over an ROI tool's hint: the hint comes back
+        self.statusBar().messageChanged.connect(self._status_changed)
+        QtWidgets.QApplication.instance().focusChanged.connect(self._enable_nudge_keys)
         self.resize(1180, 820)
         self.panelColumn.fit_width(self.width())
 
@@ -2175,8 +2178,10 @@ class MainWindow(QtWidgets.QMainWindow):
             sc.setEnabled(False)
             sc.activated.connect(lambda n=name: self._tool_key(n))
             self._tool_shortcuts.append(sc)
+        self._tool_shortcuts[-1].setAutoRepeat(False)             # (M held: picked up once, not up and down)
         sc = QtGui.QShortcut(QtGui.QKeySequence("F"), self)       # the tint of the pixels inside: _toggle_fill
         sc.setEnabled(False)
+        sc.setAutoRepeat(False)
         sc.activated.connect(self._toggle_fill)
         self._tool_shortcuts.append(sc)
         for key in ("Left", "Right", "Up", "Down"):
@@ -2186,11 +2191,16 @@ class MainWindow(QtWidgets.QMainWindow):
                 sc.activated.connect(lambda n=name: self._tool_key(n))
                 self._nudge_shortcuts.append(sc)
 
-    def _enable_nudge_keys(self):
+    def _enable_nudge_keys(self, *_):
         """The arrow keys are the active tool's while it is a polygon or line with a corner that
-        can be moved (_build_tool_shortcuts)."""
+        can be moved (_build_tool_shortcuts) -- and no text is being typed: a text field gets
+        plain Left and Right whatever the shortcuts, but on the Mac not Shift+Left / Right (its
+        arrow keys carry the keypad's modifier, which Qt's line edit does not claim with Shift).
+        Also called when the keyboard's focus changes."""
         t = self._tool
-        on = t is not None and not t.finished and t.outline is not None and t.editable and bool(t.points)
+        typing = isinstance(QtWidgets.QApplication.focusWidget(), (QtWidgets.QLineEdit, QtWidgets.QAbstractSpinBox))
+        on = (t is not None and not t.finished and t.outline is not None and t.editable and bool(t.points)
+              and not typing)
         for sc in self._nudge_shortcuts:
             if sc.isEnabled() != on:
                 sc.setEnabled(on)
@@ -2234,6 +2244,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         method = (str(get_pref("roiPolygonMethod") or "getpts") if descriptor in ("polygon", "freehand")
                   else "getpts")
+        self._others_mask = None                  # (the other ROIs' pixels are found for this tool's ROI)
         self._tool = RoiTool("surface polygon" if on_surface else descriptor, sgn, method=method)
         if descriptor == "brush" and self._brush_radius:
             self._tool.radius = self._brush_radius
@@ -2252,6 +2263,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._show_tool_hint()
         self._tool_fill()
 
+    def _status_changed(self, text):
+        """The status bar's message changed: when a timed one ended while an ROI tool is at work,
+        the tool's hint is shown again."""
+        if not text and self._tool is not None:
+            self._tool_hint = None
+            self._show_tool_hint()
+
     def _show_tool_hint(self):
         """The status bar says the ROI tool's clicks and keys -- again when they change (a
         polygon's outline closed: roi/tools.py ``RoiTool.hint``). Point picking shows its own
@@ -2263,6 +2281,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if text != self._tool_hint:
             self._tool_hint = text
             self.statusBar().showMessage(text)
+            self.statusBar().setToolTip(text)     # (the bar shows the hint's beginning: all of it by pointing at it)
 
     def _tool_scale(self):
         """The corners of a polygon or line on the 2-D image can be taken hold of: the tool
@@ -2303,7 +2322,7 @@ class MainWindow(QtWidgets.QMainWindow):
         elif kind == "release":
             t.release(x, y)
         elif kind == "double":                    # (the right button's second press is a right press)
-            t.double_click(x, y) if button == 1 else t.press(x, y, button, alt, shift)
+            t.double_click(x, y, alt, shift) if button == 1 else t.press(x, y, button, alt, shift)
         elif kind == "leave":
             t.leave()
         self._tool_update()
@@ -2332,6 +2351,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if t.held_vertex is not None:
             if t.hover is not None:
                 t.press_vertex(t.hover)
+            else:
+                self.show_message("The point is put down on the surface: move the pointer onto it", 5000)
             return
         v = t.vertices
         if not v or t.hover is None:
@@ -2396,7 +2417,8 @@ class MainWindow(QtWidgets.QMainWindow):
         t = self._tool
         iv = self.imageView
         picking = self._picking is not None and t is self._picking["tool"]
-        counts = t is not None and not picking and t.descriptor not in ("surface polygon", "contiguous")
+        counts = (t is not None and not picking and t.descriptor not in ("surface polygon", "contiguous")
+                  and iv.can_zoom())              # (a 2-D image is on screen)
         pending = t.pending() if counts else None
         around = counts and self._keep_out and bool(t.sgn)       # (taking voxels out is not held back)
         key = (counts, None if t is None else t.descriptor,
@@ -2430,10 +2452,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 label.show()
 
     def _fill_color(self):
-        """The current ROI's colour (viewGet roiColorRGB; white if there is none)."""
+        """The colour the current ROI is drawn in (render/rois.py roi_display): the
+        selectedROIColor preference -- white unless it is set --, or the ROI's own colour when
+        that preference is 'none'. (A new ROI's own colour is black: a tint that only darkens
+        does not show on a dark image.)"""
+        from ..core.mlrutil import color2rgb
+        from ..core.prefs import get_pref
         from ..core.view import view_get
         try:
-            rgb = np.asarray(view_get(self.v, "roiColorRGB"), dtype=float).ravel()[:3]
+            color = get_pref("selectedROIColor")
+            if isinstance(color, str) and color == "none":
+                color = view_get(self.v, "roiColorRGB")
+            elif is_empty(color):
+                color = [1.0, 1.0, 1.0]
+            rgb = np.asarray(color2rgb(color), dtype=float).ravel()[:3]
             if rgb.size == 3 and np.all(np.isfinite(rgb)):
                 return tuple(float(c) for c in np.clip(rgb, 0, 1))
         except Exception:  # noqa: BLE001   (no ROI, a colour that is none)
@@ -2441,7 +2473,10 @@ class MainWindow(QtWidgets.QMainWindow):
         return (1.0, 1.0, 1.0)
 
     def _toggle_fill(self):
-        """F while an ROI tool is active: the tint of the pixels it would take, off and on."""
+        """F while an ROI tool is active: the tint of the pixels it would take, off and on (not
+        with a tool that shows none: picking points, 'contiguous', a surface)."""
+        if self._fill_count is None:
+            return
         self._fill_on = not self._fill_on
         self._tool_fill()
 
@@ -2488,7 +2523,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _end_tool(self):
         self._tool = None
+        self._tool_hint = None
+        self.statusBar().setToolTip("")
         self._surf_paths = None
+        self._others_mask = None                  # (the next tool's ROI may be a new one: Create makes it without a redraw)
         self.imageView.set_tool_active(False)
         self._tool_fill()                         # (no tool: the tint and its number go)
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)   # (a corner's hand: gone with the tool)

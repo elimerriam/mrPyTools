@@ -57,8 +57,10 @@ the pointer goes with the button held -- ``move`` with ``down=True`` -- or is re
   lets all its corners go.
 * The arrow keys (``nudge``; ``key('left')`` ..., ``key('shift+left')`` ... for ten) move the
   corner that is held or under the pointer by a screen pixel -- and go on moving that corner,
-  though it leaves the pointer, until the pointer moves --, else the whole outline, drawn or
-  closed; inside ``tool.bounds``.
+  though it leaves the pointer, until the pointer moves, a button is pressed or another key
+  comes (Backspace removes that corner) --, else the whole outline, drawn or closed; inside
+  ``tool.bounds``. An arrow key that cannot move a held corner (it is at the bounds) leaves
+  its click a click.
 * Backspace/Delete removes the corner that is dragged, else the one under the pointer -- the
   last one if that is in reach too (getpts' Backspace, also where a line came back to a point)
   --, else, while the outline is drawn, the last one (getpts). A click still held is done first.
@@ -79,7 +81,9 @@ the pointer goes with the button held -- ``move`` with ``down=True`` -- or is re
     (getptsNoDoubleClick.m:263-265).
 
 * The double click. A click that places a corner and a press on it at once -- to move the corner
-  just placed -- reach the program as a double click. So the second press of a double click
+  just placed -- reach the program as a double click. (So do two drags in quick succession: on
+  a closed outline the double click that follows an edit -- a drag, an arrow key -- is a press.)
+  So the second press of a double click
   takes hold of the corner under it, and getpts' double click ends the selection at the release,
   unless the corner was dragged (then it only moved); with no corner under the second press it
   ends at the press. A line's double click always ends the selection (getpts). A polygon's ends
@@ -93,14 +97,19 @@ whenever the pointer has gone TRACE_PX on (every move, without a ``scale``) -- k
 ``tool.bounds`` --; the release ends it, and the trace becomes a polygon: its points thinned so
 that the outline stays within SIMPLIFY_PX of the trace (:func:`simplify`), closed, and from then
 on the tool is the polygon tool with a closed outline -- corners and edges to be dragged, the
-whole to be moved, Return to accept (``method`` as for polygons). A click, or a trace that
-encloses nothing, leaves the tool waiting for a trace; Escape during a trace drops the trace.
+whole to be moved, Return to accept (``method`` as for polygons) -- until Backspace has taken
+its last corner: then it waits for a trace again. A click, or a trace that encloses nothing
+(fewer than three points left, or -- a stroke out and back -- no area to speak of), leaves the
+tool waiting for a trace; Escape during a trace drops the trace. (A trace that ends within
+TRACE_PX of its start has one corner there: the trace's last point.)
 ``tool.outline`` says which outline a tool edits: 'polygon' or 'line', for a freehand tool
 'polygon' once its trace has ended, None before -- and for every other tool.
 
 Brush (the port's). Each press-drag-release paints a stroke: the pixels whose centres lie within
 ``tool.radius`` (image pixels; ``key('[')`` and ``key(']')`` step it through BRUSH_RADII) of the
 pointer's path, inside ``tool.bounds``; with Alt/Command held at the press the stroke unpaints.
+(The smallest radius takes the pixel under the pointer and, more often than not, a neighbour:
+'single voxels' is the tool for one voxel.) A stroke that changes nothing is none.
 Backspace takes back the last stroke, Escape during a stroke drops it and otherwise cancels,
 Enter or a right-click ends: the result is the pixels painted, as ``selected`` -- what 'single
 voxels' gives ``draw_roi``. With ROI > Subtract > Brush the tool is the eraser of the ROI.
@@ -425,13 +434,18 @@ class RoiTool:
         outline keeps its shape; one that reaches beyond the bounds one way is brought in, one
         larger than them is not moved that way)."""
         b = self.bounds
-        if b is not None and pts:
-            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
-            for lo, hi, axis in ((b[0] - min(xs), b[2] - max(xs), 0), (b[1] - min(ys), b[3] - max(ys), 1)):
-                d = (dx, dy)[axis]
-                d = min(max(d, lo), hi) if lo <= hi else 0.0
-                dx, dy = (d, dy) if axis == 0 else (dx, d)
-        return [(q[0] + dx, q[1] + dy) for q in pts]
+        if b is None or not pts:
+            return [(q[0] + dx, q[1] + dy) for q in pts]
+        fits = [False, False]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        for lo, hi, axis in ((b[0] - min(xs), b[2] - max(xs), 0), (b[1] - min(ys), b[3] - max(ys), 1)):
+            d = (dx, dy)[axis]
+            d = min(max(d, lo), hi) if lo <= hi else 0.0
+            fits[axis] = lo <= hi
+            dx, dy = (d, dy) if axis == 0 else (dx, d)
+        # (m + (b - m) may be the next number after b: where the outline fits, each corner is kept inside)
+        return [(min(max(q[0] + dx, b[0]), b[2]) if fits[0] else q[0] + dx,
+                 min(max(q[1] + dy, b[1]), b[3]) if fits[1] else q[1] + dy) for q in pts]
 
     def _snapshot(self):
         """The corners as they are, for Escape while a press holds something."""
@@ -545,8 +559,9 @@ class RoiTool:
             return last
         return hit[1]
 
-    def _remove_corner(self):
-        """Backspace / Delete (module docstring, "Editing")."""
+    def _remove_corner(self, nudged=None):
+        """Backspace / Delete (module docstring, "Editing"). ``nudged``: the corner the arrow keys
+        were moving (it is shown as the one under the pointer, though it may have left it)."""
         if self.moving:                                 # (the whole outline is held: no corner is meant)
             return
         g, self._drag = self._drag, None
@@ -558,7 +573,7 @@ class RoiTool:
                 self._drag = g
                 self._let_go()                          # a click still held: done first, as its release does
         if k is None:
-            k = self._under_pointer()
+            k = nudged if nudged is not None else self._under_pointer()
             if k == 0 and self._closed and self._last == ("close", 0):
                 k = None                                # on the first corner, right after the click that
         if k is not None:                               # closed the outline: that click is undone
@@ -569,6 +584,8 @@ class RoiTool:
             del self._pts[-1]                           # getpts: the last one
         if len(self._pts) < 3:
             self._closed = False
+        if not self._pts and self.descriptor == "freehand":
+            self._kind = None                           # (its outline is gone: the next press traces again)
         self._last = None
         self._update_hot()
 
@@ -578,6 +595,8 @@ class RoiTool:
         of what a press holds (its release was not seen); True, or None (not known), and a held
         corner follows the pointer."""
         x, y = float(x), float(y)
+        if self._no_place(x, y):
+            return
         if (x, y) != self._cursor:
             self._nudged = None                         # (the arrow keys' corner: until the pointer moves)
         self._cursor = (x, y)
@@ -624,7 +643,10 @@ class RoiTool:
             pts = pts[:-1]                              # (the trace came back to its start: one corner there)
         xs, ys = [q[0] for q in trace], [q[1] for q in trace]
         extent = self._px((min(xs), min(ys)), (max(xs), max(ys)))
-        if len(pts) < 3 or extent < (CLICK_PX if scale else _DRAG_MIN):
+        sx, sy = scale or (1.0, 1.0)                    # what the outline encloses, in screen pixels squared: a
+        area = 0.5 * abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) * sx * sy
+        if (len(pts) < 3 or extent < (CLICK_PX if scale else _DRAG_MIN)      # stroke out and back along one line
+                or area <= extent * (SIMPLIFY_PX if scale else 0.0) / 2):   # encloses nothing, whatever its corners
             return
         self._pts, self._closed, self._kind = pts, True, "polygon"
         self._last = ("edit", None)
@@ -654,10 +676,15 @@ class RoiTool:
         self._painted = None
 
     def _end_stroke(self):
+        """The stroke under way is done: kept if it changed what is painted (Backspace takes back
+        a stroke that can be seen)."""
         g, self._stroke = self._stroke, None
-        if g is not None and g[1]:
-            self._strokes.append((g[0], g[1]))
         self._painted = None
+        if g is not None and g[1]:
+            before = set(self._selection())
+            if (g[1] - before) if g[0] > 0 else (g[1] & before):
+                self._strokes.append((g[0], g[1]))
+                self._painted = None
 
     def _selection(self) -> list:
         """The pixels painted, [(x, y)] sorted: every stroke's in turn added or (unpainting) taken
@@ -676,10 +703,16 @@ class RoiTool:
         self._cursor = None
         self._hot = None
 
+    def _no_place(self, x, y) -> bool:
+        """(x, y) is no place (not finite), for the freehand and brush tools: the event is dropped."""
+        return self.descriptor in ("freehand", "brush") and not (np.isfinite(x) and np.isfinite(y))
+
     def press(self, x, y, button: int = 1, alt: bool = False, shift: bool = False):
         if self.finished:
             return
         x, y = float(x), float(y)
+        if self._no_place(x, y):
+            return
         self._cursor = (x, y)
         self._press_pos = (x, y)
         self._nudged = None
@@ -764,6 +797,8 @@ class RoiTool:
         if self.finished:
             return
         x, y = float(x), float(y)
+        if self._no_place(x, y):
+            x, y = self._cursor or (0.0, 0.0)           # (the button is up all the same: where the pointer was)
         if self._trace is not None:
             self._cursor = (x, y)
             self._end_trace(x, y)
@@ -787,14 +822,14 @@ class RoiTool:
                 np.hypot(x - p0[0], y - p0[1]) > _DRAG_MIN:
             self._finish(region=[p0, (x, y)])
 
-    def double_click(self, x, y):
+    def double_click(self, x, y, alt: bool = False, shift: bool = False):
         """The second press of a double click (Qt sends it in place of a press; the first click
         came as a ``press`` and a ``release``). Module docstring, "The double click"."""
         if self.finished:
             return
         if self._kind is None:
             if self.descriptor in ("freehand", "brush"):    # their second press is a press: a trace, a stroke
-                self.press(x, y)
+                self.press(x, y, alt=alt, shift=shift)      # (with its keys: Alt unpaints)
             return
         x, y = float(x), float(y)
         self._nudged = None
@@ -815,6 +850,9 @@ class RoiTool:
         final = (self._kind == "line" or did in (None, "append", "close")
                  or last == ("corner", len(self._pts) - 1))
         ends = False
+        if self._closed and did == "edit":              # after a drag (a corner's, the whole outline's) or an
+            self._press_outline(x, y, 1, False)         # arrow key it is two clicks: this one a press
+            return
         if self._closed and did != "close":             # a closed outline: accepted away from it
             if self._away(x, y):
                 self._finish(points=list(self._pts))
@@ -847,14 +885,15 @@ class RoiTool:
             if g["k"] is None:                          # an edge held: the arrows take its corner out
                 g["k"] = g["edge"] + 1
                 self._pts.insert(g["k"], g["q"])
-            g["moved"] = True                           # (no click any more: the corner was moved)
             k = g["k"]
             q = self._pts[k]
             self._pts[k] = self._inside(q[0] + ux, q[1] + uy)
             g["off"] = (g["off"][0] + self._pts[k][0] - q[0], g["off"][1] + self._pts[k][1] - q[1])
+            if self._pts != before:
+                g["moved"] = True                       # (no click any more: the corner was moved)
         elif g is not None:                             # the whole outline held: from where it now is
-            g["moved"] = True
             now = self._shifted(self._pts, ux, uy)
+            g["moved"] = g["moved"] or now != self._pts
             shift = (now[0][0] - self._pts[0][0], now[0][1] - self._pts[0][1])
             g["whole"] = [(q[0] + shift[0], q[1] + shift[1]) for q in g["whole"]]
             self._pts = now
@@ -878,12 +917,12 @@ class RoiTool:
         n = name.lower()
         if self.finished:
             return
-        if n.split("+")[-1] in self.ARROWS:
+        if n in self.ARROWS or (n.startswith("shift+") and n[6:] in self.ARROWS):
             dx, dy = self.ARROWS[n.split("+")[-1]]
             step = 10 if n.startswith("shift+") else 1
             self.nudge(dx * step, dy * step)
             return
-        self._nudged = None
+        nudged, self._nudged = self._nudged, None
         if n == "escape":
             if self._drag is not None:                  # the press that holds something is undone
                 (self._pts, self._closed, self._last), self._drag = self._drag["undo"], None
@@ -913,7 +952,7 @@ class RoiTool:
                 self._finish(selected=list(self._selection()))
         elif n in ("backspace", "delete"):
             if self._kind is not None and self._pts:
-                self._remove_corner()
+                self._remove_corner(nudged if isinstance(nudged, int) else None)
             elif self.descriptor == "surface polygon" and self._verts:
                 if self._held is not None:              # the vertex carried, else the last one
                     del self._verts[self._held[0]]

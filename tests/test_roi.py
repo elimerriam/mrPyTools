@@ -535,3 +535,41 @@ def test_held_by_other_rois_judges_rounded_base_voxels(rv):
     # no base image: no mask
     view_set(v, "cursliceBaseCoords", None)
     assert draw.other_rois_mask(v) is None
+
+
+def test_keep_out_holds_on_the_rois_own_grid(rv):
+    """ROIs that are not on the base's grid: the base's voxels are 2 x 2 x 3 mm, the ROIs' 3 mm,
+    shifted by a millimetre. Leaving out the base voxels that show another ROI is not enough then
+    -- two base voxels go into one ROI voxel --; with keep_out no voxel of the ROIs' own grid is
+    in both, whatever the pair of rectangles (without it, some are)."""
+    v = rv
+    grid = np.array([[3.0, 0, 0, 1], [0, 3.0, 0, 0], [0, 0, 3.0, 0], [0, 0, 0, 1]])
+    view_set(v, "showROIs", "all")
+    rects = [[(c1, r1), (c2, r2)] for c1 in (1, 2, 3) for c2 in (c1 + 1, 5) for r1 in (1, 2) for r2 in (r1 + 1, 4)]
+    shared = {True: 0, False: 0}
+    for keep_out in (False, True):
+        for k, first in enumerate(rects):
+            second = rects[(3 * k + 5) % len(rects)]
+            a = ops.new_roi(v, name=f"A{k}{keep_out}", xform=grid, voxel_size=[3.0, 3.0, 3.0])
+            draw.draw_roi(v, "rectangle", 1, region=first)
+            b = ops.new_roi(v, name=f"B{k}{keep_out}", xform=grid, voxel_size=[3.0, 3.0, 3.0])
+            draw.draw_roi(v, "rectangle", 1, region=second, keep_out=keep_out)
+            both = vox(v, a) & vox(v, b)
+            shared[keep_out] += bool(both)
+            assert vox(v, a) and not (keep_out and both), (first, second, both)
+            for roi in (b, a):                                      # (the next pair starts with none shown)
+                view_set(v, "currentROI", roi)
+                draw.draw_roi(v, "rectangle", 0, region=[(1, 1), (5, 4)])
+    assert shared[True] == 0 and shared[False] > 3
+    # what is kept out: the other ROI's voxels on the current ROI's grid
+    a = ops.new_roi(v, name="A", xform=grid, voxel_size=[3.0, 3.0, 3.0])
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 3)])
+    b = ops.new_roi(v, name="B", xform=grid, voxel_size=[3.0, 3.0, 3.0])
+    theirs = draw.other_rois_coords(v)                              # (every other ROI shown: A, and what the
+    others = set().union(*(vox(v, r) for r in range(1, b)))         #  pairs above left behind)
+    assert theirs.shape[0] == 3 and {tuple(int(x) for x in col) for col in theirs.T} == others >= vox(v, a) != set()
+    view_set(v, "showROIs", "selected")
+    assert draw.other_rois_coords(v) is None
+    view_set(v, "showROIs", "all")
+    view_set(v, "currentROI", np.array([[float(a), float(b)]]))     # (several current ROIs: none to draw on)
+    assert draw.other_rois_coords(v) is None

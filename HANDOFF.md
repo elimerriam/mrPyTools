@@ -351,13 +351,15 @@ writes, the real sessions only with `--read-only`):
 (made by the main session: (d1) a drag from inside a *closed* outline moves it -- while the
 outline is drawn a press inside it still adds a corner; (d2) the arrow keys move by one screen
 pixel, ten with Shift, and are the tool's from the outline's first corner on (View > Arrow Keys
-has them otherwise); (d3) the tint: the ROI's colour at 35 %, only what Return would apply (not
-the rubber band), F to hide it, the count in a label at the status bar's right end; (d4)
+has them otherwise; not while a text field has the keyboard); (d3) the tint: the colour the
+current ROI is drawn in (white unless the selectedROIColor preference says otherwise) at 35 %,
+only what Return would apply (not the rubber band), F to hide it, the count in a label at the
+status bar's right end; (d4)
 Freehand: a point every 2 screen pixels, thinned to within 1.5 pixels, then a polygon like any
 other; (d5) Brush: radii 0.71 to 24 image pixels, 1.5 at first, the size kept from one brush to
 the next, Alt / Command unpaints, a right-click or Enter applies; (d6) Draw Around Other ROIs:
 off when the window opens, not saved, only the ROIs *shown* count, subtracting is not held
-back; (d7) **on surfaces a point is moved with M and a click, not dragged** (a true drag needs
+back, no voxel shared on the ROI's own grid; (d7) **on surfaces a point is moved with M and a click, not dragged** (a true drag needs
 a press / drag / release protocol in the scene framework: notes/06); (d8) where the items are:
 Freehand and Brush after MATLAB's tools in Create / Add / Subtract, Draw Around Other ROIs
 after Undo); **session 22's zoom and pan** (made by the main session: (z1) the wheel zooms and a trackpad's or Magic Mouse's scroll moves the
@@ -525,7 +527,15 @@ manifest).
    polygon; corners snapping to another ROI's outline; a polygon interpolated between two
    slices; more than one level of Undo (MATLAB's is one); a scroll that steps through the
    slices while the image is fitted; the zoom for the multi-axis panels (gui/viewport.py is
-   ready for it). Left from the session's reviews, small: the 5-pixel drag threshold on a
+   ready for it). **Known limits of what was built** (the reviews of the drawing features,
+   notes/handoff_history.md): the brush keeps its strokes as sets of pixels and sorts them at
+   every move -- fine up to some ten thousand painted pixels, sluggish beyond (about 0.1 s a
+   move at 100 000 in the sandbox): a mask kept by the tool is the remedy; `RoiTool` is one
+   class for eight tools (17 state fields, each tool uses a few): small tool classes behind
+   the same constructor are due with the next tool; the status bar shows about the first 140
+   characters of a hint (the whole is its tooltip): the hints want shortening by someone who
+   has watched them in use; Return, Enter and Esc typed in a text field act on the tool (not
+   new). Left from the session's reviews, small: the 5-pixel drag threshold on a
    trackpad is a guess (Qt's own is 10; his feel decides); a corner clicked in the margin beside
    the image jumps to its border when first dragged; getpts' shift-click on a corner applies
    the polygon (drawing programs use shift-drag); `double_click(None, None)` raises where the
