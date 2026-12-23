@@ -46,8 +46,10 @@ held-out runs with the fold's parameters and HRF. Per voxel and fold:
 stimulus type and direction group -- from its stimfile where it says it (mglRetinotopy's
 ``stimulus.stimulusType``: 1 wedges, 2 rings, 3 bars, 4 barsTask, 5 barsFix; for wedges and rings
 ``stimulus.direction``, +1 or -1; for bars the directions its trials swept, the task's barAngle
-values without the blanks, -1), else from the stimulus images (the frame count: runs of one
-protocol have one length; runs with equal image sequences always share a label), labels given by
+values without the blanks, -1, and the bar width where the stimfile records stimulus.barWidth:
+runs of bars of different widths get different labels), else from the stimulus images (the frame
+count: runs of one protocol have one length; runs with equal image sequences always share a
+label), labels given by
 the caller taking precedence. The folds spread each label's runs over the folds as evenly as
 possible, and within that each stimulus type's, so that every training set holds every label
 wherever the label has two runs or more (a label with one run is missing from exactly one
@@ -403,7 +405,10 @@ def stimfile_label(stimfile, *, disp=None):
     and rings: their ``stimulus.direction``, '+1' or '-1'; bars: the directions their trials
     swept -- the task's barAngle values (getTaskParameters' per-trial values, else the task's
     parameter) without the blanks (-1), sorted, comma-separated), ``sequence`` (bars: the trials'
-    barAngles in order, blanks included), ``key`` ('wedges(+1)', 'bars(0,45,90)') and
+    barAngles in order, blanks included), ``barWidth`` (bars: ``stimulus.barWidth`` in degrees,
+    None where the stimfile has none), ``key`` ('wedges(+1)', 'bars(0,45,90)', and with a bar
+    width 'bars(0,45,90; width 1.25)': runs of bars of different widths are different stimuli, so
+    that stratified folds spread each width) and
     ``stimfile`` (its file name). ``stimfile``: a path, or a loaded stimfile (a struct with
     myscreen, task, stimulus: viewGet 'stimfile''s). The task is the stimfile's task made by one of
     stimulus.PRF_TASK_NAMES (mglRetinotopy and its relatives), as pRFFit's checkStimfile finds it;
@@ -459,10 +464,15 @@ def stimfile_label(stimfile, *, disp=None):
         angles = sorted({float(a) for a in seq if a >= 0})
         out["directions"] = _directions_text(angles)
         out["sequence"] = [float(a) for a in seq]
+        width = _num(stimulus.get("barWidth") if hasattr(stimulus, "get") else None)
+        out["barWidth"] = float(width) if width is not None and math.isfinite(width) else None
     else:
         direction = _num(stimulus.get("direction"), 1.0)
         out["directions"] = "%+d" % int(direction)
-    out["key"] = "%s(%s)" % (kind, out["directions"])
+    if out.get("barWidth") is not None:
+        out["key"] = "%s(%s; width %g)" % (kind, out["directions"], out["barWidth"])
+    else:
+        out["key"] = "%s(%s)" % (kind, out["directions"])
     return out
 
 

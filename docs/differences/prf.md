@@ -828,7 +828,11 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   could be four folds of one run or one fold of four -- kept in params.pRFFit.crossvalFolds as a k
   x m matrix, NaN after a fold's runs, which MATLAB's dialogs show), stratified by each run's
   label (mglRetinotopy's stimulus type and directions from its stimfile, else the images' frame
-  count: every training set holds every stimulus type with two runs or more). Each fold fits every
+  count: every training set holds every stimulus type with two runs or more). A bar run's label
+  also carries its bar width where the stimfile records one (stimulus.barWidth: 'bars(0,90;
+  width 1.25)'), so runs of bars of different widths are different labels and the default folds
+  spread each width over the folds (explicit folds -- the crossvalFolds row -- can hold out a
+  whole width per fold instead). Each fold fits every
   voxel on its training runs -- their prefit, the fit, with the GLMsingle library the HRF chosen
   there, with the nested start the Gaussian's fold fit first (its prefit let go before the model's
   is computed: one prefit in memory at a time) -- and predicts the runs it holds out with the

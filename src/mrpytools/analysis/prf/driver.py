@@ -65,9 +65,9 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   cross-validated analysis follow its plan. prepare refuses, before anything is computed, a scan
   that is not a concatenation of at least 2 runs, more folds than runs, explicit folds that are
   no partition of the runs, and crossval with prefitOnly or betaEachScan; it reads each run's
-  label (crossval.scan_run_labels: mglRetinotopy's stimulus type and directions from the
-  stimfiles, else the images' frame counts), makes the folds (crossval.stratified_folds: every
-  training set holds every stimulus type) and says the plan and each fold's prefit memory
+  label (crossval.scan_run_labels: mglRetinotopy's stimulus type and directions -- and a bar
+  run's bar width -- from the stimfiles, else the images' frame counts), makes the folds
+  (crossval.stratified_folds: every training set holds every stimulus type) and says the plan and each fold's prefit memory
   (crossval.memory_report) before the run (:func:`_cv_notes`, :data:`CV_NOTE`). compute fits each
   scan fold by fold (:func:`_cross_validate_scan`): with crossvalFullFit first the fit of all runs
   -- exactly an ordinary run's: numbers, messages, d, overlays --, then per fold its training

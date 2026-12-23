@@ -2,9 +2,9 @@
 (notes/08_prf_model_comparison.md; the user's decisions of 2026-12-04; the review fixes of
 2026-12-04):
 
-1. run labels -- from stimfiles (mglRetinotopy's stimulus type and directions: synthetic
-   stimfile structs, and his session's stimfiles when it is connected), the image fallback,
-   explicit labels first;
+1. run labels -- from stimfiles (mglRetinotopy's stimulus type and directions, a bar run's
+   width: synthetic stimfile structs, and his session's stimfiles when it is connected), the
+   image fallback, explicit labels first;
 2. stratified folds -- his 4 + 4 layout (the folds {1, 5}, {2, 6}, {3, 7}, {4, 8}; at k = 2
    {1, 3, 5, 7}, {2, 4, 6, 8}), 12 and 16 bar runs in 4 direction groups with 2 ring and 2 wedge
    runs, type-level balance (the review's k = 2 / 3 / 4 layouts whose wedge or ring runs the
@@ -303,6 +303,52 @@ def test_stimfile_labels():
     assert CV.stimfile_label("/nonexistent/stimfile.mat") is None
 
 
+def test_stimfile_label_carries_a_bar_runs_width():
+    """A bar run whose stimfile records stimulus.barWidth: the width is in the label's key and
+    its own field -- runs of bars of different widths are different labels --; without it, and
+    for wedges and rings whatever their stimulus struct holds, the label is as before."""
+    angles = [-1, 135, 90, -1, 180, 225, 0, 270, 45, 315]
+    plain = CV.stimfile_label(stimfile_struct(3, 1, angles))
+    assert plain["key"] == "bars(0,45,90,135,180,225,270,315)" and plain["barWidth"] is None
+    keys = []
+    for width, text in ((1.25, "1.25"), (0.625, "0.625"), (2.5, "2.5"), (2.0, "2")):
+        s = stimfile_struct(3, 1, angles)
+        s.stimulus.barWidth = width
+        b = CV.stimfile_label(s)
+        assert b["key"] == "bars(0,45,90,135,180,225,270,315; width %s)" % text
+        assert b["barWidth"] == width and isinstance(b["barWidth"], float)
+        assert b["type"] == "bars" and b["directions"] == plain["directions"]
+        assert b["sequence"] == plain["sequence"]
+        assert CV.label_type(b["key"]) == "bars"
+        keys.append(b["key"])
+    assert len(set(keys)) == 4
+    s = stimfile_struct(4, 1, [0, 180])
+    s.stimulus.barWidth = np.array([[1.25]])                       # (as a MAT file may give it)
+    assert CV.stimfile_label(s)["key"] == "barsTask(0,180; width 1.25)"
+    # a width that is no number: as without one
+    for none in (float("nan"), np.zeros((0, 0))):
+        s = stimfile_struct(3, 1, angles)
+        s.stimulus.barWidth = none
+        b = CV.stimfile_label(s)
+        assert b["key"] == plain["key"] and b["barWidth"] is None
+    # wedges and rings: unchanged, also where the stimulus struct holds a barWidth
+    for stype, key in ((1, "wedges(+1)"), (2, "rings(+1)")):
+        s = stimfile_struct(stype, 1)
+        s.stimulus.barWidth = 1.25
+        w = CV.stimfile_label(s)
+        assert w["key"] == key and w.get("barWidth") is None
+    # through run_labels: the labels of runs of three widths differ, their type is one
+    files = []
+    for width in (0.625, 1.25, 2.5, 0.625):
+        s = stimfile_struct(3, 1, angles)
+        s.stimulus.barWidth = width
+        files.append(s)
+    labs = CV.run_labels(4, stimfiles=files)
+    assert [lab["barWidth"] for lab in labs] == [0.625, 1.25, 2.5, 0.625]
+    assert labs[0]["key"] == labs[3]["key"] and len({lab["key"] for lab in labs}) == 3
+    assert {lab["type"] for lab in labs} == {"bars"}
+
+
 def test_image_fallback_and_explicit_labels():
     stim, _ci, _labels = experiment()
     got = CV.image_labels(stim)
@@ -327,8 +373,9 @@ def test_image_fallback_and_explicit_labels():
 
 def test_his_session_labels(prf_session_dir):
     """His Concatenation 1 (Raw 1-8): the stimfiles say wedges +1/-1, rings +1/-1 and four bar
-    runs sweeping 0-315 degrees in 45-degree steps (each with two blanks, in its own order); the
-    folds hold out one wedge/ring run and one bar run each. Read only."""
+    runs sweeping 0-315 degrees in 45-degree steps (each with two blanks, in its own order), all
+    of one bar width, which their stimfiles record and the labels carry; the folds hold out one
+    wedge/ring run and one bar run each. Read only."""
     from mrpytools.core.mlr import close_session, mlr, open_session
     from mrpytools.core.view import new_view, view_get
     old = mlr.read_only
@@ -343,9 +390,10 @@ def test_his_session_labels(prf_session_dir):
     finally:
         close_session()
         mlr.read_only = old
-    bars = "bars(0,45,90,135,180,225,270,315)"
+    bars = "bars(0,45,90,135,180,225,270,315; width 3)"
     assert [lab["key"] for lab in labs] == ["wedges(+1)", "wedges(-1)", "rings(+1)",
                                            "rings(-1)"] + [bars] * 4
+    assert [lab.get("barWidth") for lab in labs] == [None] * 4 + [3.0] * 4
     assert all(lab["source"] == "stimfile" for lab in labs)
     # the stimfiles of Raw 1-8 as the session's mrSession.mat links them (<date>_stim04.mat, ...)
     from _example_data import linked_stimfile
@@ -390,6 +438,34 @@ def test_folds_his_layout():
     f = CV.stratified_folds(mixed, 4)["folds"]
     for fold in f:
         assert sorted(mixed[r - 1][:4] for r in fold) in (["bars", "wedg"], ["bars", "ring"])
+
+
+def test_folds_spread_bar_widths():
+    """12 bar runs of three widths, four runs each, interleaved: the labels carry the widths
+    (stimfile_label), so each of 4 stratified folds holds out one run of every width, and every
+    width is in every training set."""
+    widths = [0.625, 1.25, 2.5, 0.625, 2.5, 0.625, 1.25, 2.5, 0.625, 1.25, 2.5, 1.25]
+    labels = ["bars(0,45,90,135,180,225,270,315; width %g)" % w for w in widths]
+    split = CV.stratified_folds(labels, 4)
+    assert split["k"] == 4 and sorted(r for f in split["folds"] for r in f) == list(range(1, 13))
+    for fold in split["folds"]:
+        assert sorted(widths[r - 1] for r in fold) == [0.625, 1.25, 2.5]
+    rep = split["report"]
+    assert rep["balanced"] and len(rep["groups"]) == 3
+    assert all(g["perFold"] == [1, 1, 1, 1] and g["missingFromTraining"] == []
+               for g in rep["groups"].values())
+    assert rep["types"]["bars"]["perFold"] == [3, 3, 3, 3]
+    # the same from run_labels dicts (key and type), and deterministic
+    dicts = [{"run": i, "type": "bars", "key": lab} for i, lab in enumerate(labels, 1)]
+    assert CV.stratified_folds(dicts, 4)["folds"] == split["folds"]
+    # without the widths in the labels (one label): folds by run number, which do not spread them
+    plain = CV.stratified_folds(["bars(0,45,90,135,180,225,270,315)"] * 12, 4)["folds"]
+    assert plain == [[1, 5, 9], [2, 6, 10], [3, 7, 11], [4, 8, 12]]
+    assert any(len({widths[r - 1] for r in fold}) < 3 for fold in plain)
+    # three folds: still as even as possible -- one or two runs of each width per fold
+    for fold in CV.stratified_folds(labels, 3)["folds"]:
+        counts = [sum(1 for r in fold if widths[r - 1] == w) for w in (0.625, 1.25, 2.5)]
+        assert len(fold) == 4 and set(counts) <= {1, 2}
 
 
 @pytest.mark.parametrize("n_bars", [12, 16])
