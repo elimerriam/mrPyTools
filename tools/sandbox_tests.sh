@@ -14,15 +14,16 @@
 #   tools/sandbox_tests.sh s-z             ... test_[s-z]*.py
 #   tools/sandbox_tests.sh g1 (g2, g3, g4) test_g*.py in four parts: with the GLM_v2 MATLAB
 #                                          references present (2026-11-29) test_[g-g] alone
-#                                          runs past the limit. The twenty parts that fit:
-#                                          a-d al e-f g1 g2 g3 g4 h-m n-p prf1 prf2 prf3 prf4 q-r
-#                                          s-s t-z tut tut6 tut7 tut7f tut8 (a-d leaves out
-#                                          test_align*.py, which is part al: mrAlign's tests,
+#                                          runs past the limit. The parts that fit:
+#                                          a-d al e-f g1 g2 g3 g4 h-m n-p prf1 prf2a prf2b prf3a
+#                                          prf3b prf4 q-r s-s t-z tut tut6 tut7 tut7f tut8 (a-d
+#                                          leaves out test_align*.py, which is part al: mrAlign's
+#                                          tests,
 #                                          2026-12-01; n-p leaves out test_prf*.py, part prf:
 #                                          pRFv2's, 2026-12-02 -- in three parts since
 #                                          2026-12-03: prf1 its reference tests, prf2 the
 #                                          driver-level ones, prf3 the rest; prf4 the
-#                                          model-comparison tests since 2026-12-04; t-z leaves
+#                                          cross-validation tests since 2026-12-04; t-z leaves
 #                                          out test_tutorial*.py since 2026-12-08: tut is
 #                                          test_tutorials.py, tut6 tutorial 6's file, tut7 and
 #                                          tut7f tutorial 7's, tut8 tutorial 8's since 2026-12-20)
@@ -162,33 +163,21 @@ case "${1:-}" in
     # (2026-12-22 prf2 ran past the limit under load: prf2a/prf2b split it)
     prf2a) shift; run "$REPO"/tests/test_prf_driver.py $(ls "$REPO"/tests/test_prf_cv*_app.py) "$@" ;;
     prf2b) shift; run $(ls "$REPO"/tests/test_prf*_app.py | grep -v '/test_prf_cv') "$@" ;;
-    # (prf3 took 157 s on 2026-12-04 with the model-comparison tests: those are part prf4 since;
-    # 2026-12-22 prf3 and prf4 each ran past the limit again: prf3a/prf3b and prf4a/prf4b split
-    # them -- run those four in their place)
+    # (prf3 took 157 s on 2026-12-04 with the model-comparison tests: those were part prf4 since,
+    # until the comparison tools and their tests left mrPyTools on 2026-12-22; that day prf3 ran
+    # past the limit again: prf3a/prf3b split it -- run those two in its place; prf4a is prf4)
     prf3|prf3a|prf3b) part="$1"; shift
          files=$(ls "$REPO"/tests/test_prf*.py | grep -v -e '_reference.py' -e '_afni.py' \
                        -e '_app.py' -e '/test_prf_driver.py' -e '/test_prf_crossval.py' \
-                       -e '/test_prf_divnorm_neural.py' -e '/test_prf_nested_start.py' \
-                       -e '/test_prf_model_comparison_sim_tool.py' \
-                       -e '/test_prf_v1_truths_tool.py' -e '/test_prf_compare_cv_tool.py' \
-                       -e '/test_prf_cv_trio_tool.py')
+                       -e '/test_prf_divnorm_neural.py' -e '/test_prf_nested_start.py')
          case "$part" in
              prf3a) files=$(echo "$files" | head -n 5) ;;
              prf3b) files=$(echo "$files" | tail -n +6) ;;
          esac
          run $files "$@" ;;
-    prf4) shift; run "$REPO"/tests/test_prf_crossval.py "$REPO"/tests/test_prf_divnorm_neural.py \
-                     "$REPO"/tests/test_prf_nested_start.py \
-                     "$REPO"/tests/test_prf_model_comparison_sim_tool.py \
-                     "$REPO"/tests/test_prf_v1_truths_tool.py \
-                     "$REPO"/tests/test_prf_compare_cv_tool.py \
-                     "$REPO"/tests/test_prf_cv_trio_tool.py "$@" ;;
-    prf4a) shift; run "$REPO"/tests/test_prf_crossval.py "$REPO"/tests/test_prf_divnorm_neural.py \
-                      "$REPO"/tests/test_prf_nested_start.py \
-                      "$REPO"/tests/test_prf_model_comparison_sim_tool.py \
-                      "$REPO"/tests/test_prf_v1_truths_tool.py "$@" ;;
-    prf4b) shift; run "$REPO"/tests/test_prf_compare_cv_tool.py \
-                      "$REPO"/tests/test_prf_cv_trio_tool.py "$@" ;;
+    prf4|prf4a) shift; run "$REPO"/tests/test_prf_crossval.py \
+                     "$REPO"/tests/test_prf_divnorm_neural.py \
+                     "$REPO"/tests/test_prf_nested_start.py "$@" ;;
     # (the tutorials' end-to-end tests, tests/test_tutorial*.py, took ~150 s of the ~170 s limit
     # for test_tutorials.py alone when the VM's fsync was slow, 2026-12-08: t-z leaves them out,
     # and they run one file a part -- tut, test_tutorials.py (tutorials 1-5 and the checks of

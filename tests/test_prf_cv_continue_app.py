@@ -440,8 +440,7 @@ def test_one_voxel_through_a_mat_file(own_session):
     assert SG.cv_plan_of(sd) == SG.cv_plan_of(d1)
     back, mem = CV.cv_load(sd), CV.cv_load(d1)
     assert len(back) == 1 and back[0]["linear"] == 3 and back[0]["voxel"] == 0
-    A._same_differences(CV.run_differences(back[0], mem[0]),
-                        CV.run_differences(mem[0], mem[0]))
+    A._same_record(back[0], mem[0])
     assert CV.cv_load(sd.crossValidation)[0]["linear"] is None
     with pytest.raises(ValueError, match="2 linear coordinates for a record of 1 voxels"):
         CV.cv_load(sd.crossValidation, linear_coords=[3, 4])

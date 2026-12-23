@@ -152,7 +152,7 @@ The driver: pRF.m's four overlays (and hrfIndex), d as divNorm's (eight paramete
 names; hrfIndex and hrfLibrary with the library), the worker processes told the rfType with the
 rest of fitTypeParams (it alone names the model); pRFPlot: the voxel's model from the registry
 (pRF_divNormNeural; the r2 of its curve is the stored r2, bit for bit), MATLAB's title with
-rfType divNorm-neural; tools/prf_v1_truths.py fits it as 'divNorm-neural' (nesting the
+rfType divNorm-neural; notes/08's V1 truths were fitted as 'divNorm-neural' (nesting the
 Gaussian).
 
 **pRFv2's divNorm with an HRF that undershoots: a warning.** A run whose model is pRF_divNorm --

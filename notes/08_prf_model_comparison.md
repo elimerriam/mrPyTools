@@ -1,5 +1,11 @@
 # pRF model comparison: a proposal (2026-12-04)
 
+> **Since 2026-12-22** the model-comparison tools and statistics this note describes
+> (tools/prf_compare_cv.py, prf_cv_trio.py, prf_model_comparison_sim.py, prf_v1_truths.py;
+> crossval.py's run_differences, run_means, sign_flip_test and corrected_t_test) live in a
+> separate repository, by the user's decision. This file stays as the record of the decisions
+> behind mrPyTools' cross-validated mode, the rfType 'divNorm-neural' and the option nestedStart.
+
 His request: "propose an approach for doing model comparison to compare the various pRF models
 statistically, given the different numbers of parameters across models. For example, I want to
 compare the CSS model to the divNorm model, both run with the hrf library (using the particular

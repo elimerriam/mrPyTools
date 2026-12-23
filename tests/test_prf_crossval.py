@@ -29,13 +29,7 @@
    CSS beats the linear Gaussian on CSS data; every rfType and both hrfTypes run (smoke);
    exploding held-out predictions flagged ('extreme', 'nonfinite'); combine_folds refuses a fold
    given twice or missing and folds of different plans;
-7. the statistics helpers: run differences (dR2w's and dR2wFold's means are dcvR2; the
-   unweighted mean can differ in sign; other fold plans or data refused), ROI run summaries
-   (mean, median, trimmed; failed / non-finite / flagged voxels left out), the exact sign-flip
-   test (its enumeration against itertools, known p values, non-finite input refused; per block:
-   its enumeration and its floor 2/2^B), the corrected resampled t test (a hand computation; its
-   p -- specfun's t tail -- against closed forms of the t distribution);
-8. the plan: memory per fold (his layout's numbers from the plan, the prefit's size before and
+7. the plan: memory per fold (his layout's numbers from the plan, the prefit's size before and
    after it is computed, release; evaluate the same after release), refusals, the FitPool with
    the fold's static data, pool.FitStatic (2 worker processes).
 
@@ -45,8 +39,6 @@ quickPrefit. Tolerances: bit for bit where the same computation is compared; 1e-
 the hand computations (sums in another order).
 """
 
-import itertools
-import math
 import os
 
 import numpy as np
@@ -264,7 +256,7 @@ def prf_response(plan, stim, ci, runs, params, y, k=None):
 
 def scored(plan, params, y, k=None):
     """combine_folds of every fold's evaluation of ``params`` on the voxel series ``y`` (no fit:
-    cheap scores for the statistics' tests)."""
+    cheap scores)."""
     return CV.combine_folds([f.evaluate(y, params, k) for f in plan.folds])
 
 
@@ -999,10 +991,10 @@ def test_noise_free_true_model_and_a_wrong_one():
     css = CV.cv_voxel(pc, y)
     lin = CV.cv_voxel(pg, y)
     assert css["cvR2"] > 0.995 and css["cvR2"] - lin["cvR2"] > 0.05, (css["cvR2"], lin["cvR2"])
-    d = CV.run_differences(css, lin)
-    assert d["runs"] == list(range(1, 9)) and all(v > 0 for v in d["dR2"])
-    assert d["dcvR2"] == pytest.approx(css["cvR2"] - lin["cvR2"])
-    assert set(d["byType"]) == {"wedges", "rings", "bars"} and min(d["byType"].values()) > 0
+    assert [r["run"] for r in css["runs"]] == [r["run"] for r in lin["runs"]] == list(range(1, 9))
+    assert all(c["R2"] > w["R2"] for c, w in zip(css["runs"], lin["runs"]))
+    assert set(css["byType"]) == set(lin["byType"]) == {"wedges", "rings", "bars"}
+    assert all(css["byType"][t]["cvR2"] > lin["byType"][t]["cvR2"] for t in css["byType"])
 
 
 SMOKE = [(rf, hrf) for rf in M.RF_TYPES for hrf in ("canonical", LIB)
@@ -1038,17 +1030,13 @@ def test_failed_fold_gives_nan():
     assert np.isnan(out["runs"][0]["SSres"]) and np.isfinite(out["runs"][4]["SSres"])
     assert np.isnan(out["runs"][1]["R2"]) and out["runs"][1]["n"] == 28
     assert all(np.isnan(v["cvR2"]) for v in out["byType"].values())
-    d = CV.run_differences(out, CV.cv_voxel(plan, voxel(plan, TRUTH["gaussian"])))
-    assert np.isnan(d["dR2"][1]) and np.isfinite(d["dR2"][4])
-    assert d["failedFolds"] == [2, 3, 4]
 
 
 def test_exploding_prediction_flagged():
     """A held-out run whose prediction explodes (its stimulus driven 100 times harder than any
     training run: the model peaks there at ~100 times its training peak) is flagged 'extreme'
     with its peakRatio, one whose prediction is not finite (a NaN pixel in its stimulus)
-    'nonfinite'; combine_folds lists them, run_differences carries them on, run_means leaves the
-    non-finite voxel out by default and the extreme one only when asked."""
+    'nonfinite'; combine_folds lists them."""
     X, Y = grid()
     stim, ci, labels = experiment()
     y = voxel(plan_for(), TRUTH["gaussian"], noise=0.3, seed=5)
@@ -1076,20 +1064,6 @@ def test_exploding_prediction_flagged():
                                         for f in clean.folds[1:]])
     assert nan_out["nonFiniteRuns"] == [1] and np.isnan(nan_out["cvR2"])
     assert plan_nan.folds[1].evaluate(y, TRUTH["gaussian"])["runs"][0]["flag"] == "nonfinite"
-    # carried on to the statistics: the extreme voxel stays unless asked, the non-finite one goes
-    ok = scored(clean, TRUTH["gaussian"], y)
-    worse = scored(clean, [2.3, -2.6, 1.9], y)
-    diffs = [CV.run_differences(ok, worse),
-             CV.run_differences(out, worse),
-             CV.run_differences(nan_out, worse)]
-    assert diffs[1]["flagged"] == [True] + [False] * 7 and not any(diffs[1]["nonFinite"])
-    assert diffs[2]["nonFinite"] == [True] + [False] * 7
-    m = CV.run_means(diffs)
-    assert m["excluded"] == [2] and m["n"] == [2] * 8 and m["flagged"] == [1] + [0] * 7
-    assert m["values"][0] < -100                    # (the mean: the extreme run dominates)
-    assert CV.run_means(diffs, exclude_flagged=True)["excluded"] == [1, 2]
-    kept = CV.run_means(diffs, exclude_failed=False)
-    assert kept["excluded"] == [] and kept["n"] == [2] + [3] * 7
 
 
 def test_combine_folds_requires_each_run_once():
@@ -1122,307 +1096,7 @@ def test_combine_folds_requires_each_run_once():
 
 
 # ----------------------------------------------------------------------------------------------
-# 7. statistics
-# ----------------------------------------------------------------------------------------------
-def _enumerated_p(v):
-    """The two-sided sign-flip p by plain enumeration (itertools)."""
-    v = np.asarray(v, dtype=float)
-    obs = abs(v.sum())
-    hits = sum(1 for s in itertools.product((1.0, -1.0), repeat=v.size)
-               if abs(np.dot(s, v)) >= obs - 1e-12 * max(1.0, np.abs(v).sum()))
-    return hits / 2 ** v.size
-
-
-def test_sign_flip_test():
-    t = CV.sign_flip_test(np.arange(1.0, 9.0) / 100)        # 8 runs all positive
-    assert t["nPermutations"] == 256 and t["nAsExtreme"] == 2 and t["p"] == 1 / 128
-    assert t["pMin"] == 1 / 128 and t["statistic"] == pytest.approx(0.045)
-    assert CV.sign_flip_test([1.0, 2.0, 3.0])["p"] == 0.25
-    assert CV.sign_flip_test([1.0, -1.0])["p"] == 1.0
-    assert CV.sign_flip_test([0.0, 0.0, 0.0])["p"] == 1.0
-    assert CV.sign_flip_test([3.0, 1.0, 1.0, 1.0])["p"] == 2 / 16
-    assert CV.sign_flip_test([-0.2] * 8)["p"] == 2 / 256     # (ties of equal values: exact)
-    rng = np.random.default_rng(1)
-    for n in (1, 4, 7, 10):
-        for _ in range(4):
-            v = rng.normal(0.02, 0.05, n)
-            t = CV.sign_flip_test(v)
-            assert t["p"] == _enumerated_p(v) and t["n"] == n
-            assert t["p"] * 2 ** n == t["nAsExtreme"]
-    with pytest.raises(ValueError):
-        CV.sign_flip_test([0.1, np.nan])
-    with pytest.raises(ValueError):
-        CV.sign_flip_test(np.ones(CV.MAX_SIGN_FLIP_RUNS + 1))
-    with pytest.raises(ValueError):
-        CV.sign_flip_test([])
-    # non-finite input refused (was p = 0, below the test's own minimum); a sum that overflows too
-    for bad in ([.01, .02, -.01, np.inf, 0, .01, -.02, .03], [0.1, -np.inf],
-                [-0.01, -1e308, -1e308, 0.02], [1e308, 1e308]):
-        with pytest.raises(ValueError):
-            CV.sign_flip_test(bad)
-    # the observed signs and their negation always count: p >= pMin, also for huge and tiny
-    # values side by side
-    for v in ([1e300, 1e-300, -3e299], [1e-300] * 5, rng.normal(0, 1e150, 9)):
-        t = CV.sign_flip_test(v)
-        assert t["nAsExtreme"] >= 2 and t["p"] >= t["pMin"]
-
-
-def _enumerated_block_p(v, blocks):
-    """The two-sided sign-flip p with the signs flipped per block, by plain enumeration."""
-    v = np.asarray(v, dtype=float)
-    labels = list(dict.fromkeys(blocks))
-    obs = abs(v.sum())
-    hits = 0
-    for s in itertools.product((1.0, -1.0), repeat=len(labels)):
-        sign = np.array([s[labels.index(b)] for b in blocks])
-        hits += abs(np.dot(sign, v)) >= obs - 1e-12 * max(1.0, np.abs(v).sum())
-    return hits / 2 ** len(labels)
-
-
-def test_sign_flip_test_blocked():
-    """Signs flipped per block (each run's fold): exact over 2^B patterns, the floor 2/2^B -- his
-    8 runs in 4 folds, all differences positive: p = 2/16 = 0.125 (the per-run test: 1/128) --;
-    the enumeration against itertools; one block per value is the per-run test; one block for
-    all is p = 1; blocks of another length or with a missing label refused."""
-    folds = [1, 2, 3, 4, 1, 2, 3, 4]
-    v = np.arange(1.0, 9.0) / 100
-    t = CV.sign_flip_test(v, blocks=folds)
-    assert t["nBlocks"] == 4 and t["nPermutations"] == 16 and t["blockLabels"] == [1, 2, 3, 4]
-    assert t["p"] == t["pMin"] == 0.125 and t["nAsExtreme"] == 2
-    assert t["statistic"] == CV.sign_flip_test(v)["statistic"] == pytest.approx(0.045)
-    assert CV.sign_flip_test(v)["p"] == 1 / 128
-    rng = np.random.default_rng(3)
-    for _ in range(12):
-        n = int(rng.integers(2, 11))
-        vals = rng.normal(0.01, 0.05, n)
-        blocks = [int(b) for b in rng.integers(1, 5, n)]
-        t = CV.sign_flip_test(vals, blocks=blocks)
-        assert t["p"] == _enumerated_block_p(vals, blocks)
-        assert t["nBlocks"] == len(set(blocks)) and t["pMin"] == 2.0 / 2 ** t["nBlocks"]
-    vals = rng.normal(0, 1, 7)
-    assert CV.sign_flip_test(vals, blocks=list(range(7)))["p"] == CV.sign_flip_test(vals)["p"]
-    assert CV.sign_flip_test(vals, blocks=["a"] * 7)["p"] == 1.0
-    assert CV.sign_flip_test(vals, blocks=np.array([5, 5, 2, 2, 9, 9, 9]))["blockLabels"] == \
-        [5, 2, 9]
-    for bad in ([1, 2, 3], [1, 2, 3, 4, 1, 2, None], [1, 2, 3, 4, 1, 2, np.nan]):
-        with pytest.raises(ValueError):
-            CV.sign_flip_test(vals, blocks=bad)
-
-
-def _t_p_closed(t, df):
-    """The two-sided p of Student's t for integer df in closed form (Abramowitz & Stegun
-    26.7.3-4): 1 - A(t|df), theta = atan(t/sqrt(df)) -- an independent reference (it loses
-    relative precision in the far tail, where 1 - A cancels)."""
-    th = math.atan(abs(t) / math.sqrt(df))
-    s, c = math.sin(th), math.cos(th)
-    if df % 2:
-        acc, term = 0.0, c
-        if df > 1:
-            acc = term
-            for j in range(1, (df - 3) // 2 + 1):
-                term *= c * c * (2 * j) / (2 * j + 1)
-                acc += term
-        return 1.0 - (2.0 / math.pi) * (th + s * acc)
-    acc, term = 1.0, 1.0
-    for j in range(1, (df - 2) // 2 + 1):
-        term *= c * c * (2 * j - 1) / (2 * j)
-        acc += term
-    return 1.0 - s * acc
-
-
-def _two_sided(t, df):
-    """corrected_t_test's p of t with df degrees of freedom (crossval._t_two_sided_p)."""
-    p, method = CV._t_two_sided_p(t, df)
-    assert method == "specfun.t_upper_tail"
-    return p
-
-
-def test_corrected_t_test():
-    from mrpytools.specfun import tcdf
-    """Nadeau & Bengio's corrected resampled t test by hand: differences 0.02, 0.01, 0.03, 0 of
-    4 folds -- mean 0.015, sample variance 0.0005/3, variance factor 1/4 + 1/3 (the default
-    n_test/n_train of 4 equal folds; his 2/6 runs, 311/933 frames), t = 1.5213 (the plain t,
-    2.3238, times sqrt(0.25/0.5833)), 3 df; the p by specfun.t_upper_tail (mrpytools needs no
-    scipy) against the closed form, against t tables (two-sided 0.05 and 0.01 points), and in
-    the far tail against cancellation-free forms (df 1, 2); equal to 2 specfun.tcdf(-|t|, df) to
-    the bit for df > 1; scipy where it imports."""
-    d = [0.02, 0.01, 0.03, 0.0]
-    var = 0.0005 / 3
-    t_hand = 0.015 / math.sqrt((0.25 + 1 / 3) * var)
-    out = CV.corrected_t_test(d)
-    assert out["k"] == 4 and out["df"] == 3 and out["ratio"] == pytest.approx(1 / 3)
-    assert out["varianceFactor"] == pytest.approx(0.25 + 1 / 3)
-    assert out["mean"] == pytest.approx(0.015) and out["sd"] == pytest.approx(math.sqrt(var))
-    assert out["t"] == pytest.approx(t_hand, rel=1e-12) and out["t"] == pytest.approx(1.52128,
-                                                                                      rel=1e-5)
-    assert out["t"] == pytest.approx(0.015 / math.sqrt(var / 4) * math.sqrt(0.25 / (7 / 12)))
-    assert out["p"] == pytest.approx(_t_p_closed(t_hand, 3), rel=1e-12)
-    assert out["pMethod"] == "specfun.t_upper_tail" and 0.2 < out["p"] < 0.25
-    assert _two_sided(t_hand, 3) == pytest.approx(_t_p_closed(t_hand, 3), rel=1e-12)
-    # the sizes: runs or frames, scalars or per fold -- only the ratio of the means
-    assert CV.corrected_t_test(d, 2, 6)["t"] == pytest.approx(t_hand, rel=1e-12)
-    assert CV.corrected_t_test(d, [311] * 4, [933] * 4)["t"] == pytest.approx(t_hand,
-                                                                              rel=1e-12)
-    loo = CV.corrected_t_test(d, 1, 7)                       # (another ratio: 1/7)
-    assert loo["varianceFactor"] == pytest.approx(0.25 + 1 / 7)
-    assert CV.corrected_t_test([0.01, 0.01, 0.01])["p"] == 0.0
-    assert CV.corrected_t_test([0.01, 0.01, 0.01])["t"] == math.inf
-    zero = CV.corrected_t_test([0.0, 0.0])
-    assert zero["t"] == 0.0 and zero["p"] == 1.0
-    assert CV.corrected_t_test([-0.02, -0.01, -0.03, 0.0])["t"] == pytest.approx(-t_hand)
-    for bad in (([0.1],), ([0.1, np.nan],), ([0.1, 0.2], 2, None), ([0.1, 0.2], [1, 2, 3], 4),
-                ([0.1, 0.2], 0, 4), ([0.1, 0.2], 1, np.inf)):
-        with pytest.raises(ValueError):
-            CV.corrected_t_test(*bad)
-    # specfun's tail (mrpytools needs no scipy) against the closed forms and t tables
-    for df in (1, 2, 3, 4, 5, 7, 10, 30):
-        for t in (0.0, 0.1, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0):
-            want = _t_p_closed(t, df)
-            if want > 1e-6:
-                assert _two_sided(t, df) == pytest.approx(want, rel=1e-10, abs=1e-15)
-            if df > 1:                  # (tcdf's own branch for df 1: MATLAB's Cauchy formula)
-                assert _two_sided(t, df) == min(1.0, 2.0 * tcdf(-t, df))
-    for df, t, p in ((1, 12.7062047361747, 0.05), (2, 4.30265272974946, 0.05),
-                     (3, 3.18244630528371, 0.05), (4, 2.77644510519779, 0.05),
-                     (5, 2.57058183563631, 0.05), (10, 2.22813885198627, 0.05),
-                     (30, 2.04227245630124, 0.05), (3, 5.84090930973337, 0.01)):
-        assert _two_sided(t, df) == pytest.approx(p, rel=1e-11)
-    for t in (10.0, 1e3, 1e6, 1e10):
-        s = math.sqrt(2 + t * t)
-        assert _two_sided(t, 1) == pytest.approx((2 / math.pi) * math.atan(1 / t), rel=1e-13)
-        assert _two_sided(t, 2) == pytest.approx(2 / (s * (s + t)), rel=1e-13)
-    try:
-        from scipy import stats
-    except ImportError:
-        return
-    for df in (1, 3, 7, 30):
-        for t in (0.3, 1.5213, 4.0, 40.0):
-            assert _two_sided(t, df) == pytest.approx(2 * stats.t.sf(t, df), rel=1e-11)
-
-
-def test_run_differences_weighted_and_per_fold():
-    """dR2 per run; dR2w = n_runs (SSres_B - SSres_A) / sum SStot, whose mean over the runs is
-    dcvR2; per fold the pooled dR2Fold and dR2wFold (mean dcvR2), by hand from the runs' sums;
-    the run -> fold mapping carried. A two-run example where the unweighted mean and dcvR2
-    differ in sign."""
-    plan = plan_for()
-    y = voxel(plan, TRUTH["gaussian"], noise=0.6, seed=8)
-    a = scored(plan, TRUTH["gaussian"], y)
-    b = scored(plan, [2.3, -2.6, 1.9], y)
-    d = CV.run_differences(a, b)
-    assert d["runs"] == list(range(1, 9)) and d["fold"] == [1, 2, 3, 4, 1, 2, 3, 4]
-    assert d["folds"] == [1, 2, 3, 4] and d["failedFolds"] == [] and not any(d["flagged"])
-    ra, rb = a["runs"], b["runs"]
-    np.testing.assert_allclose(d["dR2"], [x["R2"] - z["R2"] for x, z in zip(ra, rb)],
-                               rtol=1e-12)
-    S = sum(x["SStot"] for x in ra)
-    np.testing.assert_allclose(d["dR2w"], [8 * (z["SSres"] - x["SSres"]) / S
-                                           for x, z in zip(ra, rb)], rtol=1e-12)
-    assert np.mean(d["dR2w"]) == pytest.approx(d["dcvR2"], rel=1e-12, abs=1e-15)
-    assert np.mean(d["dR2wFold"]) == pytest.approx(d["dcvR2"], rel=1e-12, abs=1e-15)
-    assert d["dcvR2"] == a["cvR2"] - b["cvR2"] and d["dcvR2"] > 0
-    for f, dfold in zip(d["folds"], d["dR2Fold"]):
-        sel = [i for i, g in enumerate(d["fold"]) if g == f]
-        want = sum(rb[i]["SSres"] - ra[i]["SSres"] for i in sel) / sum(ra[i]["SStot"]
-                                                                       for i in sel)
-        assert dfold == pytest.approx(want, rel=1e-12)
-    assert set(d["byType"]) == {"wedges", "rings", "bars"}
-
-    # the unweighted mean against dcvR2: opposite signs (run 1: little variance, dR2 -0.5; run
-    # 2: much variance, dR2 +0.01)
-    def result(ss_res, ss_tot):
-        runs = [{"run": i + 1, "fold": i + 1, "type": "bars", "SSres": sr, "SStot": st,
-                 "R2": 1 - sr / st} for i, (sr, st) in enumerate(zip(ss_res, ss_tot))]
-        return {"runs": runs, "cvR2": 1 - sum(ss_res) / sum(ss_tot), "cvr": 0.5,
-                "failedFolds": []}
-    two = CV.run_differences(result([1.0, 50.0], [1.0, 100.0]), result([0.5, 51.0], [1.0, 100.0]))
-    assert np.mean(two["dR2"]) < 0 < two["dcvR2"]
-    assert np.mean(two["dR2w"]) == pytest.approx(two["dcvR2"], rel=1e-12)
-
-
-def test_run_differences_refuses_other_plans_and_data():
-    """Results of different fold plans (other folds; the same folds numbered otherwise), other
-    held-out runs, a run listed twice, another voxel's data (a run's SStot differs): refused."""
-    plan = plan_for()
-    y = voxel(plan, TRUTH["gaussian"], noise=0.6, seed=8)
-    a = scored(plan, TRUTH["gaussian"], y)
-    for folds in ([[1, 2, 5, 6], [3, 4, 7, 8]], [[2, 6], [1, 5], [3, 7], [4, 8]],
-                  [[1, 6], [2, 5], [3, 7], [4, 8]]):
-        other = scored(plan_for(folds=folds), [2.3, -2.6, 1.9], y)
-        with pytest.raises(ValueError, match="different fold plans"):
-            CV.run_differences(a, other)
-    y2 = voxel(plan, TRUTH["gaussian"], noise=0.6, seed=9)
-    with pytest.raises(ValueError, match="data differ"):
-        CV.run_differences(a, scored(plan, TRUTH["gaussian"], y2))
-    with pytest.raises(ValueError, match="other runs"):
-        CV.run_differences(a, dict(a, runs=a["runs"][:7]))
-    with pytest.raises(ValueError, match="twice"):
-        CV.run_differences(a, dict(a, runs=a["runs"] + a["runs"][:1]))
-    assert CV.run_differences(a, a)["dcvR2"] == 0.0
-
-
-def test_run_means_stats_and_exclusion():
-    """ROI summaries per run: mean, median, trimmed mean (int(trim n) cut from each end) by hand;
-    a non-finite value never enters; voxels with a failed fold (or a non-finite prediction)
-    left out of every run by default, kept with exclude_failed=False (their other runs count);
-    flagged voxels left out only when asked; the folds' summaries for the corrected t test;
-    refusals."""
-    A = np.array([[0.1, 0.2], [0.3, np.nan], [-0.2, 0.4], [5.0, 0.1], [0.0, 0.3]])
-    m = CV.run_means(A)                                     # (the NaN voxel 1 left out)
-    assert m["runs"] == [1, 2] and m["n"] == [4, 4] and m["excluded"] == [1]
-    assert m["fold"] is None and m["unit"] == "run" and m["nVoxels"] == 5
-    np.testing.assert_allclose(m["values"], [(0.1 - 0.2 + 5.0 + 0.0) / 4, 1.0 / 4])
-    assert m["values"] == m["mean"]
-    kept = CV.run_means(A, exclude_failed=False)
-    assert kept["n"] == [5, 4] and kept["excluded"] == []
-    np.testing.assert_allclose(kept["mean"], [5.2 / 5, 0.25])
-    med = CV.run_means(A, stat="median", exclude_failed=False)
-    np.testing.assert_allclose(med["values"], [0.1, 0.25])
-    vals = np.array([-250.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 9.0])
-    tr = CV.run_means(vals[:, None], stat="trimmed")        # 20 %: 2 cut from each end
-    assert tr["values"][0] == pytest.approx(np.mean(vals[2:8]))
-    assert CV.run_means(vals[:, None], stat="trimmed", trim=0.1)["values"][0] == \
-        pytest.approx(np.mean(vals[1:9]))
-    assert CV.run_means(vals[:, None], stat="trimmed", trim=0.0)["values"][0] == \
-        pytest.approx(np.mean(vals))
-    assert CV.run_means(vals[:, None])["values"][0] < -20     # (the plain mean: one voxel rules)
-    # run_differences results: failed folds and the fold structure
-    plan = plan_for()
-    ys = [voxel(plan, TRUTH["gaussian"], noise=0.6, seed=s) for s in range(3)]
-    diffs = [CV.run_differences(scored(plan, TRUTH["gaussian"], y),
-                                scored(plan, [2.3, -2.6, 1.9], y)) for y in ys]
-    rr = [f.evaluate(ys[2], TRUTH["gaussian"]) for f in plan.folds]
-    rr[2] = plan.folds[2].failed()
-    diffs[2] = CV.run_differences(CV.combine_folds(rr), scored(plan, [2.3, -2.6, 1.9], ys[2]))
-    assert diffs[2]["failedFolds"] == [3]
-    m = CV.run_means(diffs)
-    assert m["excluded"] == [2] and m["n"] == [2] * 8 and m["fold"] == [1, 2, 3, 4, 1, 2, 3, 4]
-    np.testing.assert_allclose(m["values"], np.mean([diffs[0]["dR2"], diffs[1]["dR2"]], axis=0))
-    kept = CV.run_means(diffs, exclude_failed=False)       # (finding: surviving runs count)
-    assert kept["excluded"] == [] and kept["n"] == [3, 3, 2, 3, 3, 3, 2, 3]
-    w = CV.run_means(diffs, field="dR2w")
-    assert np.mean(w["values"]) == pytest.approx(np.mean([diffs[0]["dcvR2"],
-                                                          diffs[1]["dcvR2"]]), rel=1e-12)
-    folds = CV.run_means(diffs, field="dR2wFold")
-    assert folds["unit"] == "fold" and folds["runs"] == folds["fold"] == [1, 2, 3, 4]
-    assert np.mean(folds["values"]) == pytest.approx(np.mean(w["values"]), rel=1e-12)
-    t = CV.corrected_t_test(CV.run_means(diffs, field="dR2Fold")["values"])
-    assert t["k"] == 4 and np.isfinite(t["t"])
-    s = CV.sign_flip_test(w["values"], blocks=w["fold"])
-    assert s["nBlocks"] == 4 and s["statistic"] == pytest.approx(np.mean(w["values"]))
-    for kw in ({"stat": "mode"}, {"trim": 0.5}, {"trim": -0.1}, {"field": "dcvR2"}):
-        with pytest.raises(ValueError):
-            CV.run_means(diffs, **kw)
-    with pytest.raises(ValueError):
-        CV.run_means([])
-    with pytest.raises(ValueError):
-        CV.run_means(A, exclude_flagged=True)
-    with pytest.raises(ValueError, match="other runs or another fold plan"):
-        CV.run_means([diffs[0], dict(diffs[1], fold=[2, 1, 3, 4, 2, 1, 3, 4])])
-
-
-# ----------------------------------------------------------------------------------------------
-# 8. the plan
+# 7. the plan
 # ----------------------------------------------------------------------------------------------
 def test_memory_per_fold_and_release():
     """The prefit's size per fold before it is computed (and once computed: the same), release

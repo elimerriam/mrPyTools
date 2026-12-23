@@ -11,8 +11,9 @@ with the port's rows crossvalFolds and crossvalFullFit; notes/08_prf_model_compa
 * d.crossValidation equal to crossval.cross_validate's and cv_voxel's results for the same
   voxels, plan and settings, bit for bit: the canonical HRF, the nested start (CSS 'on',
   divNorm-neural 'auto'), the GLMsingle library; 1 and 2 workers;
-* crossval.cv_store / cv_load: run_differences of loaded records equal to that of the results,
-  bit for bit -- also through a MAT file, with failed folds and flagged runs --, voxels chosen;
+* crossval.cv_store / cv_load: the loaded records equal to the results in every value a
+  comparison of two analyses reads, bit for bit -- also through a MAT file, with failed folds and
+  flagged runs --, voxels chosen;
 * no leakage through the driver: a held-out run's data changed changes no parameter of the fold
   that held it out;
 * Continue on another restriction (the analysis' plan followed, said; its voxels' results
@@ -422,30 +423,39 @@ def test_two_workers_and_the_nested_start(session):
 # ----------------------------------------------------------------------------------------------
 # the record: cv_store / cv_load
 # ----------------------------------------------------------------------------------------------
-def _same_differences(x, y):
-    assert list(x) == list(y)
-    for key in x:
-        a, b = x[key], y[key]
-        if isinstance(a, list) and a and isinstance(a[0], float):
-            assert np.array_equal(np.asarray(a), np.asarray(b), equal_nan=True), key
-        elif isinstance(a, dict):
-            assert list(a) == list(b), key
-            assert np.array_equal(np.asarray(list(a.values()), dtype=float),
-                                  np.asarray(list(b.values()), dtype=float), equal_nan=True), key
-        elif isinstance(a, float):
-            assert a == b or (a != a and b != b), key
-        else:
-            assert a == b, key
+def _same_number(a, b):
+    return a == b or (a != a and b != b)
+
+
+def _same_record(x, y):
+    """Two voxels' cross-validation results (combine_folds' or cv_load's) equal in every value a
+    comparison of two analyses reads -- each held-out run's SSres, SStot, R2, r, fold, type, label
+    and flag, cvR2, cvr, the cvR2 per stimulus type and label, the failed folds, the flagged,
+    non-finite and extreme runs --, bit for bit (NaN equal to NaN)."""
+    assert [r["run"] for r in x["runs"]] == [r["run"] for r in y["runs"]]
+    for r, s in zip(x["runs"], y["runs"]):
+        for key in ("fold", "type", "label", "flag"):
+            assert r[key] == s[key], (r["run"], key)
+        for key in ("SSres", "SStot", "R2", "r"):
+            assert _same_number(r[key], s[key]), (r["run"], key)
+    for key in ("cvR2", "cvr"):
+        assert _same_number(x[key], y[key]), key
+    for key in ("byType", "byLabel"):
+        assert list(x[key]) == list(y[key]), key
+        for lab in x[key]:
+            assert _same_number(x[key][lab]["cvR2"], y[key][lab]["cvR2"]), (key, lab)
+    for key in ("failedFolds", "flaggedRuns", "nonFiniteRuns", "extremeRuns"):
+        assert x[key] == y[key], key
 
 
 def test_store_load_round_trip(tmp_path, monkeypatch):
-    """crossval.cv_store / cv_load: run_differences of two models' loaded records -- also through
-    a MAT file -- equals run_differences of their combine_folds results, bit for bit: every
-    run's and fold's difference, dcvR2, dcvr, the per-type differences, the failed folds and the
-    flags (a voxel whose series has a NaN in one run fails the folds that train on it; a run
-    flagged 'extreme' -- EXTREME_FACTOR made small --, one made 'nonfinite'); cv_load gives each
-    run's scores, the folds' fits (None where a fold failed), the voxels chosen (indices or a
-    mask); run_means of loaded and original differences agree."""
+    """crossval.cv_store / cv_load: two models' loaded records -- also through a MAT file --
+    equal their combine_folds results, bit for bit, in every value a comparison of two analyses
+    reads (_same_record: each run's sums, fold, type, label and flag, cvR2, cvr, per type and
+    label, the failed folds and the flags -- a voxel whose series has a NaN in one run fails the
+    folds that train on it; a run flagged 'extreme' -- EXTREME_FACTOR made small --, one made
+    'nonfinite'); cv_load gives each run's scores, the folds' fits (None where a fold failed),
+    the voxels chosen (indices or a mask)."""
     import test_prf_crossval as T
     monkeypatch.setattr(CV, "EXTREME_FACTOR", 0.9)
     g = T.plan_for("gaussian", "canonical", T.LM)
@@ -474,8 +484,8 @@ def test_store_load_round_trip(tmp_path, monkeypatch):
     for loaded in ({n: CV.cv_load(stores[n]) for n in stores},
                    {n: CV.cv_load(back[n]) for n in stores}):
         for j in range(series.shape[0]):
-            _same_differences(CV.run_differences(res["g"][j], res["css"][j]),
-                              CV.run_differences(loaded["g"][j], loaded["css"][j]))
+            for name in ("g", "css"):
+                _same_record(loaded[name][j], res[name][j])
             one, orig = loaded["g"][j], res["g"][j]
             assert one["voxel"] == j and one["failedFolds"] == orig["failedFolds"]
             assert one["flaggedRuns"] == orig["flaggedRuns"]
@@ -494,9 +504,6 @@ def test_store_load_round_trip(tmp_path, monkeypatch):
                 for key in ("SSres", "SStot", "R2", "r"):
                     assert r[key] == ro[key] or (r[key] != r[key] and ro[key] != ro[key])
         assert loaded["css"][1]["nonFiniteRuns"] == res["css"][1]["nonFiniteRuns"]
-        loaded_d = [CV.run_differences(a, b) for a, b in zip(loaded["g"], loaded["css"])]
-        orig_d = [CV.run_differences(a, b) for a, b in zip(res["g"], res["css"])]
-        _same_differences(CV.run_means(loaded_d, field="dR2w"), CV.run_means(orig_d, field="dR2w"))
     sub = CV.cv_load(stores["g"], [2, 0])
     assert [s["voxel"] for s in sub] == [2, 0] and sub[1]["cvR2"] == res["g"][0]["cvR2"]
     mask = CV.cv_load(stores["g"], np.array([False, True, False, True]))

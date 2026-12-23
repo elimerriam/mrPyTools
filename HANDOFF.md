@@ -74,7 +74,8 @@ findings, among them two texts cut off in the pictures) -- all taken up. `hyperf
 passes; **the film itself has not been rendered: no browser may
 run in the sandbox. Next for him: Open items (o)** (the render on his Mac, his read, and his
 word on a tutorial that shows a flat map and a surface before that area's development is done).
-Still open from session 21: Open items (m), his cross-validated model comparison. Earlier status
+Still open from session 21: Open items (m) (his runs; the model comparison itself left mrPyTools
+on 2026-12-22, his decision). Earlier status
 paragraphs, every "What session N did" and the notes of sessions 1-10:
 **notes/handoff_history.md**.
 
@@ -132,7 +133,7 @@ paragraphs, every "What session N did" and the notes of sessions 1-10:
    /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
    `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf1`,
-   `... prf2`, `... prf3`, `... prf4`, `... q-r`, `... s-s`, `... t-z`, `... tut`, `... tut6`, `... tut7`, `... tut7f` as twenty separate shell commands (since 2026-12-08: t-z leaves out
+   `... prf2a`, `... prf2b`, `... prf3a`, `... prf3b`, `... prf4`, `... q-r`, `... s-s`, `... t-z`, `... tut`, `... tut6`, `... tut7`, `... tut7f` as twenty-two separate shell commands (since 2026-12-08: t-z leaves out
    test_tutorial*.py -- tut is test_tutorials.py, tut6 tutorial 6's file, tut7 / tut7f tutorial 7's;
    `MRPY_SANDBOX_PYTHONPATH=<folder>` puts a folder of one's own first on the path, e.g. one holding
    the fsync sitecustomize.py, instead of /tmp/pp-<uid>; the script finds the connected data
@@ -153,7 +154,7 @@ paragraphs, every "What session N did" and the notes of sessions 1-10:
    On 2026-12-20 (session 22, the end: zoom and pan, the six drawing features and their reviews' fixes, commit 6d1175c): all twenty parts pass, **4665 passed**, 513 skipped -- **no data folder connected** (the skips are the data sets', scipy's, PySide6's, the four missing references' and the opt-in ones', as on the line below); parts one after the other, 20-105 s each, with the sitecustomize.py against the slow fsync. (The day before, on the features' commit 7f32beb in a clone without validation/out: 4406 passed, 741 skipped.)
    On 2026-12-19 (session 22, zoom and pan: commits 61f8432, fffeede): not the whole suite -- the change is in the gui modules (not imported without Qt), gui/viewport.py and the documents: tests/test_viewport.py (51), the repository-rule tests (public_repo, hygiene, layering, mlab_rule), test_roi_tools.py, test_gui_logic.py and part `tut` (32) pass; the window's code under the fake Qt (scratch scripts: the zoom's scenarios, the review's findings as fixed, the three new GUI tests mirrored on fourteen image shapes, canvas sizes and aspects). The whole suite is run again at the end of the session's drawing features.
    On 2026-12-19 (session 22, the ROI tools' editable corners): all twenty parts pass, **4564 passed**, 513 skipped -- **no data folder connected** (only the repository and the MATLAB sources of mrTools: the skips are the data sets', scipy's, PySide6's, the four missing references' and the opt-in ones'; the change touches no code that reads the data). fsync slow again: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py; the parts one after the other (a-d in parallel with another part ran past the limit twice, alone 45 s).
-   On 2026-12-16 (session 21, the end: the second design review's restructurings, the cross-validated pRF mode and tools/prf_compare_cv.py): all pass, 27 parts, **5002 passed**, 39 skipped (the same reasons as the next line's), all 32 references compared, = manifest -- prf2 now takes ~112 s and prf4 ~110 s (the CV tests): split them if they near the limit. **Since 2026-12-22 run prf2a, prf2b, prf3a, prf3b, prf4a, prf4b in place of prf2, prf3, prf4** (30 parts): under load (another session's agents) prf2, prf3 and prf4 each ran past the limit; the halves took 138 / 65, 58 / 125 and 139 / 76 s that day. Earlier the same day, after the restructurings: all pass with **all five data sets connected**, as 27 parts (the 26 above, `al` counted apart): 4968 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle, three glmv2plots cases MATLAB failed), 0 deselected (2.5 GB free: the 1.2 GB copy ran); all 32 MATLAB / AFNI references present compared, = manifest. Runner used: two parts per shell call, each with its own TMPDIR, logs outside it (a 20-line script in that session's outputs folder; `PYTEST_ADDOPTS=-rs`, not `-rs -q`: with the script's own -q, pytest drops its summary line).
+   On 2026-12-16 (session 21, the end: the second design review's restructurings, the cross-validated pRF mode and tools/prf_compare_cv.py): all pass, 27 parts, **5002 passed**, 39 skipped (the same reasons as the next line's), all 32 references compared, = manifest -- prf2 now takes ~112 s and prf4 ~110 s (the CV tests): split them if they near the limit. **Since 2026-12-22 run prf2a, prf2b, prf3a, prf3b in place of prf2, prf3** (29 parts): under load (another session's agents) prf2, prf3 and prf4 each ran past the limit (the halves of prf2 and prf3 took 138 / 65 and 58 / 125 s that day); prf4 lost the comparison tools' tests when they left mrPyTools the same day and fits again (prf4a is the same part). Earlier the same day, after the restructurings: all pass with **all five data sets connected**, as 27 parts (the 26 above, `al` counted apart): 4968 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle, three glmv2plots cases MATLAB failed), 0 deselected (2.5 GB free: the 1.2 GB copy ran); all 32 MATLAB / AFNI references present compared, = manifest. Runner used: two parts per shell call, each with its own TMPDIR, logs outside it (a 20-line script in that session's outputs folder; `PYTEST_ADDOPTS=-rs`, not `-rs -q`: with the script's own -q, pytest drops its summary line).
    On 2026-12-10/11 (session 20, the public-repository scrub): all pass with **all five data sets connected**, as the 26 parts above: 4858 passed, 39 skipped (scipy, PySide6, the four missing MATLAB references, MRPY_SLOW_TESTS, MRPY_PRF_SOURCE_BEFORE, GLMsingle), 1 deselected (the 1.2 GB copy: 0.85 GB free); all 32 MATLAB / AFNI references present compared, = manifest. fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
    On 2026-12-09 (session 19, tutorials 6-7 and the pRF fixes): all twenty parts pass, 4463 passed, 422 skipped (the 7T retinotopy session connected: prffit, prf, hrflib and afniprf6 compared; the other data folders not). fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
    On 2026-12-08 (session 18 part 2, the guide page; his runs read): all sixteen parts pass, 4314 passed, 511 skipped (no data folders; dispoverlay compared: 71 of 71). fsync slow again: the sitecustomize.py below, removed afterwards.
@@ -239,7 +240,7 @@ paragraphs, every "What session N did" and the notes of sessions 1-10:
 | tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Tutorials 6 (retinotopy with corAnal) and 7 (pRF fitting: core, then going further) since session 19 (2026-12-09), on tutorial 1-3's session with a synthetic retinotopy subject and real mglRetinotopy stimfiles (his runs and read: Open items 00000 (k)). **Tutorial 8, regions of interest (drawing; coordinates across bases), with a film** (session 22, 2026-12-20: docs/tutorials/08_rois.md, 08_rois_video, tools/roi_tutorial; tests/test_tutorial_rois.py; his render and read: Open items (o)). Next candidates: surfaces and flat maps (after their development, his decision) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext; **since session 21 (2026-12-15/16, notes/09)** the fitting engine is analysis/prf/pool.py (FitStatic with every fit switch, VoxelFit, fit_voxel, fit_voxels, FitPool), crossval.cross_validate, fit.model_context; the compatibility checks are one module (analysis/prf/signature.py, with a crossValidation key ready), the per-voxel fields one table (fields.py), and each scan's d keeps provenance records (core/provenance.py; they warn, never refuse) -- and since the same session **the cross-validated mode** (pRFGUI's crossval box: crossvalFolds, crossvalFullFit; d.crossValidation; overlays cvR2, cvr) with **tools/prf_compare_cv.py** (notes/08 "Built since"; his Mac runs and first real comparison: Open items (m)) |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext; **since session 21 (2026-12-15/16, notes/09)** the fitting engine is analysis/prf/pool.py (FitStatic with every fit switch, VoxelFit, fit_voxel, fit_voxels, FitPool), crossval.cross_validate, fit.model_context; the compatibility checks are one module (analysis/prf/signature.py, with a crossValidation key ready), the per-voxel fields one table (fields.py), and each scan's d keeps provenance records (core/provenance.py; they warn, never refuse) -- and since the same session **the cross-validated mode** (pRFGUI's crossval box: crossvalFolds, crossvalFullFit; d.crossValidation; overlays cvR2, cvr) (notes/08 "Built since"; the comparison tools built on it left mrPyTools on 2026-12-22: Open items (m)) |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
@@ -294,10 +295,9 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
   Preferences shows it): the tool follows it, so with 'roipoly' or 'getptsNoDoubleClick' set
   for MATLAB a double click does not finish a polygon here. **His calls, open to veto** (below).
 - (m) **Session 21** -- the second design review's restructurings and the cross-validated pRF
-  mode with its comparison tool (notes/09; docs/differences/prf.md, "Cross-validation: crossval is
-  the port's cross-validated mode"; README, "pRF model comparison: comparing two cross-validated
-  analyses"). The non-GUI suite, then the GUI tests (test_gui.py's `_background_tsstats` helper
-  changed: Time Series Statistics' scan list is selectInList's now):
+  mode (notes/09; docs/differences/prf.md, "Cross-validation: crossval is the port's
+  cross-validated mode"). The non-GUI suite, then the GUI tests (test_gui.py's
+  `_background_tsstats` helper changed: Time Series Statistics' scan list is selectInList's now):
   ```
   python -m pytest -m "not gui" -rs --junitxml=validation/out/session21.xml
   ```
@@ -313,23 +313,16 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
   copy ~/prfcopy (notes/open_items_detail.md, item 00.2 (b), makes it; never the real session):
   Analysis > pRF Analysis (v2) -- crossval ticked shows the rows crossvalFolds (4) and
   crossvalFullFit (ticked) with their help; on a single scan the run is refused before any
-  dialog work ("not a concatenation"); then **his first real comparison** (notes/08's next step),
-  on his 7T retinotopy session's Concatenation with lV1/rV1 imported (File > ROI > Import
-  Freesurfer Label): three cross-validated analyses of the same ROI voxels with the same folds --
-  gaussian (for the voxel selection), gaussian-css and divNorm-neural, both with hrfType 'GLMsingle
-  library' -- each saved under its own name (the run takes about crossvalFolds + 1 times an
-  ordinary fit; the terminal says each fold's memory first), then in a terminal
-  `python tools/prf_compare_cv.py <7T retinotopy session> --a <css analysis> --b <divNorm-neural
-  analysis> --roi lV1 --roi rV1 --select-by <gaussian analysis> --threshold 0.1 --json
-  validation/out/compare_cv.json` (the real path from HANDOFF.local.md; one line; it only reads the
-  session). The analyses write into his session as any pRF run does: his call whether there or in
-  a copy.
+  dialog work ("not a concatenation"); then a cross-validated analysis of a few ROI voxels runs
+  through (the run takes about crossvalFolds + 1 times an ordinary fit; the terminal says each
+  fold's memory first) and its cvR2 and cvr overlays show. (Comparing cross-validated analyses is
+  no longer mrPyTools' business since 2026-12-22: below.)
   **Status 2026-12-18**: his session-21 runs (2026-12-16): non-GUI 5038 of 5039 -- the failure
   test-side (test_read_only's built-in command list meets 'pRF' when an earlier test file has
   loaded the pRF plugin in his one-process run: fix the test), GUI 203 of 203. His first real
   runs, on a new 0.9 mm retinotopy session (V1, 14,824 voxels; a concatenation of 12 runs x 144
   frames; stimulus 192 x 108 px): Gaussian 57 min and CSS 2 h 23 min with **plain nelder-mead
-  and crossval NOT ticked** (ordinary fits, though named "_cv": prf_compare_cv.py refuses them);
+  and crossval NOT ticked** (ordinary fits, though named "_cv");
   divNorm-neural with plain nelder-mead (nested 'auto' off) at 7,812 voxels after 21.4 h. A
   read-only benchmark on 12 random voxels of it (the production path: prepare_prf with
   save=False on a read-only session, first_call, FitStatic, fit_voxel; calibrated by his CSS run;
@@ -342,21 +335,17 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
   cross-validated analyses with levenberg-marquardt, the library, full prefit, nestedStart 'on'
   for CSS and divNorm-neural (his decision of 2026-12-04), the Mac kept awake -- ~33 h for all of
   V1, ~12 h restricted to voxels with the Gaussian's r2 >= 0.1 (half the voxels, a third of the
-  time in the sample). His decision on the running fit (cancel or let it finish) pending.
-  **Then (2026-12-18, his request) `tools/prf_cv_trio.py`** (README, "pRF model comparison: three
-  cross-validated analyses in one run"; tests/test_prf_cv_trio_tool.py, part prf4): the ROI's
-  voxels with an earlier analysis' overlay >= a threshold saved as a new scan-grid ROI (pRF's
-  restriction checked to give exactly them), the three cross-validated analyses fitted one after
-  the other with the recommended settings (all three prepared first), then prf_compare_cv.py;
-  unattended (questions answered with their defaults and logged, caffeinate, progress lines with
-  the time left in a log outside the session), resumable, `--dry-run`. On his session, read-only
-  in the sandbox: the dry run passes -- V1 r2 >= 0.1 in his ordinary Gaussian = **3,241 voxels**
-  (21.9 %; my sample's "half" was wrong), his 12 runs are all bar runs, so the folds are {1,5,9},
-  {2,6,10}, {3,7,11}, {4,8,12}, 0.79 GB prefit at a time -- and a real cross-validated Gaussian on
-  6 of its voxels (save off) gave cvR2 0.15-0.52, the held-out evaluation ~0.01 s per voxel and
-  fold against ~0.27 s for a fit (no bottleneck for 20 workers). Estimate for the three on his Mac:
-  ~4-6 h (divNorm-neural ~3.5 h). Also fixed: test_read_only's one-process failure of his
-  session-21 run (the pRF plugin's 'pRF' entry allowed, as test_plugins allows combinebase's).
+  time in the sample). (He cancelled that run on 2026-12-18.)
+  **2026-12-22, his decision: the model comparison left mrPyTools** for a separate repository
+  (HANDOFF.local.md says where; it carries its own HANDOFF): the comparison tools
+  (prf_compare_cv.py, prf_cv_trio.py -- built 2026-12-18 at his request, run on his data --,
+  prf_model_comparison_sim.py, prf_v1_truths.py) with their tests, crossval.py's comparison
+  statistics with theirs, and the analyses of his runs. Staying here: the models, nestedStart, the
+  cross-validated mode -- crossval.py's folds, scores and record, whose per-run sums are what a
+  comparison reads (tests/test_prf_cv_app.py checks that cv_load gives them back bit for bit) --,
+  a bar run's width in crossval's run labels (2026-12-22) and notes/08. Also fixed on 2026-12-18:
+  test_read_only's one-process failure of his session-21 run (the pRF plugin's 'pRF' entry
+  allowed, as test_plugins allows combinebase's).
 - (l) (1) his read of the MATLAB check scripts' changes of session 20 (notes/handoff_history.md,
   "What session 20 did") before any re-run.
 
@@ -422,14 +411,11 @@ provenance records per scan in d, flat, warn-only; the record's field names; the
 mode's design -- the full fit on by default, cvR2's range [-1 1] with clip [0 1], explicit folds as
 a matrix and flat lists refused, a followed plan written into the params, crossval ignored with
 `matlab=True` and when continuing params without crossvalFolds, a port analysis continued by
-MATLAB then refused for cross-validation; the comparison tool's choices -- voxels flagged
-'extreme' left out with per-model counts, the map over every voxel both fitted, selection with
-cvR2 >= threshold; the Gamma and Alpha boxes keeping plain num2str); session 20 part 2's r2 = 0
+MATLAB then refused for cross-validation; the Gamma and Alpha boxes keeping plain num2str); session 20 part 2's r2 = 0
 is settled (his yes); "His answers on tutorials 6-7" (Decisions); 0000 (g) sessions 13-14's;
 0000a (1) "'auto' is off with plain nelder-mead"; 0 (5) session 12 part 2's.
 
-**Optional**: 0000 (e) the two simulations on his own stimulus; 0000a (2) the model-recovery
-simulation with --full-prefit; 2 glmv2plots_check once more; 5 `mrpytools check-session` on his
+**Optional**: 0000 (e) the two simulations on his own stimulus; 2 glmv2plots_check once more; 5 `mrpytools check-session` on his
 sessions with flats imported by MATLAB or scans deleted; 6 telling the mrTools maintainers about
 the MATLAB errors in docs/differences/; 3 on the Mac: the 7T subject's MATLAB patch restored from
 the NFS master copy (HANDOFF.local.md, "FreeSurfer subjects"), and the doubled subject folder
@@ -582,14 +568,14 @@ manifest).
    old tool ignored its arguments; the GUI tests cover the Leave wiring and the right button
    only through `_tool_pointer`.
 0. **pRF (v2): more speed, then model comparison** (session 13's review ranked these after what
-   it did). **Session 21 (2026-12-16) built the model comparison's tools**: the cross-validated
-   mode (pRFGUI's crossval box) and tools/prf_compare_cv.py -- next: his runs on real data (Open
-   items (m)); then, if wanted, section 6's criteria (whitened AICc/BIC, BMS) and the noise
-   ceiling (notes/08), the comparison as a menu item, and a tutorial section (tutorial 7's "Going
-   further": a draft paragraph is in that session's CV implementer report, summarised in
-   docs/differences/prf.md). Measure on his data first: the held-out evaluation runs in the
-   parent process (~9-13 % of a fit per voxel; with one block read ahead, more than ~8-11 workers
-   may wait -- returning beta, offset and the training peak from the workers would remove it).
+   it did). **Session 21 (2026-12-16) built the cross-validated mode** (pRFGUI's crossval box);
+   the comparison built on it -- its tools, section 6's criteria (whitened AICc/BIC, BMS), the
+   noise ceiling (notes/08), a comparison menu item -- left mrPyTools on 2026-12-22 (his decision:
+   Open items (m)). Still a candidate here: a tutorial section on the cross-validated mode
+   (tutorial 7's "Going further": a draft paragraph is in that session's CV implementer report,
+   summarised in docs/differences/prf.md). Measure on his data first: the held-out evaluation
+   runs in the parent process (~9-13 % of a fit per voxel; with one block read ahead, more
+   than ~8-11 workers may wait -- returning beta, offset and the training peak from the workers would remove it).
    Found 2026-12-18 while checking his long divNorm-neural run: **a background run's messages are
    held until compute ends** (core/jobs.py replays them), so during a 20-40 h fit neither the
    terminal nor ~/Library/Logs/mrpytools/mrpytools.log shows its progress -- only the window's
@@ -1001,6 +987,14 @@ manifest).
   full prefit); the re-check on every voxel (it refits some noise voxels for nothing: a cut by r2
   is a candidate); the kernels are one stimulus frame's response (getcanonicalhrflibrary(step,
   step)); the hrfIndex overlay's summer colormap and [1 20] range.
+- **His decision of 2026-12-22: the model comparison leaves mrPyTools** (AskUserQuestion, all
+  his choice of the recommendation): mrPyTools is general-purpose pRF fitting; the comparison and
+  experimental-design work -- tools/prf_compare_cv.py, prf_cv_trio.py, prf_model_comparison_sim.py,
+  prf_v1_truths.py with their tests, crossval.py's comparison statistics (run_differences,
+  run_means, sign_flip_test, corrected_t_test) with theirs, and the analyses of his runs --
+  continues in a separate repository (HANDOFF.local.md says where). mrPyTools keeps every model
+  (divNorm-neural included), nestedStart and the cross-validated mode (crossval.py: folds, scores,
+  the record d.crossValidation, cv_load), and notes/08 as the record of the decisions behind them.
 - **His answers on model comparison, 2026-12-04** (session 14 part 5, on notes/08's five
   questions; all his choice of the recommendation): (1) cross-validation across runs as the
   primary criterion; (2) 4 folds; (3) cvR2 with the amplitude from the training fit, cvr next to

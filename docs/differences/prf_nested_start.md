@@ -277,9 +277,9 @@ compute_prf its own references (the first calls, the static dict, the stimulus o
 2026-12-04's review fixes the closed pool kept its static data until the next scan's pool replaced
 it, and compute_prf's references lived on too, so that a multi-scan library run held the last
 scan's two prefits while computing the next scan's -- about 4 x 0.76 GB at once. (Every user of
-``pool.static`` uses it while the pool is open: collect's one-worker path, and
-tools/prf_model_comparison_sim.py, which submits to ``pool.executor`` inside the pool's ``with``
-under ``pool._spawning()`` and whose workers read driver._WORKER, their own copy.) **Time**: on the
+``pool.static`` uses it while the pool is open: collect's one-worker path, and -- as it was
+then -- notes/08's model-recovery simulation, which submitted to ``pool.executor`` inside the
+pool's ``with`` under ``pool._spawning()`` and whose workers read driver._WORKER, their own copy.) **Time**: on the
 mini session's three voxels (quick prefit) divNorm-neural's runs took 1.3-2.7 times as long as
 before the option (the Gaussian's prefit included); per voxel a Gaussian fit (cheap) and a second
 fit of the model, with the library also the nested end's re-check (above: +11 % on the test bars).
@@ -335,7 +335,7 @@ folds, frames, algorithm, prefit grid and hrfType were compared). In this proces
 Gaussian's fold fit given to both (`fold.fit(series, nested=g)`), its prefit is computed and its
 fit made once per fold; through `fold.static()` in a FitPool (analysis/prf/pool.py) the prefit is still
 computed once per fold, but each model's workers fit every voxel's Gaussian again (the same pRFFit
-call, the same numbers: `test_crossval_pool_path`) -- tools/prf_model_comparison_sim.py gives the
+call, the same numbers: `test_crossval_pool_path`) -- crossval.cross_validate gives the
 workers the Gaussian's fold fits with the tasks instead. (Before 2026-12-04's review fixes this
 text said "once per fold" for both.) `fit_results` passes each voxel's nestedStartWon on as a
 fourth value, which `fold.evaluate(series, *one)` keeps in the fold's result ('nestedStartWon')

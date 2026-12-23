@@ -506,11 +506,11 @@ work). The GUI run should count 216 tests. By hand
    tests/test_gui.py -rs`: the rfType list and the nestedStart row changed), the pRF tests
    (`python -m pytest tests/test_prf*.py -rs`), the click-through (the nestedStart row and its
    tooltip; a divNorm-neural run with levenberg-marquardt on an ROI: the note, d.nestedStartWon;
-   a divNorm + library run: the poles warning), optionally the simulation with --full-prefit
-   (README "pRF model comparison: model recovery (simulation)"); (3) next builds: the driver's
-   cross-validated analysis (pRFGUI's crossval box), the comparison tool, then the real data on
-   lV1/rV1 (he imports the FreeSurfer V1 labels in the GUI). Also open to his veto: crossval.py's
-   calls (notes/08 "Implementation status").
+   a divNorm + library run: the poles warning). (The optional simulation with --full-prefit and
+   (3), the builds that followed -- the cross-validated mode, built in session 21 and kept here,
+   the comparison tool, the real data -- went with the model comparison to a separate repository
+   on 2026-12-22: HANDOFF.md, Open items (m).) Also open to his veto: crossval.py's calls
+   (notes/08 "Implementation status").
 
 0000. **Sessions 13 and 14 (pRF speed; the elliptical model; the HRF library, 2026-12-03/04):
    his runs** (none writes into a session). DONE 2026-12-03 20:16-20:39: the pRF and GUI tests of

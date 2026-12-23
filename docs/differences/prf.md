@@ -874,8 +874,10 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   cross-validation and its pRFMergeParams keeps the new d's other fields (pRFMergeParams.m:25-26,
   97-107), so the merged d has no d.crossValidation, while saveAnalysis keeps the cvR2 and cvr
   overlays with the old voxels' values (saveAnalysis.m:138-139). Two cross-validated analyses of
-  the same voxels and folds are compared by tools/prf_compare_cv.py (README, "pRF model
-  comparison: comparing two cross-validated analyses").
+  the same voxels and folds can be compared from their records (crossval.cv_load gives back each
+  voxel's per-run SSres, SStot, R2 and r, its cvR2 and cvr, and cvR2 per stimulus type and label,
+  bit for bit); mrPyTools itself does not compare models (crossval.py's docstring, "Comparing
+  models").
 * **saveAnalysis**: a continued analysis (`params.mergeAnalysis`) saves with Merge without
   touching the overwritePolicy preference (MATLAB sets it to 'Merge' and back -- and leaves it
   'Merge' when the merge stops: "What MATLAB does with the port's 'gaussian-DoG-CSS' analyses",
