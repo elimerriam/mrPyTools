@@ -3,7 +3,10 @@ joint histogram) and analysis/registration.py est_motion3's mask: synthetic pair
 rigid transform, the question protocol, Stop, the padding, the masks, Reverse Contrast, the
 failures; est_motion3 bit for bit against its previous implementation and MATLAB's mask
 handling; one coarse run on the real pair (read only) when the data are there. The comparisons
-with MATLAB's own runs are tests/test_align_reference.py."""
+with MATLAB's own runs are tests/test_align_reference.py. Last section: the rigid-body motion
+estimated in millimetres for voxels that are not cubes (est_motion3's ``voxel_size``,
+AlignmentRun's ``matlab`` switch) -- a noise-free volume, head phantoms with a known answer,
+cubes bit for bit, ``matlab=True`` against the transcription of estMotion3.m."""
 
 import glob
 import os
@@ -1046,3 +1049,486 @@ def test_real_pair_coarse():
         corner_error(run.state.old_xform, stored, st.inplanes.shape)
     assert [e[2][:30] for e in events if e[0] == "message"][:2] == [
         "Please wait: Volume voxel size", "Please wait: interpolating sli"]
+
+
+# ----------------------------------------------------------------------------------------------
+# the rigid-body motion in millimetres: voxels that are not cubes (est_motion3's voxel_size,
+# AlignmentRun's matlab switch)
+# ----------------------------------------------------------------------------------------------
+def test_voxel_size_scale():
+    """The sizes relative to the smallest; None for cubes, also to a header's single precision."""
+    assert R.voxel_size_scale([2, 2, 2]) is None
+    assert R.voxel_size_scale([0.7, 0.699999988079071, 0.7]) is None
+    assert R.voxel_size_scale([-1.5, 1.5, 1.5]) is None                  # (the signs are dropped)
+    assert R.voxel_size_scale(np.array([[1.0], [1.0], [1 + 0.5e-5]])) is None
+    np.testing.assert_array_equal(R.voxel_size_scale([2.5, 2.5, 3.0]), [1, 1, 1.2])
+    np.testing.assert_array_equal(R.voxel_size_scale([4.5, -1.5, 1.5]), [3, 1, 1])
+    np.testing.assert_allclose(R.voxel_size_scale([1, 1, 1 + 2e-5]), [1, 1, 1 + 2e-5], rtol=0,
+                               atol=1e-15)
+    for bad in ([1, 1], [1, 1, 1, 1], [0, 1, 1], [np.nan, 1, 1], [np.inf, 1, 1], None, "abc"):
+        with pytest.raises(ValueError, match="voxel sizes"):
+            R.voxel_size_scale(bad)
+
+
+def test_est_motion3_voxel_size_of_cubes_changes_nothing():
+    """Cubes -- equal sizes, also to a header's single precision -- give MATLAB's estimate bit
+    for bit whatever the options (the weights too); so does any voxel size without the rotation
+    flag: an affine motion is the same fit in voxels and in millimetres."""
+    shape = (20, 22, 17)
+    base = brain(shape, 11)
+    v2 = R.warp_affine3(base, rigid(1.5, (0.3, -0.2, 0.4)), np.nan)
+    mask = np.random.default_rng(12).random(shape) > 0.2
+    crop = [[3, 4, 2], [18, 19, 16]]
+    cubes = ((0.7, 0.7, 0.7), (0.699999988079071, 0.7, 0.7), np.array([[3.0], [3.0], [3.0]]))
+    for rot in (True, False):
+        for robust in (False, True):
+            for phase in (False, True):
+                a, b = (base * (np.pi / 70), v2 * (np.pi / 70)) if phase else (base, v2)
+                want, ww = R.est_motion3(a, b, rot, robust, phase, crop, 2.5, 2, mask,
+                                         return_weights=True)
+                for vs in cubes + (() if rot else ((2.5, 2.5, 3.0), (1.5, 1.5, 4.5))):
+                    got, gw = R.est_motion3(a, b, rot, robust, phase, crop, 2.5, 2, mask,
+                                            return_weights=True, voxel_size=vs)
+                    label = f"rot {rot} robust {robust} phase {phase} sizes {np.ravel(vs)}"
+                    np.testing.assert_array_equal(got, want, err_msg=label)
+                    if robust:
+                        np.testing.assert_array_equal(gw, ww, err_msg=label)
+                    else:
+                        assert gw is None
+    # sizes that cannot be used are refused where they would be used
+    with pytest.raises(ValueError, match="voxel sizes"):
+        R.est_motion3(base, v2, True, voxel_size=(0, 1, 1))
+    np.testing.assert_array_equal(R.est_motion3(base, v2, False, voxel_size=(0, 1, 1)),
+                                  R.est_motion3(base, v2, False))
+
+
+def est_motion3_in_mm(vol1, vol2, robust_flag, phase_flag, crop, CB, SC, mask, sizes):
+    """A rigid-body step written out in millimetres on whole arrays, independently of
+    est_motion3's own code: estMotion3's derivatives (complex with the phase flag), each divided
+    by its voxel size; the positions of estMotion3's points -- every second voxel of the crop
+    -- in mm; the equations ``F . t + w . (P x F) = -ft`` (numpy's cross product), the real
+    parts over the imaginary ones; least squares or robustMest; the motion ``[R t]`` in mm taken
+    back to voxel coordinates by matrix products. ``sizes``: mm along y, x, z, used as they are
+    (est_motion3 divides them by the smallest)."""
+    vol1, vol2 = np.asarray(vol1), np.asarray(vol2)
+    if phase_flag:
+        vol1, vol2 = np.exp(1j * vol1), np.exp(1j * vol2)
+    F, D, cv = R._FILTER, R._DFILTER, R.conv_valid
+
+    def one(v):
+        t = cv(v, F, 2)
+        return (cv(cv(t, D, 1), F, 0), cv(cv(t, F, 1), D, 0), cv(cv(cv(v, D, 2), F, 1), F, 0),
+                cv(cv(t, F, 1), F, 0))
+    (dx1, dy1, dz1, b1), (dx2, dy2, dz2, b2) = one(vol1), one(vol2)
+    f = np.stack([(dx1 + dx2) / 2, (dy1 + dy2) / 2, (dz1 + dz2) / 2], axis=-1)     # x, y, z
+    ft = b2 - b1
+    use = ~(np.isnan(f).any(axis=-1) | np.isnan(ft))
+    if mask is not None:
+        use &= np.asarray(mask, bool)[2:-2, 2:-2, 2:-2]
+    shape = np.array(vol1.shape)
+    crop = np.array([[1, 1, 1], shape] if crop is None else crop, dtype=float)
+    lo = np.maximum(crop[0] - 2, 1).astype(int)
+    hi = np.minimum(crop[1] - 2, shape - 4).astype(int)
+    grid = np.zeros(use.shape, bool)
+    grid[lo[0] - 1:hi[0]:2, lo[1] - 1:hi[1]:2, lo[2] - 1:hi[2]:2] = True
+    iy, ix, iz = np.nonzero(use & grid)
+    sy, sx, sz = (float(s) for s in sizes)
+    s = np.array([sx, sy, sz])
+    P = np.column_stack([ix + 3.0, iy + 3.0, iz + 3.0]) * s          # the points, in mm
+    Fm = f[iy, ix, iz] / s                                           # the derivatives, per mm
+    A = np.column_stack([Fm, np.cross(P, Fm)])
+    b = -ft[iy, ix, iz]
+    if np.iscomplexobj(A):
+        A, b = np.vstack([A.real, A.imag]), np.concatenate([b.real, b.imag])
+    p = R.robust_mest(A, b, CB, SC)[0] if robust_flag else np.linalg.lstsq(A, b, rcond=None)[0]
+    T = np.eye(4)
+    T[:3, :3] = R.quat_r2mat(R.quat_rot(p[3:6]))
+    T[:3, 3] = p[:3]
+    S = np.diag([sx, sy, sz, 1.0])
+    return np.linalg.solve(S, T @ S)
+
+
+def test_est_motion3_voxel_size_against_the_equations_written_out():
+    """est_motion3 with voxel sizes against the rigid-body equations written out in millimetres
+    (est_motion3_in_mm): least squares and robust, the phase flag, a crop, a mask -- and it is
+    another estimate than MATLAB's."""
+    shape = (20, 22, 17)
+    base = brain(shape, 21)
+    v2 = R.warp_affine3(base, rigid(1.5, (0.3, -0.2, 0.4)), np.nan)
+    mask = np.random.default_rng(22).random(shape) > 0.2
+    crop = [[3, 4, 2], [18, 19, 16]]
+    for sizes in ((2.5, 2.5, 3.0), (1.5, 1.5, 4.5), (0.9, 2.0, 0.43)):
+        for robust in (False, True):
+            for phase in (False, True):
+                a, b = (base * (np.pi / 70), v2 * (np.pi / 70)) if phase else (base, v2)
+                for cr, m in ((None, None), (crop, None), (None, mask), (crop, mask)):
+                    label = (f"sizes {sizes} robust {robust} phase {phase} crop {cr is not None} "
+                             f"mask {m is not None}")
+                    got = R.est_motion3(a, b, True, robust, phase, cr, 2.5, 2, m,
+                                        voxel_size=sizes)
+                    want = est_motion3_in_mm(a, b, robust, phase, cr, 2.5, 2, m, sizes)
+                    np.testing.assert_allclose(got, want, rtol=0, atol=1e-9, err_msg=label)
+                    voxels = R.est_motion3(a, b, True, robust, phase, cr, 2.5, 2, m)
+                    assert np.abs(got - voxels).max() > 1e-4, label
+
+
+MM_SHAPE = (26, 30, 16)              # (y, x, z)
+MM_SIZES = (2.0, 2.5, 5.0)           # mm along y, x, z
+
+
+def _smooth_volume(xform, seed=31):
+    """A smooth function of position (a dozen Gaussian blobs, 7 to 14 mm wide) sampled without
+    interpolation on MM_SHAPE voxels of MM_SIZES mm: ``vol(y, x, z) = f(S * xform * [x; y; z;
+    1])`` at estMotion3's 1-based voxel coordinates, ``S = diag([sx sy sz 1])``."""
+    rng = np.random.default_rng(seed)
+    sy, sx, sz = MM_SIZES
+    box = np.array([sx * MM_SHAPE[1], sy * MM_SHAPE[0], sz * MM_SHAPE[2]])
+    centres = rng.uniform(0.15 * box, 0.85 * box, (12, 3))
+    widths = rng.uniform(7.0, 14.0, 12)
+    heights = rng.uniform(0.5, 1.5, 12) * rng.choice([-1.0, 1.0], 12)
+    Y, X, Z = np.meshgrid(*[np.arange(1.0, n + 1) for n in MM_SHAPE], indexing="ij")
+    Q = np.stack([X, Y, Z, np.ones_like(X)], axis=-1) @ np.asarray(xform, dtype=float).T
+    P = Q[..., :3] * np.array([sx, sy, sz])
+    out = np.zeros(MM_SHAPE)
+    for c, w, h in zip(centres, widths, heights):
+        out += h * np.exp(-np.sum((P - c) ** 2, axis=-1) / (2 * w ** 2))
+    return out
+
+
+def _iterate_est_motion3(steps, **kw):
+    """computeAlignment's loop on the smooth volume, without noise or interpolation: ``vol1``
+    the volume after a rigid-body motion in mm (2, -1.5 and 1 degrees about its centre, then
+    1.5, -1 and 2 mm), ``vol2`` the volume at the alignment so far, ``xform = xform * M``.
+    Returns the alignment, the true one (the motion in voxel coordinates, ``S \\ T * S``), the
+    last step and ``S``."""
+    sy, sx, sz = MM_SIZES
+    S = np.diag([sx, sy, sz, 1.0])
+    centre = np.array([sx * (MM_SHAPE[1] + 1), sy * (MM_SHAPE[0] + 1), sz * (MM_SHAPE[2] + 1)]) / 2
+    to, back = np.eye(4), np.eye(4)
+    to[:3, 3], back[:3, 3] = -centre, centre
+    T = rigid(0, (1.5, -1.0, 2.0)) @ back @ rigid(2.0, (0, 0, 0), axis=0) \
+        @ rigid(-1.5, (0, 0, 0), axis=1) @ rigid(1.0, (0, 0, 0), axis=2) @ to
+    true = np.linalg.solve(S, T @ S)
+    vol1 = _smooth_volume(true)
+    xform, M = np.eye(4), np.eye(4)
+    for _ in range(steps):
+        M = R.est_motion3(vol1, _smooth_volume(xform), True, False, False, None, 2.5, 2, **kw)
+        xform = xform @ M
+    return xform, true, M, S
+
+
+def _mm_corner_distance(a, b):
+    """Voxels between where two xforms put MM_SHAPE's corners (estMotion3's coordinates)."""
+    c = np.array([[x, y, z, 1.0] for x in (1, MM_SHAPE[1]) for y in (1, MM_SHAPE[0])
+                  for z in (1, MM_SHAPE[2])]).T
+    return float(np.linalg.norm(((np.asarray(a) - np.asarray(b)) @ c)[:3], axis=0).max())
+
+
+def test_est_motion3_voxel_size_estimates_a_rigid_motion_in_mm():
+    """Without noise or interpolation: a smooth function of position sampled on voxels of 2.5 x
+    2 x 5 mm, before and after a rigid-body motion. With the voxel sizes the iterated estimate
+    converges to that motion itself (measured 3e-15 voxel at the corners after 10 steps), a
+    rotation and a translation in mm to rounding. Without them -- MATLAB's estMotion3 -- it
+    converges too, after one step, but to the best rotation of the voxel coordinates: 0.62 voxel
+    from the motion at the corners, and no rigid body in mm."""
+    xform, true, last, S = _iterate_est_motion3(10, voxel_size=MM_SIZES)
+    assert _mm_corner_distance(xform, true) < 1e-9
+    np.testing.assert_allclose(last, np.eye(4), rtol=0, atol=1e-9)
+    in_mm = S @ xform @ np.linalg.inv(S)
+    np.testing.assert_allclose(in_mm[:3, :3].T @ in_mm[:3, :3], np.eye(3), rtol=0, atol=1e-12)
+    assert np.linalg.det(in_mm[:3, :3]) > 0
+    # the same voxels in other units, or the sizes as a column: the same numbers
+    first = _iterate_est_motion3(1, voxel_size=MM_SIZES)[0]
+    np.testing.assert_array_equal(_iterate_est_motion3(1, voxel_size=(20.0, 25.0, 50.0))[0],
+                                  first)
+    np.testing.assert_array_equal(
+        _iterate_est_motion3(1, voxel_size=np.array(MM_SIZES)[:, None])[0], first)
+    # MATLAB's estimate: a rotation and a translation of the voxel coordinates
+    voxels, _, last, _ = _iterate_est_motion3(10)
+    np.testing.assert_allclose(last, np.eye(4), rtol=0, atol=1e-9)          # (converged)
+    np.testing.assert_allclose(voxels[:3, :3].T @ voxels[:3, :3], np.eye(3), rtol=0, atol=1e-12)
+    assert _mm_corner_distance(voxels, true) > 0.3
+    in_mm = S @ voxels @ np.linalg.inv(S)
+    assert np.abs(in_mm[:3, :3].T @ in_mm[:3, :3] - np.eye(3)).max() > 0.01
+
+
+def _phantom_runs(svox, sshape, seed=1, reverse=False, **kw):
+    """Compute Coarse Alignment, then Compute Alignment, from the headers, on the head-like
+    phantom of tests/test_align_external.py: a source of ``svox`` mm voxels cut out of a 1.5 mm
+    destination after a rigid-body motion of the head that the headers do not know (3, -2 and
+    2.5 degrees, 3, -4 and 3.5 mm: 10 to 14 mm at the source's corners). ``reverse``: the
+    source's contrast inverted and Reverse Contrast on. ``kw``: AlignmentRun's keywords. Returns
+    the state, the two runs, the mm between the alignment and the true one at the source's
+    corners, and how far the alignment is from a rigid body in mm (align/external.py
+    ``alignment_frames``)."""
+    import test_align_external as X
+    from mrpytools.align import external as E
+    st, true, G = X.phantom_case(svox=svox, sshape=sshape, seed=seed, invert=reverse)
+    st.display_alignment_steps = False
+    st.reverse_contrast_alignment = reverse
+    runs = []
+    for resolution in ("coarse", "fine"):
+        runs.append(C.AlignmentRun(st, resolution, **kw))
+        drive(runs[-1])
+    return (st, runs, X.corner_error(st.xform, true, st.inplanes.shape, G),
+            E.alignment_frames(st).misfit)
+
+
+THICK = dict(svox=(1.5, 1.5, 4.5), sshape=(96, 96, 16))            # a thick-slice inplane anatomy
+FEW_SLICES = dict(svox=(1.5, 1.5, 4.5), sshape=(96, 96, 12))       # ... of 12 slices: padded
+RUN_VOXELS = dict(svox=(2.5, 2.5, 3.0), sshape=(64, 64, 24), seed=8)     # a run aligned directly
+ALL_DIFFERENT = dict(svox=(3.0, 2.0, 2.5), sshape=(54, 80, 30))    # which size is which dimension's
+
+
+def _millimetres_notice(sizes, reduced=False):
+    return ("(computeAlignment) The source's voxels are not cubes (" + sizes + " mm"
+            + (" after the reduction" if reduced else "") + "): the rigid-body motion is "
+            "estimated in millimetres. MATLAB's mrAlign estimates it in voxels, which is not a "
+            "rigid-body motion with such voxels (in a script, matlab=True reproduces MATLAB).")
+
+
+def _notices(run):
+    return [text for _kind, text in run.messages if "rigid-body motion is estimated" in text]
+
+
+@pytest.mark.parametrize("case, near, far, sheared, coarse, fine", [
+    (THICK, 0.4, 2.0, 0.5, "3 x 3 x 4.5", "1.5 x 1.5 x 4.5"),
+    (FEW_SLICES, 0.4, 2.0, 0.5, "3 x 3 x 4.5", "1.5 x 1.5 x 4.5"),
+    (RUN_VOXELS, 0.6, 1.0, 0.8, "5 x 5 x 3", "2.5 x 2.5 x 3"),
+    (ALL_DIFFERENT, 0.7, 1.5, 0.8, "3 x 4 x 5", "3 x 2 x 2.5")])
+def test_run_on_voxels_that_are_not_cubes_is_a_rigid_motion_in_mm(case, near, far, sheared,
+                                                                 coarse, fine):
+    """A source whose voxels are not cubes, a known rigid-body motion: the runs end within a few
+    tenths of a millimetre of it at the source's corners (measured: 0.09 mm with 1.5 x 1.5 x 4.5
+    mm voxels and 0.02 mm with only 12 such slices, which computeAlignment pads; 0.19 mm with
+    2.5 x 2.5 x 3 mm; 0.37 mm with 3 x 2 x 2.5 mm; a source of 2.5 mm cubes ends at 0.1 to 0.3
+    mm) and the alignment is a rigid-body transformation in mm, as the headers' was; each run
+    says once that it estimates in millimetres, with the sizes of the voxels it estimates on
+    (mrReduceVolume reduces each dimension by its own factor). The 3 x 2 x 2.5 mm source says
+    which size belongs to which dimension: with the first two taken the other way round the same
+    runs end 12 mm away. With matlab=True -- MATLAB's estimate in voxels -- the runs end
+    millimetres away (measured 3.5, 3.4, 1.8 and 2.8 mm) at an alignment that is no rigid body
+    in mm (0.8, 0.9, 1.5 and 1.2 mm at the corners)."""
+    st, runs, err, misfit = _phantom_runs(**case)
+    assert err < near, err
+    assert misfit < 1e-6, misfit
+    assert st.xform_is_rigid_body
+    assert _notices(runs[0]) == [_millimetres_notice(coarse, True)]
+    assert _notices(runs[1]) == [_millimetres_notice(fine)]
+    assert ("disp", _millimetres_notice(fine)) in runs[1].messages
+    np.testing.assert_array_equal(runs[0].voxel_size, [float(v) for v in coarse.split(" x ")])
+    np.testing.assert_array_equal(runs[1].voxel_size, case["svox"])
+    assert not runs[0].matlab and not runs[1].matlab
+    padded = ("disp", "Only 12 slices. Padding by replicating first and last slice.")
+    assert all((padded in r.messages) == (case is FEW_SLICES) for r in runs)
+    stm, runsm, errm, misfitm = _phantom_runs(matlab=True, **case)
+    assert errm > far and misfitm > sheared, (errm, misfitm)
+    assert stm.xform_is_rigid_body                  # (computeAlignment's flag: the option chosen)
+    assert [r.voxel_size for r in runsm] == [None, None] and runsm[0].matlab
+    assert _notices(runsm[0]) == _notices(runsm[1]) == []
+
+
+def test_reverse_contrast_run_on_voxels_that_are_not_cubes():
+    """Reverse Contrast (the phase flag: complex derivatives) with voxels that are not cubes -- a
+    run aligned directly to the anatomy: the default ends within 0.9 mm of the true alignment
+    (measured 0.43; MATLAB's estimate 1.04) and is a rigid body in mm, where matlab=True is
+    not (1.0 mm at the corners)."""
+    case = dict(svox=(2.5, 2.5, 3.0), sshape=(64, 64, 24), reverse=True)
+    st, runs, err, misfit = _phantom_runs(**case)
+    assert err < 0.9 and misfit < 1e-6, (err, misfit)
+    assert st.reversed_contrast == 1
+    assert _notices(runs[1]) == [_millimetres_notice("2.5 x 2.5 x 3")]
+    stm, runsm, errm, misfitm = _phantom_runs(matlab=True, **case)
+    assert misfitm > 0.6 and _notices(runsm[1]) == [], (errm, misfitm)
+
+
+def test_matlab_true_is_matlabs_estmotion3(monkeypatch):
+    """matlab=True: every step is estMotion3 called with MATLAB's nine arguments -- a stand-in
+    that takes no others and computes with the whole-array transcription of estMotion3.m gives
+    the same alignment bit for bit --, and nothing is said: the port as it was before
+    2026-12-23, when it followed MATLAB here. (Measured then on this pair, on the computer the
+    change was made on: 1.098 mm from the true alignment, 1.065 mm off a rigid body -- and the
+    same after it with matlab=True; the bounds below leave room for another LAPACK.) The
+    default on the same pair: 0.52 mm, a rigid body. MATLAB_VOXEL_RIGID does what matlab=True
+    does for every run that does not say."""
+    case = dict(svox=(2.5, 2.5, 3.0), sshape=(64, 64, 24), seed=1)
+    st, runs, err, misfit = _phantom_runs(matlab=True, **case)
+    assert err > 0.7 and misfit > 0.7, (err, misfit)
+    assert _notices(runs[0]) == _notices(runs[1]) == []
+    std, runsd, errd, misfitd = _phantom_runs(**case)
+    assert errd < 0.8 and misfitd < 1e-6, (errd, misfitd)
+
+    def nine(vol1, vol2, rot, robust, phase, crop, cb, sc, mask):
+        return est_motion3_literal(vol1, vol2, rot, robust, phase, crop, cb, sc, mask)[0]
+    monkeypatch.setattr(C, "est_motion3", nine)
+    st2, runs2, _, _ = _phantom_runs(matlab=True, **case)
+    np.testing.assert_array_equal(st2.xform, st.xform)
+    assert [r.iterations for r in runs2] == [r.iterations for r in runs]
+    # the module's switch: for every run that does not say
+    monkeypatch.setattr(C, "MATLAB_VOXEL_RIGID", True)
+    st3, runs3, _, _ = _phantom_runs(**case)
+    np.testing.assert_array_equal(st3.xform, st.xform)
+    assert runs3[0].matlab and C.AlignmentRun(st3, matlab=False).matlab is False
+    monkeypatch.setattr(C, "MATLAB_VOXEL_RIGID", False)
+    assert C.AlignmentRun(st3).matlab is False and C.AlignmentRun(st3, matlab=1).matlab is True
+
+
+def test_cubic_voxels_run_as_before(monkeypatch):
+    """Cubes: nothing changes. The default run and matlab=True are the same alignment bit for
+    bit, with the same messages; every estMotion3 call has MATLAB's nine arguments (the Spy
+    takes no others) -- the call the port made before the change (measured then and now: 0.287
+    mm from the true alignment). Voxel sizes that differ in a header's single precision are
+    cubes too."""
+    cubes = dict(svox=(2.5, 2.5, 2.5), sshape=(64, 64, 28))
+    st, runs, err, misfit = _phantom_runs(**cubes)
+    stm, runsm, _, _ = _phantom_runs(matlab=True, **cubes)
+    np.testing.assert_array_equal(st.xform, stm.xform)
+    assert [r.messages for r in runs] == [r.messages for r in runsm]
+    assert [r.voxel_size for r in runs] == [None, None]
+    assert _notices(runs[0]) == _notices(runs[1]) == []
+    assert err < 0.6 and misfit < 1e-6, (err, misfit)
+    spy = Spy()
+    monkeypatch.setattr(C, "est_motion3", spy)
+    sts, runss, _, _ = _phantom_runs(**cubes)
+    np.testing.assert_array_equal(sts.xform, st.xform)
+    assert len(spy.calls) == sum(r.iterations for r in runss) > 2
+    vol, inpl, truth, start = make_pair()
+    single = make_state(vol, inpl, start, ivs=(0.699999988079071, 0.7, 0.7))
+    single.n_iter = 1
+    run = C.AlignmentRun(single)
+    drive(run, answers={"max_iterations": "No"})
+    assert run.voxel_size is None and _notices(run) == []
+
+
+def test_voxel_sizes_reach_estmotion3_only_for_a_rigid_body_motion(pair, monkeypatch):
+    """What reaches estMotion3: the sizes of the voxels it works on (the source's times the
+    reduction factors) when they are not cubes and Rigid-body Alignment is on; nothing more --
+    MATLAB's call -- without Rigid-body Alignment, when the reduction leaves cubes, with
+    matlab=True, and for a source whose voxel sizes cannot be used (which is said)."""
+    vol, inpl, truth, start = pair
+    sizes, phases = [], []
+
+    def em(*a, **kw):
+        assert set(kw) <= {"voxel_size"} and len(a) == 9
+        sizes.append(None if "voxel_size" not in kw else np.array(kw["voxel_size"], float))
+        phases.append(a[4])
+        return R.est_motion3(*a, **kw)
+    monkeypatch.setattr(C, "est_motion3", em)
+
+    def one(resolution="fine", ivs=(1.0, 1.0, 2.0), matlab=None, **options):
+        del sizes[:], phases[:]
+        st = make_state(vol, inpl, start, ivs=ivs)
+        st.n_iter = 1
+        for name, value in options.items():
+            setattr(st, name, value)
+        run = C.AlignmentRun(st, resolution, matlab=matlab)
+        run.events = drive(run, answers={"max_iterations": "No"})
+        assert len(sizes) == 1
+        return st, run, sizes[0]
+
+    st, run, got = one()
+    np.testing.assert_array_equal(got, [1, 1, 2])
+    np.testing.assert_array_equal(run.voxel_size, [1, 1, 2])
+    assert _notices(run) == [_millimetres_notice("1 x 1 x 2")] and st.xform_is_rigid_body
+    assert run.messages == [("disp", C._WAIT_IC), ("disp", _millimetres_notice("1 x 1 x 2")),
+                            ("disp", C._WAIT_IC)]
+    # the notice comes once the wait bar is open, before the step it is about is shown
+    kinds = [e[0] for e in run.events]
+    at = run.events.index(("message", "disp", _millimetres_notice("1 x 1 x 2")))
+    assert kinds.index("progress") < at < kinds.index("display")
+    # Reverse Contrast (the phase flag): the sizes all the same
+    st, run, got = one(reverse_contrast_alignment=True)
+    np.testing.assert_array_equal(got, [1, 1, 2])
+    assert phases == [True] and _notices(run) == [_millimetres_notice("1 x 1 x 2")]
+    # sizes that differ beyond num2str's five digits are printed with more
+    st, run, got = one(ivs=(2.0, 2.0, 2.00003))
+    np.testing.assert_array_equal(got, [2, 2, 2.00003])
+    assert _notices(run) == [_millimetres_notice("2 x 2 x 2.00003")]
+    # coarse: each dimension reduced by its own factor (3 mm at least: 3, 3 and 2)
+    st, run, got = one("coarse")
+    np.testing.assert_array_equal(got, [3, 3, 4])
+    assert _notices(run) == [_millimetres_notice("3 x 3 x 4", True)]
+    # ... which can leave cubes: 2 x 2 x 4 mm reduced by 2, 2 and 1
+    st, run, got = one("coarse", ivs=(2.0, 2.0, 4.0))
+    assert got is None and run.voxel_size is None and _notices(run) == []
+    st, run, got = one("fine", ivs=(2.0, 2.0, 4.0))
+    np.testing.assert_array_equal(got, [2, 2, 4])
+    # without Rigid-body Alignment: MATLAB's call (an affine motion needs no voxel size)
+    st, run, got = one(rigid_body_alignment=False)
+    assert got is None and run.voxel_size is None and _notices(run) == []
+    assert not st.xform_is_rigid_body
+    # matlab=True, also through compute_alignment
+    st, run, got = one(matlab=True)
+    assert got is None and run.voxel_size is None and _notices(run) == []
+    del sizes[:]
+    st = make_state(vol, inpl, start, ivs=(1.0, 1.0, 2.0))
+    st.n_iter = 1
+    said = []
+    C.compute_alignment(st, "fine", ask=lambda *q: "No", on_message=lambda k, t: said.append(t),
+                        matlab=True)
+    assert sizes == [None] and not any("millimetres" in t for t in said)
+    del sizes[:]
+    st = make_state(vol, inpl, start, ivs=(1.0, 1.0, 2.0))
+    st.n_iter = 1
+    C.compute_alignment(st, "fine", ask=lambda *q: "No", on_message=lambda k, t: said.append(t))
+    np.testing.assert_array_equal(sizes[0], [1, 1, 2])
+    assert said.count(_millimetres_notice("1 x 1 x 2")) == 1
+    # a source without usable voxel sizes: estimated in voxels, and said
+    for ivs, what in (((np.nan, 1.0, 2.0), "NaN x 1 x 2"), (None, "none")):
+        st, run, got = one(ivs=ivs) if ivs is not None else one(inplane_voxel_size=None)
+        assert got is None and run.voxel_size is None
+        assert _notices(run) == [
+            "(computeAlignment) The source's voxel sizes (" + what + ") cannot be used: the "
+            "rigid-body motion is estimated in voxels, as MATLAB's mrAlign estimates it -- a "
+            "rigid-body motion in millimetres only if the voxels are cubes."]
+    # the helper: the sizes used, None for cubes, the text for sizes that cannot be used
+    np.testing.assert_array_equal(
+        C._estimation_voxel_size([1.5, 1.5, 4.5], np.eye(4))[0], [1.5, 1.5, 4.5])
+    assert C._estimation_voxel_size([2, 2, 4], np.diag([2, 2, 1, 1.0])) == (None, None)
+    got, text = C._estimation_voxel_size([1, 1, 1], np.diag([4, 3, 3, 1.0]))
+    np.testing.assert_array_equal(got, [4, 3, 3])
+    assert text is None
+    assert C._estimation_voxel_size([0, 1, 1], np.eye(4)) == (None, "0 x 1 x 1")
+    assert C._estimation_voxel_size([1, 1], np.eye(4)) == (None, "1 x 1")
+    assert C._estimation_voxel_size(None, np.eye(4)) == (None, "none")
+
+
+def test_voxels_pair_tool(tmp_path, capsys):
+    """tools/mralign_voxels_pair.py, which writes the synthetic pair MATLAB's side of this check
+    runs on (suite 'mralignvoxels', tests/test_align_voxels_reference.py): the two files, the
+    numbers it prints (the default within 0.4 mm of the true alignment and rigid; matlab=True
+    millimetres away and not), MATLAB's command with the folder; a state loaded from the files
+    is the one made from the pair in memory; an existing folder is refused."""
+    import importlib.util
+    import re
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools",
+                        "mralign_voxels_pair.py")
+    spec = importlib.util.spec_from_file_location("mralign_voxels_pair", path)
+    P = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(P)
+    folder = tmp_path / "pair"
+    assert P.main([str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert sorted(os.listdir(folder)) == ["destination.nii", "source.nii"]
+    numbers = dict(re.findall(r"^  (default|matlab=True) [^:]*: ([\d.]+, [\d.]+)$", out, re.M))
+    err, misfit = (float(v) for v in numbers["default"].split(", "))
+    assert err < 0.4 and misfit == 0.0
+    err, misfit = (float(v) for v in numbers["matlab=True"].split(", "))
+    assert err > 2.0 and misfit > 0.5
+    assert (f"mralign_check('{folder / 'destination.nii'}', '{folder / 'source.nii'}', 200, "
+            f"'{os.path.basename(P.REFERENCE)}')") in out
+    pair = P.make_pair()
+    held, made = P.load_state(str(folder)), P.state_of(pair)
+    np.testing.assert_array_equal(held.volume, made.volume)
+    np.testing.assert_array_equal(held.inplanes, made.inplanes)
+    np.testing.assert_array_equal(held.volume_voxel_size, [1.5, 1.5, 1.5])
+    np.testing.assert_array_equal(held.inplane_voxel_size, [1.5, 1.5, 4.5])
+    np.testing.assert_allclose(held.xform, made.xform, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(np.asarray(held.inplane_hdr.qform44, float), pair["H_s"], rtol=0,
+                               atol=1e-12)
+    assert P.distances(made, pair["true"], pair) == (0.0, pytest.approx(0, abs=1e-9))
+    assert P.distances(made, made.xform, pair)[0] > 10          # (the headers' alignment)
+    with pytest.raises(SystemExit):
+        P.main([str(folder)])
+    assert sorted(os.listdir(folder)) == ["destination.nii", "source.nii"]
+    assert P.matlab_result(str(tmp_path / "none.mat")) is None

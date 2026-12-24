@@ -96,6 +96,17 @@ session ran the experiments they had written and took up what those showed (item
 his decision ((p), (d)): mrAlign's own rigid-body estimation works in voxels, so with source
 voxels that are not cubes its result is not a rigid body in millimetres** -- 1.9-3.5 mm from the
 truth for a 3 degree tilt of a 1.5 x 1.5 x 4.5 mm source, 0.15-0.36 mm with cubic voxels.
+**Decided and fixed, 2026-12-23/24 (a session of its own, started by his decision): Compute
+Alignment estimates its rigid-body motion in millimetres** -- estMotion3 gets the sizes of the
+voxels it works on (analysis/registration.py `est_motion3(..., voxel_size=)`; align/compute.py
+`AlignmentRun(..., matlab=None)`, `MATLAB_VOXEL_RIGID`), so what a run adds is a rigid-body
+transformation in mm whatever the voxels' shape: that source now ends 0.08-0.12 mm from the
+truth (MATLAB's way 3.3-3.6 mm). **For a source whose voxels are not cubes mrPyTools now
+computes another alignment than MATLAB**; cubes are MATLAB's call unchanged, bit for bit;
+`matlab=True` reproduces MATLAB. MATLAB's sources say the same (read on GitHub: estMotion3.m
+has no voxel size); **MATLAB's own run on a synthetic pair is his, one command, not blocking:
+Open items (p), (5)**. Beside it, for his decision: **motion compensation estimates its
+rigid-body motion in voxels too** (Development candidates 8).
 Still open from session 21: Open items (m) (his runs; the model comparison itself left mrPyTools
 on 2026-12-22, his decision). Earlier status
 paragraphs, every "What session N did" and the notes of sessions 1-10:
@@ -173,6 +184,7 @@ paragraphs, every "What session N did" and the notes of sessions 1-10:
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-24 (mrAlign's rigid-body estimate in millimetres; in Claude Code on the work Mac, whose sandbox is another one: "Claude sandbox notes"): the whole non-GUI suite in one run (25 min), **4731 passed**, 509 skipped, 39 failed and 22 errors -- none the code's and none in mrAlign, registration, motion compensation, tutorials 1-5 or the registry: that sandbox refuses process pools (the pRF pool's tests, tutorials 6-7's), its AFNI stand-ins' script finds a python without numpy, the data folders cannot be read (two tests) and test_editstimfile misses a module. Every tests/test_align*.py passes (686 collected, with the real FLIRT, 3dAllineate, align_epi_anat.py and bbregister; skipped: the 3 ANTs tests, the real pair's and the 4 of the new suite mralignvoxels, which wait for MATLAB), mrAlign's 30 window tests offscreen. Not run there: the real pair's reference tests and the main window's GUI tests -- his Mac (Open items (p), (5b)).
    On 2026-12-20 (session 22, the end: zoom and pan, the six drawing features and their reviews' fixes, commit 6d1175c): all twenty parts pass, **4665 passed**, 513 skipped -- **no data folder connected** (the skips are the data sets', scipy's, PySide6's, the four missing references' and the opt-in ones', as on the line below); parts one after the other, 20-105 s each, with the sitecustomize.py against the slow fsync. (The day before, on the features' commit 7f32beb in a clone without validation/out: 4406 passed, 741 skipped.)
    On 2026-12-19 (session 22, zoom and pan: commits 61f8432, fffeede): not the whole suite -- the change is in the gui modules (not imported without Qt), gui/viewport.py and the documents: tests/test_viewport.py (51), the repository-rule tests (public_repo, hygiene, layering, mlab_rule), test_roi_tools.py, test_gui_logic.py and part `tut` (32) pass; the window's code under the fake Qt (scratch scripts: the zoom's scenarios, the review's findings as fixed, the three new GUI tests mirrored on fourteen image shapes, canvas sizes and aspects). The whole suite is run again at the end of the session's drawing features.
    On 2026-12-19 (session 22, the ROI tools' editable corners): all twenty parts pass, **4564 passed**, 513 skipped -- **no data folder connected** (only the repository and the MATLAB sources of mrTools: the skips are the data sets', scipy's, PySide6's, the four missing references' and the opt-in ones'; the change touches no code that reads the data). fsync slow again: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py; the parts one after the other (a-d in parallel with another part ran past the limit twice, alone 45 s).
@@ -261,7 +273,7 @@ paragraphs, every "What session N did" and the notes of sessions 1-10:
 | mrDispOverlay | **shows maps in the window** (session 18, 2026-12-07): `mr_disp_overlay(map, scan, group)` opens the mrLoadRet window in-process (IPython / Jupyter live; a script waits, or `block=False` + `wait_for_windows()`), `get_mlr_view()`, every MATLAB option (keywords or evalargs strings), `mrpytools disp-overlay` for NIfTI maps made by other programs; read-only sticks to the folder (core/mlr.py); save_analysis prints 'Saving <file>...done'. **Validated against his MATLAB** (dispoverlay_check, 2026-12-08: 71 of 71); his GUI tests pass (202 of 203, the error test-side and fixed) and the non-GUI suite (4808). **The guide: docs/mr_disp_overlay.md** (session 18 part 2; its tests pass on his Mac, 2026-12-08 14:59). **Left**: his read of the guide and a click-through (Open items 00000 (j)) |
 | tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Tutorials 6 (retinotopy with corAnal) and 7 (pRF fitting: core, then going further) since session 19 (2026-12-09), on tutorial 1-3's session with a synthetic retinotopy subject and real mglRetinotopy stimfiles (his runs and read: Open items 00000 (k)). **Tutorial 8, regions of interest (drawing; coordinates across bases), with a film** (session 22, 2026-12-20: docs/tutorials/08_rois.md, 08_rois_video, tools/roi_tutorial; tests/test_tutorial_rois.py; his render and read: Open items (o)). Next candidates: surfaces and flat maps (after their development, his decision) |
 | 7 — polish | not started (PLAN.md §4) |
-| mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0). **Since session 23 (2026-12-23): Compute Alignment with > ANTs / AFNI / FSL FLIRT / FreeSurfer bbregister** -- an external program's linear registration from the alignment shown, in the background, with Undo (align/external.py; checked against the real FLIRT, 3dAllineate, align_epi_anat.py and bbregister, ANTs' conversion against ITK; **antsRegistration never run**, his tests and click-through: Open items (p)) |
+| mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0). **Since session 23 (2026-12-23): Compute Alignment with > ANTs / AFNI / FSL FLIRT / FreeSurfer bbregister** -- an external program's linear registration from the alignment shown, in the background, with Undo (align/external.py; checked against the real FLIRT, 3dAllineate, align_epi_anat.py and bbregister, ANTs' conversion against ITK; **antsRegistration never run**, his tests and click-through: Open items (p)). **Since 2026-12-24 Compute Alignment's rigid-body motion is estimated in millimetres** (MATLAB's: in voxels, no rigid body for a source whose voxels are not cubes -- such a source now gets another alignment than in MATLAB; `matlab=True` reproduces MATLAB; cubes unchanged bit for bit): its tests pass in the sandbox, **MATLAB's own run on a synthetic pair pending** (suite `mralignvoxels`, Open items (p), (5)) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext; **since session 21 (2026-12-15/16, notes/09)** the fitting engine is analysis/prf/pool.py (FitStatic with every fit switch, VoxelFit, fit_voxel, fit_voxels, FitPool), crossval.cross_validate, fit.model_context; the compatibility checks are one module (analysis/prf/signature.py, with a crossValidation key ready), the per-voxel fields one table (fields.py), and each scan's d keeps provenance records (core/provenance.py; they warn, never refuse) -- and since the same session **the cross-validated mode** (pRFGUI's crossval box: crossvalFolds, crossvalFullFit; d.crossValidation; overlays cvR2, cvr) (notes/08 "Built since"; the comparison tools built on it left mrPyTools on 2026-12-22: Open items (m)) |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
@@ -298,11 +310,38 @@ unchanged on 2026-12-16; open it for an item's commands). What is left:
   mrAlign's own on a mean EPI. (4) **His calls, open to veto**: linear only and from the
   alignment shown; no search by default; the defaults taken from Rigid-body Alignment and
   Reverse Contrast; the crop region not used; AFNI's two programs in one dialog; where the
-  programs are looked for (the list: item (p), (c)). (5) **His decision on a finding: mrAlign's
-  own rigid-body estimation works in voxels** -- with source voxels that are not cubes the
-  result is not a rigid body in millimetres and ends 1-3.5 mm from the truth for a 3 degree
-  tilt (item (p), (d): the table; MATLAB not checked). Fix it by default with `matlab=True`
-  reproducing MATLAB, as the project does for a data error, or leave it as MATLAB's? (6) **An
+  programs are looked for (the list: item (p), (c)). (5) **mrAlign's own rigid-body estimation
+  worked in voxels: decided and fixed (2026-12-23/24)** -- with source voxels that are not cubes
+  MATLAB's result is not a rigid body in millimetres and ends 1-3.5 mm from the truth for a 3
+  degree tilt; **Compute Alignment now estimates in millimetres by default, `matlab=True`
+  reproduces MATLAB** (docs/differences/mralign.md, the first table; item (p), (d)). **So for
+  such a source his alignments from mrPyTools differ from MATLAB's.** What is left for him:
+  (5a) **MATLAB's own run on a synthetic pair** (a minute; the suite `mralignvoxels`, whose 4
+  tests skip until then) -- in the venv, a folder that does not exist yet:
+  ```
+  python tools/mralign_voxels_pair.py /tmp/mrpy_align_voxels
+  ```
+  then in MATLAB (mrLoadRet and mrAlign not running), after
+  `addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation`:
+  ```
+  mralign_check('/tmp/mrpy_align_voxels/destination.nii', '/tmp/mrpy_align_voxels/source.nii', 200, 'reference_mralignvoxels.mat')
+  ```
+  then `python tools/reference_manifest.py --update mralignvoxels` and
+  ```
+  python -m pytest tests/test_align_voxels_reference.py --require-reference -rs -s
+  ```
+  (expected: MATLAB about 4.2 mm from the true alignment and 1 mm off a rigid body, mrPyTools
+  0.2 mm; the test file was exercised only against a stand-in made by the port: a first
+  failure may be the test's -- give the output to the next session); (5b) the feature's tests
+  on his Mac, with the real pair's reference tests, which this session's sandbox cannot run:
+  ```
+  python -m pytest tests/test_align_compute.py tests/test_align_reference.py tests/test_align_external.py tests/test_reference_status.py -rs
+  ```
+  (5c) **his calls, open to veto**: the voxel sizes are the header's `pixdim(2:4)` times the
+  reduction factors; sizes equal to 1e-5 count as cubes; a run says once that it estimates in
+  millimetres (the log and the status bar); the window has no switch for MATLAB's estimate (a
+  script's `matlab=True` or `compute.MATLAB_VOXEL_RIGID = True`); (5d) **his decision: motion
+  compensation has the same defect** (Development candidates 8). (6) **An
   independent review of align/external.py is still owed**: the two started were stopped before
   they reported.
 - (o) **Session 22 -- tutorial 8 (ROIs) and its film** (2026-12-20; docs/tutorials/08_rois.md,
@@ -564,6 +603,15 @@ manifest).
   imwrite's file byte for byte); MATLAB's montage resizing to the screen since R2018b (kept at
   full resolution here, documented); betainc refusing NaN (reproduced). All 8 present suites now
   compare and pass with --require-reference.
+- **Not yet run: mralignvoxels** (2026-12-24: MATLAB's computeAlignment on a source whose
+  voxels are not cubes -- what MATLAB itself makes of the data error fixed in align/compute.py;
+  needs no data, a minute). Open items (p), (5a) has the commands: `python
+  tools/mralign_voxels_pair.py /tmp/mrpy_align_voxels` writes the synthetic pair (a new
+  folder), then `mralign_check('/tmp/mrpy_align_voxels/destination.nii',
+  '/tmp/mrpy_align_voxels/source.nii', 200, 'reference_mralignvoxels.mat')` in MATLAB, then
+  `--update mralignvoxels` and tests/test_align_voxels_reference.py. mralign_check.m got an
+  optional fourth argument for it, the reference's file name: without it the script writes
+  reference_mralign.mat as before (the real pair's reference is not touched by this run).
 - Missing: phase0 and motion (made and compared in earlier sessions, on another computer; the
   files are not on the work Mac -- if a computer has them, `--update phase0 motion`; motion's
   comparison of 2026-11-21 predates warpAffine3's edge move of 765e537, so compare it again);
@@ -751,9 +799,24 @@ manifest).
    information registration is not ported (unreachable in MATLAB: no menu item, 'not yet
    implemented'); robust_mest could share est_motion3's block solver; two copies of estFilIntGrad
    (analysis/registration.py, align/numerics.py: 4e-16 apart) could become one. **From session
-   23** (Compute Alignment with > a program, align/external.py): **the rigid-body estimate made
-   in millimetres** (Open items (p), (5): computeAlignment's rotation is in voxels, wrong for
-   source voxels that are not cubes -- his decision first); the crop region and Ignore Zero
+   23** (Compute Alignment with > a program, align/external.py): the rigid-body estimate made
+   in millimetres -- **DONE 2026-12-23/24** (Open items (p), (5)); **what it leaves, each his
+   decision: (i) motion compensation estimates its rigid-body motion in voxels too** --
+   estMotionIter3 / estMotionInterp3 call estMotion3 without voxel sizes, in MATLAB and here
+   (analysis/motioncomp.py), so for scans whose voxels are not cubes (most EPI: 2 x 2 x 3 mm,
+   3 x 3 x 4 mm) a nod or a tilt is fitted by a rotation of voxel indices: measured without
+   noise on a smooth volume, the estimate is off at the volume's corners by 0.5 mm for a 1
+   degree nod on 2 x 2 x 3 mm voxels where cubes leave 0.2 mm, by 1.5 mm for 3 degrees, by 1.2
+   mm for 1 degree on 1.5 x 1.5 x 4.5 mm; a rotation within the slice is not affected. The fix
+   is the same keyword (`est_motion3(..., voxel_size=)` exists; est_motion_iter3 /
+   est_motion_interp3 would pass the scan's voxel sizes on, `matlab=True` keeping MATLAB's) and
+   it would change every motion-compensated series of such scans against MATLAB's: his call,
+   with a measurement on a real run first; **(ii) the Rotation fields** turn the destination's
+   voxel coordinates (getGuiXform, as MATLAB): no rigid-body rotation on a destination whose
+   voxels are not cubes (the canonical volume's usually are); **(iii) a switch in the window**
+   for MATLAB's estimate (now only a script's `matlab=True` or `compute.MATLAB_VOXEL_RIGID`);
+   (iv) the padding of fewer than 16 slices was never compared with MATLAB at the limit (16
+   exactly: `<` in the port). Also from session 23: the crop region and Ignore Zero
    Voxels handed to the programs as masks or weights (FLIRT -inweight, 3dAllineate -weight,
    ANTs -x); FSL's boundary-based registration (epi_reg: it needs a white-matter segmentation,
    which the FreeSurfer subject has) and FreeSurfer's mri_coreg as methods of their own; the
@@ -966,6 +1029,14 @@ manifest).
   the bug policy as everywhere (fixes by default, `matlab=True` reproduces MATLAB where a number or
   a file changes). The calls made without him are listed in "What session 12 part 2 did" (last
   bullet) and docs/differences.md "mrAlign": all open to his veto.
+- **mrAlign's rigid-body estimate in millimetres** (2026-12-23; his decision as the brief of the
+  session that made the fix records it -- "starting this session is his decision to do so" --,
+  his own words are not on record here): Compute Alignment estimates its rigid-body motion with
+  the source's voxel sizes by default, `matlab=True` reproduces MATLAB, under the bug policy
+  (a data error: the alignment computed for a source whose voxels are not cubes was no rigid
+  body in mm). So such a source gets another alignment than in MATLAB. The details the session
+  chose are open to his veto (Open items (p), (5c)); the same question for motion compensation
+  is NOT decided (Development candidates 8, (i)).
 - His answers of 2026-12-01 afternoon (session 12 part 4; each his choice of Claude's
   recommendation): **spline interpolation of data that hold a NaN falls back to linear** -- exactly
   what the same function gives for 'linear', with a warning "(interp3) Data with NaN interpolated

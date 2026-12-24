@@ -253,6 +253,11 @@ instead of the anatomy, choosing 0 for its mean.)
 >   estimates, for example).
 > - Save Alignment refuses a destination without a coordinate frame (sform_code 0), whose
 >   alignment would be wrong.
+> - For a source whose voxels are not cubes (thick slices), Compute Alignment estimates its
+>   rigid-body motion in millimetres. MATLAB's estimates it in voxels, which is not a rigid-body
+>   motion for such voxels: for such an image the two programs compute different alignments,
+>   MATLAB's up to a few millimetres from the rigid-body one. The terminal says when this
+>   applies.
 
 ## Sessions without an anatomy
 

@@ -173,8 +173,8 @@ _FILTER = np.array([0.03504, 0.24878, 0.43234, 0.24878, 0.03504])
 _DFILTER = np.array([0.10689, 0.28461, 0.0, -0.28461, -0.10689])
 
 __all__ += ["conv_valid", "compute_derivatives3", "robust_mest", "quat_rot", "quat_r2mat", "sqrtm_real",
-            "est_motion3", "est_motion_iter3", "interpn_linear", "interpn_nearest", "warp_affine_interp3", "est_motion_interp3",
-            "est_fil_int_grad"]
+            "est_motion3", "voxel_size_scale", "VOXEL_SIZE_TOLERANCE", "est_motion_iter3", "interpn_linear",
+            "interpn_nearest", "warp_affine_interp3", "est_motion_interp3", "est_fil_int_grad"]
 
 
 def conv_valid(a, k, axis):
@@ -444,8 +444,31 @@ def _rows_up(a, src, dst, n, block=65536):
         a[dst + i:dst + j] = a[src + i:src + j]
 
 
+#: voxel sizes that agree to this relative tolerance are equal for :func:`voxel_size_scale` (the sizes a
+#: header stores in single precision can differ in their last digits: 0.7 and 0.699999988)
+VOXEL_SIZE_TOLERANCE = 1e-5
+
+
+def voxel_size_scale(voxel_size):
+    """The three voxel sizes divided by the smallest of them (the scales :func:`est_motion3` puts into its
+    rigid-body equations), or None when the voxels are cubes: the three sizes equal to
+    :data:`VOXEL_SIZE_TOLERANCE`, for which the estimate in voxels is a rigid-body motion already. The signs
+    are dropped (a header may store a negative size). Raises ValueError for anything but three finite
+    numbers that are not 0."""
+    try:
+        vs = np.abs(np.asarray(voxel_size, dtype=float).ravel())
+    except (TypeError, ValueError):
+        vs = np.zeros(0)
+    if vs.size != 3 or not np.all(np.isfinite(vs)) or np.any(vs <= 0):
+        raise ValueError(f"estMotion3: voxel sizes {voxel_size!r} (three numbers, finite and not 0)")
+    smallest = vs.min()
+    if vs.max() - smallest <= VOXEL_SIZE_TOLERANCE * smallest:
+        return None
+    return vs / smallest
+
+
 def est_motion3(vol1, vol2, rot_flag=True, robust_flag=False, phase_flag=False, crop=None, CB=None, SC=None,
-                mask=None, return_weights=False):
+                mask=None, return_weights=False, voxel_size=None):
     """``[M, w] = estMotion3(vol1, vol2, rotFlag, robustFlag, phaseFlag, crop, CB, SC, mask)``: one Gauss-Newton
     step of the gradient-based rigid (``rot_flag``) or affine motion estimate between two volumes (y, x, z).
     ``crop`` = [[y0 x0 z0], [y1 x1 z1]] (1-based, inclusive).
@@ -454,6 +477,24 @@ def est_motion3(vol1, vol2, rot_flag=True, robust_flag=False, phase_flag=False, 
     false (0) voxels take no part -- MATLAB cuts it to the 'valid' derivatives' size (``mask(3:end-2,
     3:end-2, 3:end-2)``) and sets the derivatives there to NaN, which leaves those voxels out. None or empty:
     no mask (as before). ``phase_flag``: the volumes are phases, the estimate made on ``exp(1i*vol)``.
+
+    ``voxel_size`` (no MATLAB counterpart; mrAlign's Compute Alignment passes it): the voxels' sizes along the
+    volumes' three dimensions, in the arrays' order -- so along y, x and z. MATLAB's estMotion3 knows no
+    voxel size: its rigid-body motion is a rotation and a translation *of voxel coordinates* (the rotation
+    columns of its equations are built from the voxel indices), which is a rigid-body motion of the head only
+    when the voxels are cubes; with other voxels it is the nearest thing a rotation of indices can do, a shear
+    in millimetres. With ``voxel_size`` and ``rot_flag`` the same equations are written in units of length:
+    each derivative divided by its voxel size (a derivative per unit of length), each coordinate multiplied
+    by it. A displacement ``D = t + w x P`` of the point ``P = s*X`` moves it by ``D/s`` voxels, so the
+    constraint ``f . (D/s) + ft = 0`` is ``F . t + w . (P x F) + ft = 0`` with ``F = f/s`` -- MATLAB's columns
+    with ``F`` for ``f`` and ``P`` for ``X``. The rotation and translation solved for are then a rigid-body
+    motion ``[R t]`` in units of length, and ``M = S \\ [R t; 0 0 0 1] * S`` (``S = diag([sx sy sz 1])``) is
+    that motion in voxel coordinates: the caller composes ``M`` exactly as before. The sizes enter only
+    relative to the smallest (:func:`voxel_size_scale`), so cubes -- and None -- give MATLAB's estimate bit
+    for bit (every scale is exactly 1 and the equations are the same statements), and the same voxels in
+    other units give the same ``M`` (to rounding: the ratios of the sizes are what enters). Without
+    ``rot_flag`` the argument changes nothing: an affine motion in voxels is an affine motion in millimetres,
+    and the least-squares fit is the same one.
 
     The derivatives are computed only at the voxels the estimate uses (every second one inside the crop),
     each with the arithmetic of :func:`compute_derivatives3` on the whole volumes -- the result is
@@ -492,6 +533,11 @@ def est_motion3(vol1, vol2, rot_flag=True, robust_flag=False, phase_flag=False, 
     cplx = bool(phase_flag) or np.iscomplexobj(vol1) or np.iscomplexobj(vol2)
     ncol = 6 if rot_flag else 12
     nmax = int(np.prod(dims_s))
+    # The voxel sizes of a rigid-body estimate, relative to the smallest: None for cubes (and without
+    # voxel_size) -- MATLAB's equations, the statements below as they were.
+    scale = voxel_size_scale(voxel_size) if rot_flag and voxel_size is not None else None
+    if scale is not None:
+        sy, sx, sz = (float(s) for s in scale)       # (the arrays are y, x, z)
     # Complex derivatives (the phase flag, complex volumes): MATLAB solves A = [real(A); imag(A)],
     # b = [real(b); imag(b)]. The two parts go straight into one real array -- the real parts of
     # the rows from row 0, the imaginary parts from row nmax, moved up behind the real ones at the
@@ -522,9 +568,17 @@ def est_motion3(vol1, vol2, rot_flag=True, robust_flag=False, phase_flag=False, 
                      (fxv.imag, fyv.imag, fzv.imag, ftv.imag, nmax + n))
         else:
             parts = ((fxv, fyv, fzv, ftv, n),)
+        if scale is not None:
+            # the positions in units of length (the smallest voxel's size)
+            xv *= sx
+            yv *= sy
+            zv *= sz
         for gx, gy, gz, gt, r0 in parts:
             rows = A[r0:r0 + k]
             if rot_flag:
+                if scale is not None:
+                    # the derivatives per unit of length
+                    gx, gy, gz = gx / sx, gy / sy, gz / sz
                 rows[:, 0] = gx
                 rows[:, 1] = gy
                 rows[:, 2] = gz
@@ -568,6 +622,11 @@ def est_motion3(vol1, vol2, rot_flag=True, robust_flag=False, phase_flag=False, 
         M = np.eye(4)
         M[:3, :3] = quat_r2mat(quat_rot(p[3:6]))
         M[:3, 3] = p[:3]
+        if scale is not None:
+            # [R t] is the motion in units of length: S \ [R t; 0 0 0 1] * S in voxel coordinates
+            s = np.array([sx, sy, sz])
+            M[:3, :3] = M[:3, :3] * s[None, :] / s[:, None]
+            M[:3, 3] = M[:3, 3] / s
     else:
         M = np.array([[1 + p[0], p[1], p[2], p[3]], [p[4], 1 + p[5], p[6], p[7]],
                       [p[8], p[9], 1 + p[10], p[11]], [0, 0, 0, 1.0]])

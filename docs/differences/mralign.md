@@ -17,7 +17,8 @@ the joint histogram `joint_histogram(state)`. The numerics in align/numerics.py:
 `intensity_contrast_correction` (with estFilIntGrad), `mr_reduce_volume`, `conv_xyz_sep`,
 `interp_volume`, `image_mosaic`, `hist2`, `mutual_information`, `clip_range`, `err_gauss_rob`;
 MATLAB's own `fminsearch` in mlab; estMotion3's ninth argument `mask` in analysis/registration.py
-`est_motion3` (with `return_weights` for its second output). Validated against literal
+`est_motion3` (with `return_weights` for its second output, and `voxel_size`, which MATLAB's
+does not have: the first row of the next table). Validated against literal
 transcriptions of the MATLAB code (tests/test_align_numerics.py, tests/test_align_compute.py,
 a synthetic pair with a known rigid transform recovered to 0.01 voxel) and, once
 `validation/mralign_check.m` has run, against MATLAB (tests/test_align_reference.py, suite
@@ -35,6 +36,7 @@ s, estMotion3 2.9 s), at most 980 MB for the whole process with both volumes loa
 
 | MATLAB | mrPyTools |
 |---|---|
+| **computeAlignment's rigid-body motion is estimated in voxels** (2026-12-23). estMotion3 has no voxel-size input: with the rotation flag its equations' rotation columns are built from the voxel indices (`fz.*y - fy.*z`, `fx.*z - fz.*x`, `fy.*x - fx.*y`, the grids `meshgrid(1:size(vol1,2), ...)`), so the `M` it returns is a rotation and a translation *of voxel coordinates*, and computeAlignment composes it as it is (`M = permuteM * M * permuteM; xform = xform * M`). With cubic voxels that is a rigid-body motion of the head. With others -- a thick-slice inplane anatomy, a run aligned directly, any source whose reduced voxels are not cubes -- it is not: the iterations converge to the best rotation of voxel indices, and what the run adds to the alignment shears the source in millimetres and stops short of the true alignment, while xformIsRigidBody says 1. Measured in the port, which follows MATLAB here line by line (from the headers, Compute Coarse Alignment then Compute Alignment, a head phantom whose true alignment is known -- a rigid-body motion of 3, -2 and 2.5 degrees and 3 to 4 mm --, eight phantoms each; distances at the source's eight corners): source voxels 1.5 x 1.5 x 4.5 mm, 3.3-3.6 mm from the true alignment and 0.8-0.9 mm off any rigid body; 2.5 x 2.5 x 3 mm, 0.7-2.8 mm and 0.5-2.0 mm; 3 x 2 x 2.5 mm, 2.3-4.8 mm and 1.2-1.7 mm; 2 x 2 x 4 mm, 0.2-0.8 mm and up to 0.3 mm (its coarse run works on 4 mm cubes: only the fine run is affected); 2.5 mm cubes, 0.1-0.3 mm, a rigid body. Without noise or interpolation (a smooth function sampled on 2.5 x 2 x 5 mm voxels) the iterated estMotion3 stops 0.62 voxel from the true motion. Read in mrTools' sources (estMotion3.m, computeAlignment.m); MATLAB's own run on a synthetic pair is the suite `mralignvoxels` (README, "mrAlign validation against MATLAB": `tools/mralign_voxels_pair.py`, then `mralign_check` with that pair), **not yet run** | **in millimetres**: estMotion3 gets the sizes of the voxels it works on -- the source's `pixdim(2:4)` times mrReduceVolume's factors, in the arrays' order -- whenever they are not cubes (equal to 1e-5: a header's single precision) and Rigid-body Alignment is on, and writes the same equations in units of length: each derivative divided by its voxel size, each coordinate multiplied by it (analysis/registration.py `est_motion3(..., voxel_size=)`; the result `M = S \ [R t; 0 0 0 1] * S` is composed as before). Each step, and so everything a run adds to the alignment it started from, is then a rigid-body transformation in mm. The same phantoms: 0.08-0.12 mm, 0.2-0.5 mm, 0.2-0.4 mm and 0.12-0.17 mm from the true alignment -- what cubes of those sizes reach --, rigid to rounding (1e-13 mm); on three phantoms each, a stack of only 10 or 12 thick slices, which computeAlignment pads, 0.02-0.23 mm, and with Reverse Contrast 0.3-0.9 mm (MATLAB's way 1.0-5.3); the smooth function: the true motion to 3e-15 voxel. The run says once, in the log and the status bar, '(computeAlignment) The source's voxels are not cubes (1.5 x 1.5 x 4.5 mm): the rigid-body motion is estimated in millimetres. MATLAB's mrAlign estimates it in voxels, ...'. **For such a source mrPyTools computes another alignment than MATLAB, by up to millimetres.** Unchanged: cubic voxels (MATLAB's call with its nine arguments, the same numbers bit for bit); a run without Rigid-body Alignment (an affine motion is the same least-squares fit in voxels and in mm); the displacement `maxdisp` and its 0.1 threshold, still in voxels (below). `AlignmentRun(state, resolution, matlab=True)`, `compute_alignment(..., matlab=True)`, or `compute.MATLAB_VOXEL_RIGID = True` for every run (the window has no switch: it starts its runs without the keyword) estimate in voxels as MATLAB. Not touched: an alignment that is no rigid body before the run stays none, since a run adds a rigid-body motion to it -- one MATLAB's mrAlign computed for such a source, or one turned with the Rotation fields on a destination whose voxels are not cubes (they turn the destination's voxel coordinates, as MATLAB's); and **motion compensation, whose estMotionIter3 / estMotionInterp3 call estMotion3 the same way** (analysis/motioncomp.py: as MATLAB, in voxels -- measured without noise for a 1 degree nod on 2 x 2 x 3 mm voxels: 0.5 mm at the volume's corners where cubes leave 0.2; 1.5 mm for 3 degrees; not changed here) |
 | jointHistogramMenuItem_Callback resamples the volume with `ALIGN.xform` alone: the manual rotation and translation in the fields (guiXform), which the image shows, are left out of the histogram (and it fails before that: next table) | `guiXform * xform`, the alignment shown; `joint_histogram(state, matlab_xform=True)` uses `xform` |
 
 #### MATLAB errors fixed (no switch)
@@ -54,7 +56,11 @@ s, estMotion3 2.9 s), at most 980 MB for the whole process with both volumes loa
 * computeAlignment's displacement `maxdisp = norm(size' - M(1:3,1:3)*size') + norm(M(1:3,4))` is
   in voxels of the (reduced) source, though the abnormal-displacement question says 'mm'; the
   0.1 threshold is in the same units, so the fine run on a 0.7 mm source needs rotations under
-  ~2e-4 rad to stop before NIter (the real pair: 0.14-0.44 after 8 fine iterations).
+  ~2e-4 rad to stop before NIter (the real pair: 0.14-0.44 after 8 fine iterations). Also when
+  the motion itself is estimated in millimetres (the table above): `M` is that motion in voxel
+  coordinates. A run can also settle into two alternating states just above the threshold (the
+  robust estimator's; seen once in eight coarse runs of a phantom with either estimate): it
+  then goes on to NIter and asks.
 * 'Maximum number of iterations (N) reached.' is asked whenever the last allowed iteration ran,
   converged or not (`niter == maxIter`); 'Yes' starts N more; answered 'No' the alignment is
   kept. A closed question (empty answer) neither stops the inner loop nor starts another round.
@@ -603,9 +609,12 @@ tests/test_align_runner.py (the runner), tests/test_gui_align.py (the menu).
   from the nearest rigid-body alignment with the source's true voxel sizes. That is the case
   after a run with scaling -- a rigid-body run then asks first (the scaling would be dropped;
   computeAlignment's own flag, `xformIsRigidBody`, says that one was computed) --, but also,
-  when voxels are not cubes, after mrAlign's own rigid-body Compute Alignment and after a
-  rotation with the Rotation fields, which both work in voxels: a message says it, with how far
-  the alignment is from a rigid body. A run with more degrees of freedom says so too.
+  when voxels are not cubes, after a rotation with the Rotation fields, which turn the
+  destination's voxel coordinates, and with an alignment that MATLAB's mrAlign computed, whose
+  rigid-body estimation works in voxels (mrPyTools' own Compute Alignment estimates in
+  millimetres since 2026-12-23 and adds only a rigid-body motion: the first table of this
+  file): a message says it, with how far the alignment is from a rigid body. A run with more
+  degrees of freedom says so too.
 - The two images are written as temporary NIfTI files (32-bit float, NaN and Inf as 0; for
   bbregister only the source: its target is the subject's own volume) in a folder of the
   system's temporary directory, removed when the run ends (kept on request, after a failure --

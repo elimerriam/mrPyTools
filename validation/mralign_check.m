@@ -1,11 +1,12 @@
-function mralign_check(surfRelaxVolume, sourceFile, fineNIter)
+function mralign_check(surfRelaxVolume, sourceFile, fineNIter, outFile)
 % mralign_check.m
 %
-%   usage: mralign_check(surfRelaxVolume, sourceFile, [fineNIter])
+%   usage: mralign_check(surfRelaxVolume, sourceFile, [fineNIter], [outFile])
 %  purpose: MATLAB side of the validation of mrpytools' port of mrAlign's computations
 %           (src/mrpytools/align/numerics.py, align/compute.py, mlab.fminsearch,
 %           analysis/registration.py est_motion3's mask). Writes
-%           <this folder>/reference_mralign.mat for tests/test_align_reference.py:
+%           <this folder>/reference_mralign.mat for tests/test_align_reference.py
+%           (<this folder>/<outFile> when a fourth argument names another file: below):
 %           A. synthetic and deterministic (rng(20261130,'twister'); every input is kept in the
 %              reference, so that Python reads the very same arrays):
 %              A1 fminsearch -- Rosenbrock from [-1.2 1] (and with MaxIter 10, MaxFunEvals 20, as
@@ -60,16 +61,34 @@ function mralign_check(surfRelaxVolume, sourceFile, fineNIter)
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
 %     mralign_check('<example subject's surfRelax>/<subject>_mprage_pp.img', ...
 %                   '<example session>/Anatomy/anat01_mr_0050.nii')
+%
+%   A second reference, with the same parts on another pair (suite 'mralignvoxels',
+%   tests/test_align_voxels_reference.py): a synthetic pair whose SOURCE VOXELS ARE NOT CUBES and
+%   whose true alignment is known, written by `python tools/mralign_voxels_pair.py
+%   /tmp/mrpy_align_voxels` (in the venv, a new folder). It shows what MATLAB's computeAlignment
+%   makes of such a source: estMotion3 gets no voxel size, so its rigid-body motion is a rotation
+%   of voxel coordinates. The fourth argument names the file, so that reference_mralign.mat (the
+%   real pair's) is not replaced; NIter 200 as in mrAlign (the pair is small: a minute):
+%     mralign_check('/tmp/mrpy_align_voxels/destination.nii', ...
+%                   '/tmp/mrpy_align_voxels/source.nii', 200, 'reference_mralignvoxels.mat')
 
 if nargin < 2
-  error(['(mralign_check) usage: mralign_check(surfRelaxVolume, sourceFile, [fineNIter]) -- the ' ...
-         'example subject''s surfRelax volume (<subject>_mprage_pp.img) and the example ' ...
-         'session''s Anatomy/anat01_mr_0050.nii; '''' and '''' run part A alone']);
+  error(['(mralign_check) usage: mralign_check(surfRelaxVolume, sourceFile, [fineNIter], ' ...
+         '[outFile]) -- the example subject''s surfRelax volume (<subject>_mprage_pp.img) and ' ...
+         'the example session''s Anatomy/anat01_mr_0050.nii; '''' and '''' run part A alone']);
 end
 if nargin < 3 || isempty(fineNIter)
   fineNIter = 20;
 end
 metaArgs = {surfRelaxVolume, sourceFile, fineNIter};
+if nargin < 4 || isempty(outFile)
+  outFile = 'reference_mralign.mat';
+else
+  metaArgs{end+1} = outFile;
+end
+if isempty(regexp(outFile, '^reference_\w+\.mat$', 'once'))
+  error('(mralign_check) outFile must be a file name like reference_<suite>.mat, not %s', outFile);
+end
 surfRelaxVolume = expandHome(surfRelaxVolume);
 sourceFile = expandHome(sourceFile);
 
@@ -127,7 +146,7 @@ fprintf('(mralign_check) part A done\n');
 ref.b = partReal(surfRelaxVolume, sourceFile, fineNIter, tmpDir);
 
 ref.recorderLog = gMrAlignCheck.log;
-saveFile = fullfile(thisDir, 'reference_mralign.mat');
+saveFile = fullfile(thisDir, outFile);
 save(saveFile, 'ref', '-v7');
 fprintf('(mralign_check) wrote %s\n', saveFile);
 

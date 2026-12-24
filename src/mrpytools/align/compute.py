@@ -14,9 +14,10 @@ mrAlignGUI.m jointHistogramMenuItem_Callback   :func:`joint_histogram` (the hist
 
 The numerical pieces are align/numerics.py's (intensityContrastCorrection, mrReduceVolume,
 interpVolume, imageMosaic, hist2) and analysis/registration.py's est_motion3 (estMotion3 with its
-mask argument). getGuiXform.m is ported a second time here (:func:`_get_gui_xform`, the same
-operations as align/manual.py's ``get_gui_xform``), so that this module does not depend on the
-menus' module.
+mask argument, and with the voxel sizes MATLAB's does not have: a rigid-body motion is estimated
+in millimetres, :data:`MATLAB_VOXEL_RIGID`). getGuiXform.m is ported a second time here
+(:func:`_get_gui_xform`, the same operations as align/manual.py's ``get_gui_xform``), so that
+this module does not depend on the menus' module.
 
 The run protocol (for the window: the heavy work in a worker thread, MATLAB's questions in the GUI
 thread)::
@@ -51,13 +52,13 @@ from __future__ import annotations
 import numpy as np
 
 from .. import mlab
-from ..analysis.registration import est_motion3
+from ..analysis.registration import est_motion3, voxel_size_scale
 from ..io.matfile import is_empty
 from . import numerics as nm
 
 __all__ = ["AlignmentRun", "compute_alignment", "check_alignment", "mosaic_data",
            "joint_histogram", "QUESTION_TITLES", "QUESTION_TEXTS", "MINDISP", "MAX_DISP_LIMIT",
-           "CB", "SC", "NZ_LIMIT", "PERMUTE_M"]
+           "CB", "SC", "NZ_LIMIT", "PERMUTE_M", "MATLAB_VOXEL_RIGID"]
 
 # computeAlignment.m's constants
 MINDISP = 0.1            # displacement that ends the iterations
@@ -67,6 +68,16 @@ SC = 2                   # robust estimation's scale
 NZ_LIMIT = 16            # fewer slices than this: the first and last slices are replicated twice
 PERMUTE_M = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]])  # swaps x and y
 _LIMIT = nm.ICC_LIMIT    # intensityContrastCorrection's threshold, for the reverse contrast scale
+
+#: computeAlignment's rigid-body motion, for every run that does not say (``matlab=None``). False
+#: (the default): estimated in millimetres -- estMotion3 gets the (reduced) source's voxel sizes
+#: (analysis/registration.py est_motion3, ``voxel_size``) --, a rigid-body transformation whatever
+#: the voxels' shape. True: in voxels, as MATLAB -- estMotion3 knows no voxel size, so its
+#: rotation turns the voxel coordinates: with source voxels that are not cubes the alignment
+#: computed is not a rigid-body transformation in millimetres and stops millimetres from the one
+#: that is (docs/differences/mralign.md). With cubic voxels the two are the same call and the
+#: same numbers; a run without Rigid-body Alignment is not concerned.
+MATLAB_VOXEL_RIGID = False
 
 #: questdlg's titles, by the question's key
 QUESTION_TITLES = {
@@ -152,6 +163,55 @@ def _norm3(v) -> float:
     return float(np.sqrt(np.sum(v * v)))
 
 
+def _sizes_text(sizes) -> str:
+    """Voxel sizes as '1.5 x 1.5 x 4.5': num2str's text of each, with more digits when that
+    shows sizes that differ as equal (2, 2 and 2.00003 are not cubes)."""
+    values = [float(s) for s in np.ravel(sizes)]
+    texts = [mlab.num2str(v) for v in values]
+    if len(set(texts)) < len(set(values)):
+        texts = ["%.9g" % v for v in values]
+    return " x ".join(texts)
+
+
+def _estimation_voxel_size(voxel_size, reduction_matrix):
+    """The sizes of the voxels estMotion3 works on -- the source's ``voxel_size`` times the
+    diagonal of its reduction matrix (mrReduceVolume reduces each dimension by its own factor)
+    -- and whether a rigid-body motion needs them: ``(sizes, None)`` when they are not cubes,
+    ``(None, None)`` when they are (analysis/registration.py ``voxel_size_scale``: MATLAB's
+    estimate in voxels is a rigid-body motion then), ``(None, text)`` when the source has no
+    usable voxel sizes (``text``: what it has)."""
+    if voxel_size is None or is_empty(voxel_size):
+        return None, "none"
+    try:
+        sizes = np.abs(np.asarray(voxel_size, dtype=float).ravel())
+    except (TypeError, ValueError):
+        return None, str(voxel_size)
+    text = _sizes_text(sizes)
+    if sizes.size != 3:
+        return None, text
+    reduced = sizes * np.asarray(np.diag(reduction_matrix), dtype=float)[:3]
+    try:
+        cubes = voxel_size_scale(reduced) is None
+    except ValueError:
+        return None, text
+    return (None, None) if cubes else (reduced, None)
+
+
+def _millimetres_message(sizes, reduced) -> str:
+    """What a run says once when it estimates its rigid-body motion with the voxel sizes."""
+    return ("(computeAlignment) The source's voxels are not cubes (" + _sizes_text(sizes) + " mm"
+            + (" after the reduction" if reduced else "") + "): the rigid-body motion is "
+            "estimated in millimetres. MATLAB's mrAlign estimates it in voxels, which is not a "
+            "rigid-body motion with such voxels (in a script, matlab=True reproduces MATLAB).")
+
+
+def _no_voxel_size_message(what) -> str:
+    """What a run says once when the source's voxel sizes cannot be used."""
+    return ("(computeAlignment) The source's voxel sizes (" + what + ") cannot be used: the "
+            "rigid-body motion is estimated in voxels, as MATLAB's mrAlign estimates it -- a "
+            "rigid-body motion in millimetres only if the voxels are cubes.")
+
+
 class AlignmentRun:
     """computeAlignment.m (``computeAlignment(resolution, handles)``) as a run that can be
     resumed: the protocol is in the module's docstring. Every step of MATLAB's function, in its
@@ -174,7 +234,8 @@ class AlignmentRun:
       the voxels zero or NaN in either volume, corrects its intensity (a failure warns 'A
       problem has occurred during intensity/contrast correction. <message>. Aborting ...' and
       keeps the old xform), scales it for Reverse Contrast, estimates the motion (estMotion3:
-      rigid / robust / phase per the options, the crop, CB 2.5, SC 2, the mask), swaps x and y
+      rigid / robust / phase per the options, the crop, CB 2.5, SC 2, the mask -- and, for a
+      rigid-body motion on voxels that are not cubes, their sizes: below), swaps x and y
       (``permuteM * M * permuteM``), ``xform = xform * M`` and ``maxdisp = norm(size' -
       M(1:3,1:3)*size') + norm(M(1:3,4))``; with Display Alignment Steps ``state.xform`` is
       set to the alignment so far and a 'display' event asks for a redraw; a displacement over
@@ -199,11 +260,31 @@ class AlignmentRun:
     resampling or intensity correction only warns (the corrected volumes cleared, Check Alignment
     recomputes them); a Reverse Contrast or Ignore Zero Voxels switched during a run takes effect
     at the next run (MATLAB fails on an undefined ``limit`` / ``inplanesMask``, or keeps a stale
-    mask)."""
+    mask).
 
-    def __init__(self, state, resolution: str = "fine"):
+    Fixed, with a switch (``matlab=True``, or :data:`MATLAB_VOXEL_RIGID` for every run; docs/
+    differences/mralign.md): **the rigid-body motion is estimated in millimetres.** MATLAB's
+    estMotion3 gets no voxel size, so with Rigid-body Alignment each step is a rotation and a
+    translation of the (reduced) source's *voxel coordinates*, and so is everything a run adds
+    to the alignment it started from. With cubic voxels that is a rigid-body motion; with
+    others -- a thick-slice inplane anatomy, a run aligned directly -- it is not, and the run
+    converges to the nearest thing a rotation of voxel indices can do: measured on a phantom,
+    1 to 3.5 mm from the true rigid-body alignment at the source's corners for a tilt of 3
+    degrees, where cubic voxels end at 0.3 mm. Here estMotion3 gets the sizes of the voxels it
+    works on (the source's ``inplane_voxel_size`` times the reduction factors) whenever they
+    are not cubes and Rigid-body Alignment is on, and estimates the same rotation and
+    translation in units of length (analysis/registration.py est_motion3, ``voxel_size``): what
+    a run adds is then a rigid-body transformation in millimetres. The run says so once
+    ('disp'). Cubic voxels (equal to registration.VOXEL_SIZE_TOLERANCE): MATLAB's call and
+    MATLAB's numbers, bit for bit; without Rigid-body Alignment: no difference (an affine
+    motion is the same fit in either unit). :attr:`voxel_size` holds the sizes used (None:
+    estimated in voxels). ``maxdisp`` and its 0.1 threshold stay in voxels, as MATLAB's."""
+
+    def __init__(self, state, resolution: str = "fine", *, matlab=None):
         self.state = state
         self.resolution = resolution
+        self.matlab = MATLAB_VOXEL_RIGID if matlab is None else bool(matlab)
+        self.voxel_size = None            # the voxel sizes given to estMotion3 (None: in voxels)
         self.messages: list = []          # ('warn' | 'disp', text), in MATLAB's order
         self.iterations = 0               # iterations computed in all
         self.maxdisp = None               # the last iteration's displacement
@@ -338,6 +419,17 @@ class AlignmentRun:
                                              "Inplanes", disp=self._collect)
         self._buffer.clear()
         xform = _mm(_mldivide(vol_rm, xform), inp_rm)
+        # The sizes of the voxels the motion is estimated on, for a rigid-body motion in
+        # millimetres: None with cubes -- then estMotion3 is called exactly as MATLAB calls it --,
+        # with matlab=True, and for a source without usable voxel sizes (said once).
+        est_voxel_size, no_voxel_size = None, None
+        if not self.matlab:
+            est_voxel_size, no_voxel_size = _estimation_voxel_size(st.inplane_voxel_size, inp_rm)
+        notice = None                     # said once, at the first rigid-body step
+        if est_voxel_size is not None:
+            notice = _millimetres_message(est_voxel_size, not np.array_equal(inp_rm, np.eye(4)))
+        elif no_voxel_size is not None:
+            notice = _no_voxel_size_message(no_voxel_size)
         if crop is not None:
             factor = np.diag(inp_rm)[:3]
             crop = np.floor(crop / factor[None, :])
@@ -410,8 +502,19 @@ class AlignmentRun:
                         yield ev
                     if reverse:
                         vol_ic *= np.pi / _LIMIT
-                    M = est_motion3(inp_ic, vol_ic, bool(st.rigid_body_alignment),
-                                    bool(st.robust_alignment), reverse, crop, CB, SC, mask)
+                    rigid = bool(st.rigid_body_alignment)
+                    extra = {}
+                    if rigid:
+                        # a rigid-body motion on voxels that are not cubes is estimated in
+                        # millimetres: their sizes go to estMotion3 (MATLAB's call otherwise)
+                        if est_voxel_size is not None:
+                            extra["voxel_size"] = est_voxel_size
+                            self.voxel_size = np.array(est_voxel_size, dtype=float)
+                        if notice is not None:
+                            yield self._message("disp", notice)
+                            notice = None
+                    M = est_motion3(inp_ic, vol_ic, rigid, bool(st.robust_alignment), reverse,
+                                    crop, CB, SC, mask, **extra)
                     del vol_ic, mask
                     # estMotion3's [y,x,z]: swap x and y on both sides
                     M = _mm(_mm(PERMUTE_M, M), PERMUTE_M)
@@ -508,15 +611,17 @@ class AlignmentRun:
 
 
 def compute_alignment(state, resolution: str = "fine", ask=None, progress=None, on_display=None,
-                      on_message=None):
+                      on_message=None, *, matlab=None):
     """``outputXform = computeAlignment(resolution, handles)`` run to its end at once (scripts,
     tests, the window without a worker thread): :class:`AlignmentRun` with MATLAB's questions
     answered by ``ask(key, text, choices, default) -> choice`` (default: the default button,
     'No'), its wait bar to ``progress(fraction, text)``, its displayed steps to
     ``on_display(xform)`` (default ``state.request_refresh()``) and its messages to
-    ``on_message(kind, text)`` (default ``mlr.warn`` / ``mlr.disp``). Returns the output xform
-    (None when the run did not start or was declined)."""
-    run = AlignmentRun(state, resolution)
+    ``on_message(kind, text)`` (default ``mlr.warn`` / ``mlr.disp``). ``matlab=True``: the
+    rigid-body motion estimated in voxels, as MATLAB (None: :data:`MATLAB_VOXEL_RIGID`; it
+    matters only for a source whose voxels are not cubes). Returns the output xform (None when
+    the run did not start or was declined)."""
+    run = AlignmentRun(state, resolution, matlab=matlab)
     while True:
         ev = run.step()
         kind = ev[0]

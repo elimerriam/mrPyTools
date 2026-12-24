@@ -315,6 +315,17 @@ SUITES: dict = {s.name: s for s in (
                 "argument: 10-20 minutes) and checkAlignment(1), with stand-in dialogs and "
                 "recorders (estMotion3, intensityContrastCorrection) on the path; nothing is "
                 "saved but the reference; ~/.mrDefaults.mat put back"),
+    Suite("mralignvoxels", "reference_mralignvoxels.mat", "mralign_check.m",
+          "mralign_check('/tmp/mrpy_align_voxels/destination.nii', "
+          "'/tmp/mrpy_align_voxels/source.nii', 200, 'reference_mralignvoxels.mat')",
+          ("tests/test_align_voxels_reference.py",),
+          first="python tools/mralign_voxels_pair.py /tmp/mrpy_align_voxels in the venv (a new "
+                "folder: the synthetic pair, a source of 1.5 x 1.5 x 4.5 mm voxels with a known "
+                "alignment)",
+          notes="mrLoadRet and mrAlign not running; addpath(genpath('~/proj/mrTools')) first; "
+                "mralign_check's parts on that pair -- MATLAB's computeAlignment on source "
+                "voxels that are not cubes --, written under the name its fourth argument "
+                "gives (the real pair's reference stays); needs no data; a minute"),
     Suite("mralignfile", "reference_mralignfile.mat", "mralignfile_check.m", "mralignfile_check",
           ("tests/test_align_file_reference.py",),
           notes="mrLoadRet and mrAlign not running; addpath(genpath('~/proj/mrTools')) first; "

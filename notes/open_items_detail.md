@@ -133,6 +133,57 @@ MATLAB -- but it changes every alignment of such a source, so it is his call. Un
 6-degree external run after mrAlign's own alignment of such a source says that the current
 alignment is not a rigid body and starts from the nearest one.
 
+**Decided and done, 2026-12-23/24 (his decision: a session started for it).** The cause is
+MATLAB's too: read in mrTools' public sources (github.com/justingardner/mrTools, master --
+the local copy cannot be read in that app), estMotion3.m has no voxel-size input, builds its
+rotation columns from `meshgrid(1:size(vol1,2), ...)` index grids, and computeAlignment.m
+composes its `M` unscaled (`xform = xform * M`). **Fixed by default**: estMotion3 gets the
+sizes of the voxels it works on and estimates the rigid-body motion in units of length
+(analysis/registration.py `est_motion3(..., voxel_size=)`, `voxel_size_scale`; align/compute.py
+`AlignmentRun(..., matlab=None)`, `MATLAB_VOXEL_RIGID`); cubes take MATLAB's call unchanged,
+bit for bit; `matlab=True` reproduces MATLAB. The table's cases after the fix (the same
+phantom, from the headers, coarse then fine): 2.5 x 2.5 x 3 mm 0.2-0.5 mm from the truth over
+eight phantoms (MATLAB's way 0.7-2.8), 1.5 x 1.5 x 4.5 mm 0.08-0.12 mm (3.3-3.6), all rigid
+in mm to 1e-13 mm; docs/differences/mralign.md's first table has every figure. Tests:
+tests/test_align_compute.py's last section (13 tests: a noise-free volume recovered to 3e-15
+voxel, the phantoms, cubes bit for bit, `matlab=True` against the transcription of
+estMotion3.m, voxels that differ in all three dimensions, a padded stack, Reverse Contrast).
+One independent review (read-only): no defect in the numerics; its test gaps and the tool's
+faults taken up. **Still his: MATLAB's own run** (not blocking; README, "mrAlign validation
+against MATLAB"; suite `mralignvoxels`, 4 tests that skip until then) -- in the venv, a folder
+that does not exist yet:
+```
+python tools/mralign_voxels_pair.py /tmp/mrpy_align_voxels
+```
+then in MATLAB (mrLoadRet and mrAlign not running; about a minute), after
+`addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation`:
+```
+mralign_check('/tmp/mrpy_align_voxels/destination.nii', '/tmp/mrpy_align_voxels/source.nii', 200, 'reference_mralignvoxels.mat')
+```
+then
+```
+python tools/reference_manifest.py --update mralignvoxels
+```
+```
+python -m pytest tests/test_align_voxels_reference.py --require-reference -rs -s
+```
+(the fourth argument keeps `reference_mralign.mat`, the real pair's, as it is). Expected, if
+MATLAB does what its source says: MATLAB's alignment about 4.2 mm from the true one and 1 mm
+off a rigid body, mrPyTools' default 0.2 mm; the port with `matlab=True` making MATLAB's
+steps. The test file could only be exercised against a stand-in made by the port itself: a
+first failure there may be the test's. **Calls made without him (open to his veto)**: the
+voxel sizes are the header's `pixdim(2:4)` times the reduction factors; sizes equal to 1e-5
+count as cubes; a run says once that it estimates in millimetres ('disp': the log and the
+status bar); the window has no switch for MATLAB's estimate (a script's `matlab=True`, or
+`compute.MATLAB_VOXEL_RIGID = True`); a source without usable voxel sizes is estimated in
+voxels, and said. **Found beside it, his decision (HANDOFF, Development candidates 8)**:
+motion compensation estimates its rigid-body motion in voxels too (estMotionIter3 /
+estMotionInterp3 call estMotion3 the same way, in MATLAB and here) -- measured without noise:
+a 1 degree nod on 2 x 2 x 3 mm voxels leaves 0.5 mm at the volume's corners where cubes leave
+0.2, 3 degrees 1.5 mm; and the Rotation fields turn the destination's voxel coordinates (no
+rigid-body rotation on a destination whose voxels are not cubes; the canonical volume's
+usually are).
+
 (e) **The reviews.** Two independent reviews were started -- one of the conversions, with the
 real programs; one of the process handling and the window -- and he stopped both before they
 reported (each new shell command of an agent asks him for an approval in that app). Their

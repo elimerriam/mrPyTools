@@ -121,6 +121,7 @@ The commands name the data sets by placeholder ("Where the tests find the data",
 | projection | projection_check.m | `projection_check` | test_projection_reference.py |
 | flatviewer | flatviewer_check.m | `flatviewer_check('<example subject's surfRelax>', '<example session>')` | test_flatviewer_reference.py |
 | mralign | mralign_check.m | `mralign_check('<example subject's surfRelax>/<subject>_mprage_pp.img', '<example session>/Anatomy/anat01_mr_0050.nii')` | test_align_reference.py |
+| mralignvoxels | mralign_check.m | `mralign_check('/tmp/mrpy_align_voxels/destination.nii', '/tmp/mrpy_align_voxels/source.nii', 200, 'reference_mralignvoxels.mat')` (first `python tools/mralign_voxels_pair.py /tmp/mrpy_align_voxels`) | test_align_voxels_reference.py |
 | mralignfile | mralignfile_check.m | `mralignfile_check` | test_align_file_reference.py |
 | mraligndisplay | mraligndisplay_check.m | `mraligndisplay_check` | test_align_display_reference.py |
 | prffit | prffit_check.m | `prffit_check('<7T retinotopy session>')` | test_prf_fit_reference.py |
@@ -1041,6 +1042,36 @@ intensityContrastCorrection shadowed by recorders. Dialogs are stand-ins that no
 asked (questdlg answers its default). Nothing is saved but the reference; the path,
 ~/.mrDefaults.mat and the figures are restored. Part B takes about 10-20 minutes. The whole fine
 run in Python: `MRPY_SLOW_TESTS=1 python -m pytest tests/test_align_reference.py -k fine_run -s`.
+
+**Compute Alignment on source voxels that are not cubes** (suite `mralignvoxels`): MATLAB's
+estMotion3 gets no voxel size, so computeAlignment's rigid-body motion is a rotation of voxel
+coordinates -- no rigid-body motion in millimetres when the source's voxels are not cubes (a
+thick-slice inplane anatomy, a run aligned directly). mrPyTools estimates it in millimetres by
+default and keeps MATLAB's estimate behind `matlab=True` (docs/differences/mralign.md). To see
+what MATLAB itself computes, on a synthetic pair with a known answer (a source of 1.5 x 1.5 x 4.5
+mm voxels; needs no data), first in the venv, with a folder that does not exist yet:
+
+```
+python tools/mralign_voxels_pair.py /tmp/mrpy_align_voxels
+```
+
+It writes `destination.nii` and `source.nii` there and prints how far mrPyTools ends from the true
+alignment, by default (0.2 mm) and with `matlab=True` (4.2 mm). Then in MATLAB, the same script
+with the pair and a fourth argument, the reference's file name (so that `reference_mralign.mat`,
+the real pair's, is not replaced; NIter 200 as in mrAlign; about a minute):
+
+```matlab
+mralign_check('/tmp/mrpy_align_voxels/destination.nii', '/tmp/mrpy_align_voxels/source.nii', 200, 'reference_mralignvoxels.mat')
+```
+
+writes `validation/reference_mralignvoxels.mat` for
+`pytest tests/test_align_voxels_reference.py -rs -s`: that MATLAB loaded the pair the tool makes;
+that MATLAB's alignment after its coarse and fine runs is millimetres from the true one and no
+rigid-body transformation in mm, where mrPyTools' default is within 0.4 mm and rigid; and that
+mrPyTools with `matlab=True` makes MATLAB's steps (each estMotion3 step to 1e-6 with MATLAB's
+intensity-correction fits, the coarse run's result to 1e-3 voxel; the fine run ten times looser,
+as for the real pair). Running the tool again without a folder prints MATLAB's distance beside
+mrPyTools' two. Use a folder under /tmp: the manifest records the command's arguments.
 
 **The File, Manual Alignment and Compute Alignment menus, Export to mrLoadRet-4.5 and Export
 Talairach**: `mralignfile_check` writes `validation/reference_mralignfile.mat` for

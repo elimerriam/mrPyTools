@@ -2222,7 +2222,8 @@ def test_a_stop_at_the_moment_the_run_starts_to_count_as_computing_is_kept(fakes
 def test_a_rigid_run_from_an_alignment_that_is_not_rigid_asks_first(fakes):
     """After an alignment computed with scaling (computeAlignment's own flag, xform_is_rigid_body
     False) a 6-parameter run asks before it drops the scaling; without one -- the misfit that
-    mrAlign's rigid-body estimation in voxels or the rotation fields leave -- it only says so."""
+    the rotation fields or a rigid-body estimation in voxels (MATLAB's mrAlign) leave -- it only
+    says so."""
     st, G, H, T, target = small_case()
     stretched = np.linalg.solve(G, H @ np.diag([1.05, 1.0, 0.97, 1.0]))    # 9 parameters
     st.xform = stretched
@@ -2237,8 +2238,8 @@ def test_a_rigid_run_from_an_alignment_that_is_not_rigid_asks_first(fakes):
     off = E.alignment_frames(st).misfit
     what = ("The current alignment is not a rigid-body transformation in mm: it scales or shears "
             f"the source, by up to {off:.2f} mm at its corners (as an alignment with more than 6 "
-            "parameters does -- and mrAlign's own rigid-body Compute Alignment and its rotation "
-            "fields when the voxels are not cubes).")
+            "parameters does -- and, when voxels are not cubes, mrAlign's rotation fields and an "
+            "alignment computed by MATLAB's mrAlign).")
     assert 0.3 < off < 1.0 and question[2] == (
         f"{what} FSL FLIRT starts from the nearest rigid-body alignment, and with 6 degrees of "
         "freedom its result is a rigid-body alignment too: that scaling or shear will be dropped. "

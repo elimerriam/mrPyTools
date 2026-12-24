@@ -42,14 +42,17 @@ temporary header is ``H`` (:func:`nearest_rigid_pose`), the pose of that kind ne
 the source's centre voxel stays where it is. When ``H`` and ``G_d @ X0`` differ by more than
 :data:`RIGID_TOLERANCE_MM` at one of the source's 8 corners, the current alignment is not a
 rigid-body transformation in mm: the scaling and shear are not given to the program. That
-happens after an alignment with 7, 9 or 12 parameters, but also in ordinary use when the voxels
-are not cubes: after mrAlign's own rigid-body Compute Alignment, which estimates its rotation in
-voxels (measured on a phantom with source voxels of 2.5 x 2.5 x 3 mm and a motion of 1 to 3
-degrees: 0.7 to 1.8 mm at the source's corners; nothing with cubic voxels), and after a rotation
-with its fields, which turn the alignment in the destination's voxels. So a run with 6 degrees
-of freedom asks first (the default answer is No) only when an alignment with scaling was
-computed -- computeAlignment's own flag, ``state.xform_is_rigid_body`` False: its scaling would
-be dropped --; otherwise, and with more degrees of freedom, a message says it.
+happens after an alignment with 7, 9 or 12 parameters, but also in ordinary use when voxels are
+not cubes: after a rotation with mrAlign's fields, which turn the alignment in the destination's
+voxels, and with an alignment that MATLAB's mrAlign computed -- its rigid-body Compute Alignment
+estimates the rotation in the source's voxels (measured on a phantom with source voxels of 2.5 x
+2.5 x 3 mm and a motion of 1 to 3 degrees: 0.7 to 1.8 mm at the source's corners; nothing with
+cubic voxels). mrAlign's own Compute Alignment here estimates in millimetres since 2026-12-23
+and adds only a rigid-body transformation (align/compute.py; its ``matlab=True`` reproduces
+MATLAB's). So a run with 6 degrees of freedom asks first (the default answer is No) only when
+an alignment with scaling was computed -- computeAlignment's own flag,
+``state.xform_is_rigid_body`` False: its scaling would be dropped --; otherwise, and with more
+degrees of freedom, a message says it.
 
 Every conversion back is done in voxels, with the frames *as the temporary files hold them*
 (the float32 header read back): ``X_new = inv(dst file frame) @ T @ (src file frame)``, ``T``
@@ -2188,16 +2191,18 @@ class ExternalRun:
         if not fr.rigid:
             what = ("The current alignment is not a rigid-body transformation in mm: it scales or "
                     f"shears the source, by up to {fr.misfit:.2f} mm at its corners (as an "
-                    "alignment with more than 6 parameters does -- and mrAlign's own rigid-body "
-                    "Compute Alignment and its rotation fields when the voxels are not cubes).")
+                    "alignment with more than 6 parameters does -- and, when voxels are not "
+                    "cubes, mrAlign's rotation fields and an alignment computed by MATLAB's "
+                    "mrAlign).")
             if p["dof"] != 6:
                 yield self._message("disp", f"{_TAG} {what} {name} starts from the nearest "
                                             "rigid-body alignment and estimates the scaling "
                                             "itself.")
             elif st.xform_is_rigid_body:
                 # No alignment with scaling has been computed (computeAlignment's own flag): the
-                # misfit is what mrAlign's rigid-body estimation or the rotation fields leave,
-                # which work in voxels. Nothing meant is lost: said, not asked.
+                # misfit is what the rotation fields leave, which turn the alignment in the
+                # destination's voxels, or what a rigid-body estimation in voxels left (MATLAB's
+                # mrAlign; here only with matlab=True). Nothing meant is lost: said, not asked.
                 yield self._message("disp", f"{_TAG} {what} {name} starts from the nearest "
                                             "rigid-body alignment, and its result is a "
                                             "rigid-body alignment.")
