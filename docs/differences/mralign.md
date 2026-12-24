@@ -572,3 +572,166 @@ tests/test_align_manual.py has the crop region's source check; tests/test_gui_al
 
 - mrAlignGUI.m's mutualInformationMenuItem_Callback has no menu item in mrAlignGUI.fig (MATLAB
   cannot reach it either).
+
+## mrAlign: the port's own "Compute Alignment with" -- ANTs, AFNI, FSL FLIRT, FreeSurfer bbregister (2026-12-20)
+
+**Compute Alignment > Compute Alignment with > ANTs / AFNI / FSL FLIRT / FreeSurfer bbregister
+(boundary-based)**: a submenu and four items mrAlignGUI.fig does not have (align/state.py
+`PORT_ONLY_TAGS`). Each opens a dialog of the program's main options, runs the program on the two
+loaded images and puts its result into the alignment, as Compute Alignment does with mrTools' own
+estimation. MATLAB's mrAlign only reads a matrix computed elsewhere (File > Import > 'import from
+FLIRT alignment text file', ported as it is). The programs are optional: the package needs none
+of them and stays on numpy alone; an item whose program is not installed says where it looked.
+
+Code: align/external.py (Qt-free: finding the program, the temporary files, the command lines,
+the conversions, `ExternalRun` -- a run with `AlignmentRun`'s protocol --, `external_alignment`
+for scripts, `external_alignment_menu` the menu command), align/runner.py
+`AlignmentRunner.start_external` (the run in the window's worker thread). Tests:
+tests/test_align_external.py (the conversions as exact round trips, the readers, the command
+lines, the discovery, whole runs with stand-in programs -- these run anywhere --, and each real
+program on synthetic volumes with a known answer, skipped where the program is not installed),
+tests/test_align_runner.py (the runner), tests/test_gui_align.py (the menu).
+
+### What a run does
+
+- **Linear registration only** -- rigid body, or with scaling / a full affine where the program
+  has it: what an xform can hold. Nonlinear warps (ANTs' SyN, 3dQwarp, FNIRT) are not offered.
+- **It starts from the alignment mrAlign shows** (`guiXform * xform`), as Compute Alignment does:
+  the program refines it. The temporary source file's header holds that alignment, so that the
+  program -- told to start from the headers, or given the matching start matrix -- begins there.
+  A current alignment that is not a rigid-body transformation in millimetres starts the program
+  from the nearest rigid-body alignment with the source's true voxel sizes. That is the case
+  after a run with scaling -- a rigid-body run then asks first (the scaling would be dropped;
+  computeAlignment's own flag, `xformIsRigidBody`, says that one was computed) --, but also,
+  when voxels are not cubes, after mrAlign's own rigid-body Compute Alignment and after a
+  rotation with the Rotation fields, which both work in voxels: a message says it, with how far
+  the alignment is from a rigid body. A run with more degrees of freedom says so too.
+- The two images are written as temporary NIfTI files (32-bit float, NaN and Inf as 0; for
+  bbregister only the source: its target is the subject's own volume) in a folder of the
+  system's temporary directory, removed when the run ends (kept on request, after a failure --
+  the error names it -- and for a result that is asked about). **Nothing is written next to the
+  user's data**, so the items work with `--read-only` too.
+- The result is kept as computeAlignment keeps one: the previous alignment and the fields' manual
+  rotation / translation go to Undo Last Alignment, the fields to 0, `xformIsRigidBody` is
+  whether the run had 6 degrees of freedom, the corrected volumes of Check Alignment are cleared
+  (it recomputes them). The exact command line, the program's version, the run time and how far
+  the alignment moved (millimetres, the largest displacement over the source's eight corners) go
+  to the log / the terminal, so that the registration can be repeated outside mrAlign; the last
+  of them -- how far the alignment moved, or that the program was stopped -- stays in the
+  window's status bar for 20 s.
+- Stop Computing (also the wait bar's Cancel) ends the program -- and the programs it started --
+  and leaves the alignment as it was: an external program has no half-way result to keep, so
+  there is no 'Keep Computed Xform ?' question. Closing the window during a run does the same.
+- The wait bar shows the elapsed time, not a fraction: the programs report no usable progress.
+- Not used by the external programs in this version: the crop region (a message says so when one
+  is set), Ignore Zero Voxels, Robust Alignment, Display Alignment Steps. Reverse Contrast (T2\*)
+  and Rigid-body Alignment only choose the dialog's defaults (the cost function or contrast; 6
+  degrees of freedom or the program's smallest non-rigid choice).
+
+### The frames and each program's convention
+
+`xform` maps 0-based source voxels to 0-based destination voxels. With `G_d` the destination's
+geometry (its qform when qform_code > 0, else its sform made exactly rigid with the true voxel
+sizes, else the voxel sizes alone), `H_s` the source's start header (the rigid pose nearest to
+`G_d * guiXform * xform`) and `T` the program's map from the source's world to the destination's:
+`xform_new = inv(G_d) * T * H_s`. Both temporary files carry qform = sform.
+
+| program | roles | what it writes, and how it is read |
+|---|---|---|
+| FSL FLIRT | `-in` source, `-ref` destination, `-init` the start | FLIRT ignores the headers but for the voxel sizes and the determinant's sign. `-omat` maps the input's to the reference's "FSL coordinates": voxels times voxel sizes, with the x axis flipped (`i -> Nx-1-i`) when the header's determinant is positive. `xform_new = inv(Sc_d Fl_d) * M * (Sc_s Fl_s)`; the start matrix is built the same way |
+| AFNI 3dAllineate, align_epi_anat.py | `-base` (epi) source, `-source` (anat) destination: the cost is computed on the source's grid, as mrAlign's own | AFNI ignores a dataset's obliquity, so both temporary datasets are cardinal: the source keeps its voxels and gets the cardinal header nearest its pose; the destination is resampled (trilinear, numpy) onto a cardinal grid of that frame with its own voxel sizes -- for 3dAllineate only the part within 50 mm of the source, for the script the whole volume (it strips the skull) --, or written as it is when it already is cardinal there. The `aff12.1D` matrix (3dAllineate's `-1Dmatrix_save`; the script's `<anat>_al_mat.aff12.1D`, the same matrix) maps the base's to the source's coordinates in AFNI's DICOM (LPS) millimetres: `T = L * M * L`, `L = diag(-1,-1,1,1)`, then back through the cardinal frame |
+| FreeSurfer bbregister | `--mov` source; the target is the subject's `mri/orig.mgz` and surfaces, not the destination file | `--init-header` starts from the source file's header. The `.lta` holds the source-voxel to orig.mgz-voxel matrix (type 0; a RAS-to-RAS file, type 1, is read too): `xform_new = inv(G_d) * vox2ras(orig.mgz) * M`. **The destination must lie in the FreeSurfer subject's scanner frame** (the canonical volume made from that reconstruction): the run compares the destination with orig.mgz through the two headers first and asks before going on when they do not match |
+| ANTs antsRegistration | fixed destination, moving source; no initial transform (the headers hold the start) | `<prefix>0GenericAffine.mat`, a MATLAB Level-4 file (read by a reader of its own: io/matfile.py reads Level 5 and 7.3): ITK's transform maps a point of the fixed image to the moving image, `A (p - c) + c + t`, in LPS: `T = L * inv(F) * L` |
+
+### Finding the programs
+
+For each program, in this order: mrPyTools' own environment variable; the program's own
+(`FSLDIR`, `FREESURFER_HOME`, `ANTSPATH`); the `PATH`; the running Python's environment and the
+usual conda folders (ANTs); the standard install folders (`/Applications/fsl`, `/usr/local/fsl`,
+`/Applications/freesurfer`, `/usr/local/freesurfer`, `/Applications/afni`, `~/abin`, ...), where
+a folder of version-numbered installs is searched newest first. A candidate counts only if the
+program **runs** (a version call): an install that exists but fails to start is passed over, and
+named in the "not found" message. The program gets the environment it needs (`FSLDIR` and
+`FSLOUTPUTTYPE=NIFTI`; `FREESURFER_HOME`, `SUBJECTS_DIR` and FreeSurfer's `bin` on the PATH;
+AFNI's folder on the PATH), whatever the shell mrAlign was started from had set. mrPyTools' own
+variables: `MRPY_ANTS_BIN`, `MRPY_AFNI_BIN` (the folder that holds the programs), `MRPY_FSLDIR`,
+`MRPY_FREESURFER_HOME` (the installation). The first search runs the programs' version calls
+(a second or two, the wait cursor meanwhile; an install that does not answer costs 15 s).
+
+bbregister runs with `NO_FSFAST` set: it sources FreeSurfer's set-up script, which otherwise
+**creates `~/matlab/startup.m`** (adding FreeSurfer's MATLAB folders to MATLAB's path) when the
+user has none. bbregister does not need FS-FAST: with the variable its result is the same
+(checked with the real program), and nothing is written into the home folder. FLIRT and the
+AFNI programs write nothing there either (AFNI with `AFNI_DONT_LOGFILE`).
+
+### The dialogs
+
+One dialog per program (`external.params_info`; the same names are the keys of a script's
+`params` dict, `external.default_params`). Every dialog ends with `extraOptions` (text added at
+the end of the command line) and `keepFiles` (keep the temporary folder).
+
+| program | parameters (the default first) |
+|---|---|
+| ANTs | `dof` 6 (a Rigid stage), 7 (Rigid, then Similarity), 12 (Rigid, then Affine); `cost` MI, Mattes (mutual information, 32 bins), CC (cross-correlation, radius 4). Four levels (shrink 8x4x2x1, smoothing 3x2x1x0 voxels, at most 1000x500x250x100 iterations), intensities winsorized at 0.5 % and 99.5 % |
+| AFNI | `program` 3dAllineate (the volumes as they are), align_epi_anat.py (AFNI's script for an EPI and a T1 anatomy: it strips the anatomy's skull and masks the EPI first); `dof` 6 (shift_rotate), 9 (shift_rotate_scale), 12 (affine_general); `cost` lpc+ZZ with Reverse Contrast, else lpa+ZZ -- also lpc, lpa, nmi, hel, mi, crM, ls; `search` small (3dAllineate -onepass; the script's own 6 degrees and 10 mm), medium (-twopass; -big_move), large (-twopass -maxrot 45 -maxshf 40; -large_move); for the script `anatHasSkull` (on) and `epiStrip` 3dAutomask, 3dSkullStrip, None |
+| FSL FLIRT | `dof` 6, 7, 9, 12; `cost` (also the search's) corratio, mutualinfo, normmi, normcorr, leastsq; `search` none (-nosearch: FLIRT refines the start), moderate (rotations up to 20 degrees), full (FLIRT's own 90 degrees) |
+| FreeSurfer bbregister | `subject` (the subject's folder: filled in when the destination lies in its `surfRelax` folder beside `mri/orig.mgz`); `contrast` of the source: t2 with Reverse Contrast, else t1; `dof` 6, 9, 12; `init` header (the current alignment), coreg (FreeSurfer's mri_coreg, which does not use it) |
+
+`dof` defaults to 6 with Rigid-body Alignment on, else to the program's smallest other choice
+(7 for FLIRT and ANTs, 9 for AFNI and bbregister; MATLAB's own non-rigid option is 7).
+
+### What is checked
+
+- Before the run: the three refusals of computeAlignment, with its texts (an alignment already
+  computing; no source or destination; no xform); the program found and running; for bbregister
+  a complete subject (`mri/orig.mgz`, `surf/lh.white`, `surf/rh.white`), no space in its path
+  (FreeSurfer's scripts fail on one) and FreeSurfer's license file.
+- bbregister's destination: the subject's `mri/orig.mgz`, resampled through the two headers,
+  is correlated with the destination. A correlation under 0.5 asks before the run -- and so
+  does a destination that correlates better when placed 4 mm further along one of the axes
+  than where its header puts it: a header a centimetre off still correlates at 0.6 to 0.85
+  with the same head, so the correlation alone would pass it, and bbregister's result, right
+  for the subject, would be wrong for that destination. (A header 3 mm or more off is noticed
+  this way; the same image in the subject's coordinates never is.)
+- The result: finite, invertible, last row 0 0 0 1; with 6 degrees of freedom a rigid-body
+  transformation to 0.05 mm at the source's corners. A result that fails these is an error (the
+  alignment unchanged, the temporary folder kept). A result that moves the source's centre by
+  more than 100 mm, turns it by more than 90 degrees, scales it by a factor outside 0.5 ... 2
+  or mirrors it is asked about before it is kept.
+- A program that ends with an error status, or without its result file: an error dialog whose
+  text has, in this order (the box shows the beginning), what happened, the temporary folder,
+  which is kept, the lines of the program's output that look like the cause (FLIRT says what is
+  wrong first and then prints its whole usage), its last 30 lines and the command line.
+
+### Checked against the real programs (2026-12-21: FSL 6.0.7.24, AFNI 26.3.17, FreeSurfer 8.2.0)
+
+tests/test_align_external.py, on synthetic volumes with a known answer -- a head-like phantom,
+FreeSurfer's sample head with a contrast-reversed slab cut out of it as the "EPI", FreeSurfer's
+fsaverage for bbregister --, the start 13-15 mm from the truth at the source's corners, the
+errors in mm at those corners. The tests skip where a program is not installed.
+
+| program | the conversion, exactly | a run's result |
+|---|---|---|
+| FSL FLIRT | `flirt -applyxfm -init` with the matrix made from the true alignment reproduces the image (a linear ramp, five headers: mirrored, oblique; in a scratch check 48 more -- every handedness, ten axis orders, oblique, affine truths -- to 0.0001 mm) | 2.0-2.9 mm (0.2-1.4 s); 0.1-0.9 mm when started at the truth; a second run from the first's result 1.3 mm. That is FLIRT's optimiser, not the conversion (other costs, interpolations, bins, a search: 1-4 mm all the same); its searches from 36 and 62 mm away were erratic (2.5 to 21 mm), and with 9 degrees of freedom it ended 3-8 mm away |
+| AFNI 3dAllineate | the wrong readings of the matrix (its inverse, no LPS flip) give 12-29 mm; in a scratch check AFNI itself, given the matrix of the truth, reproduced the image to 0.0002 mm for sixteen pairs (resampled or not, mirrored, turned, origins 400 mm away) | 0.03-0.08 mm on the phantom (0.5-0.9 s), 0.006-0.026 mm on the head (2-3 s): cardinal, an oblique destination (resampled), an oblique source, mirrored; 9 / 12 degrees of freedom 0.10 / 0.17 mm; two passes the same in 40-73 s. lpc and lpc+ZZ fail on two images of the same contrast (33-45 mm): they are for a reversed contrast only. Its 9 degrees of freedom scale along the *source's* axes (AFNI's base): a stretch along the destination's axes, oblique to them, is not found (3.8 mm) |
+| AFNI align_epi_anat.py | the same matrix as 3dAllineate's: the wrong readings give 21-29 mm | 0.02-0.07 mm on the head with its skull, in 60-100 s (158 s when the destination is resampled for an oblique source; 16 s without skull stripping) |
+| FreeSurfer bbregister | the LTA of `tkregister2_cmdl --regheader` agrees with the headers to 0.00004 mm; FreeSurfer applying an LTA made from the truth reproduces the image (both LTA types, six header pairs: 0.0002 mm) | 1.3-1.8 mm on fsaverage whatever the start (6 / 9 / 12 degrees of freedom, --t1 and --t2, 34-82 s): its optimum on that average brain. From a start 58 mm away --init-coreg reaches 1.4 mm, --init-header stays at 52 mm (it only refines) |
+| ANTs | **against ITK itself, which ANTs is built on** (SimpleITK in FSL's Python; tests/test_align_external.py, where FSL is installed): ITK reads the two temporary files' frames as the conversion assumes (mirrored, turned, oblique: 0.00001 mm); a transform made from the truth and written by ITK as a `.mat` -- the format of `0GenericAffine.mat` -- is read back and converted to the truth (1e-13 mm); ITK's own resampling with it reproduces the image (0.00004 mm); FreeSurfer's `lta_convert --outitk` gives the same numbers | **antsRegistration itself has never been run** (not installed where this was written): its command line follows ANTs' documentation, and three tests run it wherever it is found. In a scratch check a real ITK registration (Mattes mutual information, three levels) of the phantom pair, read through this path: 13 mm to 0.13-0.27 mm, oblique and mirrored headers and an affine truth among them |
+
+Stop Computing on a running bbregister ended it in 0.16 s, its process group empty within 0.5 s;
+on a two-pass 3dAllineate in 0.2 s; the alignment unchanged and the temporary folder gone each
+time. In the window, with stand-in programs: Stop before the program starts, while it runs
+(also one that ignores the first signal, and its children), while the result is read; closing
+the window and File > Quit at those moments -- no process and no temporary folder left, the
+alignment as it was. A temporary folder whose path has a space works for every program.
+
+### Not done
+
+- Nonlinear registration; masks or weights from the crop region and Ignore Zero Voxels (FLIRT's
+  `-inweight`, 3dAllineate's `-weight`, ANTs' `-x`); FSL's own boundary-based registration
+  (`epi_reg`, `flirt -cost bbr`: it needs a white-matter segmentation); FreeSurfer's `mri_coreg`
+  as a method of its own; a preference for a program's folder (the environment variables say it).
+- The Advanced Alignment Menu has no buttons for the programs (it stays MATLAB's dialog).
+- **mrAlign killed from outside while a program runs** (`kill`, a closed terminal; not Ctrl-C,
+  which ends the program): the program is in a process group of its own, so it runs on to its
+  end -- a minute or two -- and its temporary folder stays in the system's temporary directory.

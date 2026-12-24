@@ -201,6 +201,9 @@ def test_window_as_the_fig(win):
         "Import Alignment", "Import and Compose Alignments",
         "Import from mrAlign-4.2 (or earlier)", "import from FLIRT alignment text file"]
     assert win.menu_actions["setTalXform"].text() == "Set Talairach Tranform"
+    # (not in the .fig: the alignment computed by an external program)
+    assert [a.text() for a in win.sub_menus["externalAlignmentMenu"].actions()] == [
+        "ANTs", "AFNI", "FSL FLIRT", "FreeSurfer bbregister (boundary-based)"]
     # Enable as the .fig and the OpeningFcn leave it
     for tag in ("loadSourceAsDestination", "setBaseCoordinateFrameMenuItem", "setTalXform",
                 "exportTal2Session"):
@@ -514,6 +517,137 @@ def test_advanced_alignment_menu(loaded, pair, qtbot):
     np.testing.assert_allclose(win.state.xform, np.eye(4))
     win.close()
     assert not _top("Advanced Alignment Menu")                     # closed with the window
+
+
+# ----------------------------------------------------------------------------------------------
+# Compute Alignment with > a program (align/external.py; not in mrAlignGUI.fig)
+# ----------------------------------------------------------------------------------------------
+_STAND_IN_FLIRT = '''\
+import os, sys, time
+args = sys.argv[1:]
+if "-version" in args:
+    print("FLIRT version 6.0 (a stand-in)")
+    sys.exit(0)
+if os.environ.get("MRPY_TEST_FLIRT") == "sleep":
+    time.sleep(600)
+value = lambda flag: args[args.index(flag) + 1]
+rows = [[float(w) for w in line.split()] for line in open(value("-init")) if line.strip()]
+rows[0][3] += 2.0                       # 2 mm along x, in FLIRT's own mm of the reference
+with open(value("-omat"), "w") as f:
+    for row in rows:
+        f.write("  ".join(repr(v) for v in row) + "\\n")
+'''
+
+
+@pytest.fixture
+def stand_in_fsl(tmp_path, monkeypatch):
+    """An FSL installation under tmp_path that align/external.py finds through MRPY_FSLDIR. Its
+    bin/flirt answers -version; a run writes the -init matrix shifted by 2 mm along x as its
+    -omat -- or, with MRPY_TEST_FLIRT=sleep, does not end. Also the program's dialog: answered
+    with its rows' defaults (``dialogs`` records title and rows), or cancelled when
+    ``dialogs.cancel`` is set."""
+    from types import SimpleNamespace
+
+    from mrpytools.align import external as E
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.paramsinfo import defaults_of, parse_params_info
+    from mrpytools.gui.alignwindow import AlignUI
+    bin_dir = tmp_path / "fsl" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "flirt").write_text(f"#!{sys.executable}\n" + _STAND_IN_FLIRT)
+    (bin_dir / "flirt").chmod(0o755)
+    monkeypatch.setenv("MRPY_FSLDIR", str(tmp_path / "fsl"))
+    monkeypatch.delenv("MRPY_TEST_FLIRT", raising=False)
+    E.clear_tool_cache()
+    dialogs = SimpleNamespace(shown=[], cancel=False, said=[])
+
+    def params_dialog(self, title, params_info, defaults=None, **kwargs):
+        dialogs.shown.append((title, [row[0] for row in params_info], kwargs.get("modal")))
+        return None if dialogs.cancel else defaults_of(parse_params_info(params_info))
+    monkeypatch.setattr(AlignUI, "params_dialog", params_dialog)
+    monkeypatch.setattr(mlr, "disp", lambda msg, *a, **k: dialogs.said.append(str(msg)))
+    yield dialogs
+    E.clear_tool_cache()
+
+
+def _wait_bars():
+    return [w for w in QtWidgets.QApplication.topLevelWidgets()
+            if isinstance(w, QtWidgets.QProgressDialog) and w.isVisible()]
+
+
+def test_compute_alignment_with_a_program(loaded, pair, qtbot, stand_in_fsl):
+    """Compute Alignment with > FSL FLIRT: the program's dialog, the program run in the
+    background from the alignment shown, its result in the alignment with Undo."""
+    win = loaded
+    start = pair["start"]
+    warned = len(win.warnings)
+    stand_in_fsl.cancel = True                       # the dialog cancelled: nothing runs
+    win.menu_actions["flirtAlignmentMenuItem"].trigger()
+    assert stand_in_fsl.shown == [("Compute Alignment with FSL FLIRT",
+                                   ["dof", "cost", "search", "extraOptions", "keepFiles"], True)]
+    assert not win.runner.busy
+    np.testing.assert_allclose(win.state.xform, start, atol=1e-12)
+    stand_in_fsl.cancel = False
+    win.menu_actions["flirtAlignmentMenuItem"].trigger()
+    assert win.runner.busy and len(stand_in_fsl.shown) == 2
+    win.top_menus["fileMenu"].aboutToShow.emit()     # what would change the alignment waits
+    assert not win.menu_actions["saveAlignMenuItem"].isEnabled()
+    assert not win.fields["transX"].widget.isEnabled()
+    _wait_run(win, qtbot, 60000)
+    # the stand-in moved the source 2 mm along the reference's x, which FLIRT counts from the
+    # other end of this destination (a positive determinant): 2 voxels of 1 mm towards -x
+    want = start.copy()
+    want[0, 3] -= 2.0
+    np.testing.assert_allclose(win.state.xform, want, atol=1e-4)
+    np.testing.assert_allclose(win.state.old_xform, start, atol=1e-12)
+    assert win.state.xform_is_rigid_body and not win.state.currently_computing_alignment
+    assert [win.fields[t].widget.text() for t in ("transX", "rotX")] == ["0", "0"]
+    assert win.fields["transX"].widget.isEnabled() and not _wait_bars()
+    said = " | ".join(stand_in_fsl.said)
+    assert "FLIRT version 6.0 (a stand-in)" in said                  # the program found
+    assert "Command (run in" in said and "-in source.nii -ref destination.nii" in said
+    assert "at most 2.00 mm away from the previous one" in said
+    # the program's last word stays in the status bar after the run (its other messages go)
+    assert "at most 2.00 mm away from the previous one" in win.statusBar().currentMessage()
+    assert len(win.warnings) == warned               # (no warning on the way)
+    win.menu_actions["undoLastAlignmentMenuItem"].trigger()
+    np.testing.assert_allclose(win.state.xform, start, atol=1e-12)
+
+
+def test_stop_computing_ends_the_program(loaded, pair, qtbot, monkeypatch, stand_in_fsl):
+    """Stop Computing while the program runs: the program is ended, the alignment is as it was,
+    no question is asked; meanwhile another Compute refuses as MATLAB's does."""
+    win = loaded
+    monkeypatch.setenv("MRPY_TEST_FLIRT", "sleep")
+    win.menu_actions["flirtAlignmentMenuItem"].trigger()
+    qtbot.waitUntil(lambda: any(b.labelText().startswith("FSL FLIRT is running (0:")
+                                for b in _wait_bars()), timeout=30000)
+    assert win.state.currently_computing_alignment
+    win.menu_actions["antsAlignmentMenuItem"].trigger()             # one at a time: no dialog
+    assert win.warnings[-1] == R.ALREADY_COMPUTING and len(stand_in_fsl.shown) == 1
+    win.menu_actions["stopComputingMenuItem"].trigger()
+    assert win.warnings[-1] == R.CANCELLING
+    _wait_run(win, qtbot, 30000)
+    np.testing.assert_allclose(win.state.xform, pair["start"], atol=1e-12)
+    assert win.state.old_xform is None and win.asked == []
+    assert not win.state.currently_computing_alignment and not _wait_bars()
+    assert any("was stopped: the alignment is unchanged" in t for t in stand_in_fsl.said)
+
+
+def test_a_program_that_is_not_installed_says_where_it_looked(loaded, qtbot, monkeypatch,
+                                                              stand_in_fsl):
+    from mrpytools.align import external as E
+    win = loaded
+    warned = len(win.warnings)
+    monkeypatch.setattr(E, "find_tool", lambda method: None)
+    win.menu_actions["bbregisterAlignmentMenuItem"].trigger()
+    assert not win.runner.busy and stand_in_fsl.shown == []         # no dialog
+    assert len(win.warnings) == warned + 1
+    text = win.warnings[-1]
+    # what to do comes first: the status bar shows only a warning's beginning
+    assert text.startswith("(externalAlignment) FreeSurfer bbregister: bbregister (FreeSurfer) "
+                           "was not found -- set MRPY_FREESURFER_HOME to the folder that holds "
+                           "bin/bbregister")
 
 
 def test_check_alignment_windows(loaded, qtbot):

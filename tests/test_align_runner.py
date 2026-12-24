@@ -693,6 +693,187 @@ def test_a_broken_can_handle_does_not_hold_the_run(pair, headless_ui):
 
 
 # ----------------------------------------------------------------------------------------------
+# a run by an external program (align/external.py ExternalRun: AlignmentRun's protocol)
+# ----------------------------------------------------------------------------------------------
+class FakeExternalRun:
+    """What the runner needs of align/external.py's ExternalRun: AlignmentRun's protocol, a
+    ``title`` and its own ``question_titles``. ``script``: the events its steps return, in order
+    (an exception is raised); then 'done' with ``result``."""
+
+    title = "Compute Alignment with a program"
+    question_titles = {"not_rigid": "Not a rigid-body alignment"}
+
+    def __init__(self, state, script, result=None):
+        self.state, self.script, self.result = state, list(script), result
+        self.answers, self.closed, self.finished = [], False, False
+
+    def step(self):
+        if not self.script:
+            self.finished = True
+            self.state.currently_computing_alignment = False
+            return ("done", self.result)
+        ev = self.script.pop(0)
+        if isinstance(ev, BaseException):
+            self.finished = True
+            self.state.currently_computing_alignment = False
+            raise ev
+        if ev[0] == "progress":         # (the program runs between its first and last wait bar)
+            self.state.currently_computing_alignment = ev[1] is not None
+        return ev
+
+    def answer(self, choice):
+        self.answers.append(choice)
+
+    def close(self):
+        self.closed = self.finished = True
+        self.state.currently_computing_alignment = False
+
+
+def test_an_external_programs_run_is_stepped_as_compute_alignments(pair, headless_ui):
+    """The runner steps any run of AlignmentRun's protocol: the question is asked under the run's
+    own title, the wait bar shows the run's texts, the end tells its result."""
+    st = make_state(pair)
+    rec = Recorder(answers={"not_rigid": "Yes"})
+    r = synchronous(st, rec)
+    new = np.eye(4)
+    new[0, 3] = 5
+    run = FakeExternalRun(st, [("message", "disp", "(externalAlignment) the command line"),
+                               ("question", "not_rigid", "Continue?", ("Yes", "No"), "No"),
+                               ("progress", 0.0, "Writing the volumes..."),
+                               ("progress", 0.1, "The program is running (0:01)"),
+                               ("progress", None, "")], result=new)
+    assert r._begin(lambda: run, None) is True and not r.busy
+    assert r.resolution is None and r.title == run.title
+    assert rec.states == ["started", "finished"]
+    np.testing.assert_array_equal(r.result, new)
+    assert rec.asked == [("not_rigid", "Not a rigid-body alignment", "Continue?", ("Yes", "No"),
+                          "No")]
+    assert run.answers == ["Yes"]
+    assert rec.messages == [("disp", "(externalAlignment) the command line")]
+    (bar,) = headless_ui.calls_to("progress")
+    assert bar.args == ("Writing the volumes...",)
+    assert bar.kwargs == {"cancellable": True, "background": True}
+    assert [c.args for c in headless_ui.calls_to("progress_update")] == [
+        (0.0, "Writing the volumes..."), (0.1, "The program is running (0:01)")]
+    assert len(headless_ui.calls_to("progress_close")) == 1
+    # a run of computeAlignment afterwards has its own title again
+    assert r.start("fine") and r.resolution == "fine" and r.title == "Compute Alignment"
+
+
+def test_an_external_programs_failure_is_reported_under_its_title(pair, headless_ui):
+    st = make_state(pair)
+    rec = Recorder()
+    r = synchronous(st, rec)
+    run = FakeExternalRun(st, [("progress", 0.0, "Writing the volumes..."),
+                               RuntimeError("the program ended with status 1")])
+    assert r._begin(lambda: run, None) is True
+    assert rec.states == ["started", "failed"] and not r.busy
+    (err,) = headless_ui.errors
+    assert "status 1" in err.text and err.title == "Compute Alignment with a program"
+    headless_ui.errors.clear()
+    assert len(headless_ui.calls_to("progress_close")) == 1     # the wait bar closed
+
+
+def test_stop_computing_reaches_an_external_programs_run(pair, headless_ui):
+    """The wait bar's Cancel (Stop Computing) while the program runs sets MATLAB's stop flag,
+    which the run polls."""
+    st = make_state(pair)
+    seen = []
+
+    def cancel(kind, text):             # (the window: Cancel pressed while the program runs)
+        r._bar.cancel()
+        seen.append((st.currently_computing_alignment, st.stop_computing_alignment))
+    rec = Recorder(on_message=cancel)
+    r = synchronous(st, rec)
+    run = FakeExternalRun(st, [("progress", 0.0, "Writing the volumes..."),
+                               ("progress", 0.1, "The program is running (0:01)"),
+                               ("message", "disp", "(externalAlignment) still running"),
+                               ("progress", None, "")])
+    assert r._begin(lambda: run, None) is True
+    assert seen == [(True, True)] and headless_ui.warnings == [R.CANCELLING]
+    assert rec.states == ["started", "finished"]
+
+
+def test_stop_before_an_external_program_starts_is_applied_when_it_does(pair, headless_ui):
+    """Stop pressed before the run's first wait bar (the program not started yet): MATLAB's
+    warning at once, the stop flag set by the worker as soon as the run says it computes."""
+    st = make_state(pair)
+    seen = []
+
+    def on_message(kind, text):
+        if text == "found the program":
+            r.stop()
+            seen.append(("pressed", st.stop_computing_alignment))
+        else:
+            seen.append(("later", st.stop_computing_alignment))
+    rec = Recorder(on_message=on_message)
+    r = synchronous(st, rec)
+    run = FakeExternalRun(st, [("message", "disp", "found the program"),
+                               ("progress", 0.0, "Writing the volumes..."),
+                               ("message", "disp", "the program runs"),
+                               ("progress", None, "")])
+    assert r._begin(lambda: run, None) is True
+    assert seen == [("pressed", False), ("later", True)]
+    assert headless_ui.warnings == [R.CANCELLING]
+
+
+def test_start_external_makes_the_methods_run(pair, headless_ui, monkeypatch):
+    from mrpytools.align import external
+    st = make_state(pair)
+    made = []
+
+    def make(state, method, params=None):
+        made.append((state, method, params))
+        return FakeExternalRun(state, [])
+    monkeypatch.setattr(external, "ExternalRun", make)
+    rec = Recorder()
+    r = synchronous(st, rec)
+    assert r.start_external("flirt", {"dof": 6}) is True
+    assert made == [(st, "flirt", {"dof": 6})]
+    assert rec.states == ["started", "finished"] and r.resolution is None
+    assert r.start_external("afni") is True and made[-1] == (st, "afni", None)
+
+    # a method or a parameter the program does not have: ValueError, nothing started
+    def refuse(state, method, params=None):
+        raise ValueError(f"no method {method!r}")
+    monkeypatch.setattr(external, "ExternalRun", refuse)
+    with pytest.raises(ValueError, match="no method 'bogus'"):
+        r.start_external("bogus")
+    assert not r.busy and rec.states == ["started", "finished"] * 2
+    # closed: nothing starts, the run is not even made
+    r.closed = True
+    assert r.start_external("flirt") is False
+
+
+def test_dispatch_runs_an_external_program_through_the_runner(pair, headless_ui, monkeypatch):
+    """Compute Alignment with > a program: the command (its dialog) gets the runner's
+    start_external as its compute hook; while an alignment computes, MATLAB's refusal at once --
+    no dialog."""
+    from mrpytools.align import external
+    st = make_state(pair)
+    calls = []
+
+    def command(state, compute=None):
+        calls.append((state, compute))
+        return compute("flirt", {"dof": 6})
+    monkeypatch.setattr(external, "MENU_COMMANDS",
+                        {tag: command for tag in external.MENU_COMMANDS})
+    monkeypatch.setattr(external, "ExternalRun",
+                        lambda state, method, params=None: FakeExternalRun(state, []))
+    started = []
+    r = R.AlignmentRunner(st, lambda fn: None, start_thread=lambda target, *a: started.append(a))
+    d = R.menu_dispatch(st, r)
+    assert d["flirtAlignmentMenuItem"]() is True and r.busy and len(started) == 1
+    assert calls == [(st, r.start_external)]
+    assert d["antsAlignmentMenuItem"]() is False                # one at a time
+    assert headless_ui.warnings == [R.ALREADY_COMPUTING] and len(calls) == 1
+    assert d["fineAlignmentMenuItem"]() is False
+    r.abandon()
+    assert d["bbregisterAlignmentMenuItem"]() is True and len(calls) == 2
+    r.abandon()
+
+
+# ----------------------------------------------------------------------------------------------
 # the menus
 # ----------------------------------------------------------------------------------------------
 def _items(menu):
@@ -709,7 +890,7 @@ def test_dispatch_covers_every_menu_item(headless_ui):
     d = R.menu_dispatch(st, r, on_tal_done=done.append)
     tags = [t for m in MENU_BAR for t in _items(m)]
     submenus = {t for t in tags if t in MENU_TAGS}
-    assert submenus == {"importMenu", "exportMenu"}
+    assert submenus == {"importMenu", "exportMenu", "externalAlignmentMenu"}
     assert set(d) == set(tags) - submenus - R.WINDOW_TAGS
     assert set(R.MENU_LABELS) == set(tags)
     assert R.MENU_LABELS["setTalXform"] == "Set Talairach Tranform"
@@ -731,6 +912,14 @@ def test_dispatch_covers_every_menu_item(headless_ui):
     assert d["setTalXform"].keywords == {"on_done": done.append}
     assert d["showMosaicMenuItem"].func is checkfig.show_check_alignment
     assert d["jointHistogramMenuItem"].func is checkfig.show_joint_histogram
+    # the port's own items: Compute Alignment with > a program (align/external.py)
+    from mrpytools.align import external
+    from mrpytools.align.state import PORT_ONLY_TAGS
+    assert set(external.MENU_COMMANDS) == PORT_ONLY_TAGS - {"externalAlignmentMenu"}
+    assert [t for t in _items("externalAlignmentMenu")] == [
+        "antsAlignmentMenuItem", "afniAlignmentMenuItem", "flirtAlignmentMenuItem",
+        "bbregisterAlignmentMenuItem"]
+    assert all(callable(d[tag]) for tag in external.MENU_COMMANDS)
     # overrides go in last
     mine = R.menu_dispatch(st, r, overrides={"advancedAlignmentMenuItem": print})
     assert mine["advancedAlignmentMenuItem"] is print

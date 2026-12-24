@@ -17,8 +17,9 @@ You will:
 5. export the alignment to the session, and
 6. open the session again and check the result.
 
-At the end you'll find what to do for a session without its own anatomy, how to script the
-steps, and what to do when something goes wrong.
+At the end you'll find what to do for a session without its own anatomy, how to compute the
+alignment with ANTs, AFNI, FSL FLIRT or FreeSurfer's bbregister, how to script the steps, and what
+to do when something goes wrong.
 
 ## Before you start
 
@@ -266,6 +267,60 @@ align the mean EPI image directly to the canonical volume:
 4. Check carefully. EPI distortions limit how well the whole brain can match, so judge the region
    you care about.
 5. Export as in step 5, without Save Alignment (step 4 explains why).
+
+## Other registration programs
+
+mrAlign's own estimation is one of several ways to register two images. If ANTs, AFNI, FSL or
+FreeSurfer is installed on your computer, the submenu **Compute Alignment > Compute Alignment
+with** runs that program instead, on the two images you loaded. Everything around it stays the
+same: where to start, how to check, Save Alignment and the export.
+
+| Menu item | Program | Note |
+|---|---|---|
+| **ANTs** | `antsRegistration` | mutual information by default |
+| **AFNI** | `3dAllineate`, or the script `align_epi_anat.py` | the script also removes the skull |
+| **FSL FLIRT** | `flirt` | correlation ratio by default |
+| **FreeSurfer bbregister (boundary-based)** | `bbregister` | aligns the source to the subject's white-matter surface, not to the volume's intensities |
+
+Each item opens a dialog with the program's main options: rigid body or more degrees of freedom,
+the cost function, how far the program may search, extra command-line options, and whether to keep
+the program's files. The defaults follow the Advanced Alignment Menu: with **Reverse Contrast
+(T2\*)** ticked, they are the choices for an EPI image against a T1 volume. So tick it there
+before you open the AFNI or bbregister dialog for an EPI source, or choose the cost (AFNI) or the
+contrast (bbregister) in the dialog: AFNI's `lpc+ZZ`, made for reversed contrast, fails on two
+images of the same contrast. Click OK and the program runs:
+
+- It **starts from the alignment mrAlign shows**, so get close first, as in step 2 (Initialize
+  Alignment from Header, the Translation and Rotation fields, or a coarse alignment). With the
+  default search setting the programs refine and do not look far.
+- A progress bar shows the elapsed time. Its Cancel, or **Stop Computing**, ends the program and
+  leaves the alignment as it was.
+- When the program ends, the display shows the new alignment, and the terminal shows the exact
+  command that ran and how far the alignment moved. **Undo Last Alignment** goes back.
+- These programs do not use the crop region.
+
+Check the result as in step 2. No program is right every time, and a wrong result looks as
+confident as a right one. If a result is close but not quite right, run the program again: it
+starts from the new alignment.
+
+**bbregister** is made for the hard case of this tutorial: an EPI image aligned to the anatomy
+(step 4, and "Sessions without an anatomy"). It needs the subject's FreeSurfer reconstruction (the
+folder that holds `mri` and `surf`), and the destination must be the canonical volume made from
+that reconstruction, as in "The canonical volume". The dialog asks for the subject's folder, and
+fills it in when the canonical volume lies in its `surfRelax` folder. Start within a few
+millimetres: bbregister searches only nearby.
+
+If mrAlign says that a program was not found, tell it where the program is with an environment
+variable, set before mrAlign starts: `MRPY_ANTS_BIN` or `MRPY_AFNI_BIN` (the folder that holds the
+programs), `MRPY_FSLDIR` or `MRPY_FREESURFER_HOME` (FSL's or FreeSurfer's folder). The programs'
+own variables (`ANTSPATH`, `FSLDIR`, `FREESURFER_HOME`) and the `PATH` work too.
+
+In a script, `external.external_alignment(state, "flirt")` (also `"ants"`, `"afni"`,
+`"bbregister"`; `from mrpytools.align import external`) takes the place of
+`compute.compute_alignment`. A dictionary of the dialog's values is its third argument.
+
+> **If you know MATLAB mrTools:** MATLAB's mrAlign has no such menu. It can only import a matrix
+> that FLIRT computed (File > Import), which mrPyTools' mrAlign does too.
 
 ## The same from a script
 

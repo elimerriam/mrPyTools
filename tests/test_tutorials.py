@@ -549,6 +549,20 @@ def test_alignment_names_what_the_code_has():
     assert f"**{buttons['fine']}**" in text and f"**{buttons['coarse']}**" in text
     for title in ("Choose groups to export alignment to", "Choose bases to remove"):
         assert f'**"{title}"**' in flat
+    # "Other registration programs": the submenu and its items, each program's file, the methods'
+    # names for a script and the variables that say where a program is are the code's
+    from mrpytools.align import external
+    from mrpytools.align.state import MENU_TAGS
+    submenu, items = MENU_TAGS["externalAlignmentMenu"]
+    assert f"**Compute Alignment > {submenu}**" in flat
+    for _tag, label, _sep, _on in items:
+        assert f"| **{label}** |" in text, label
+    for method, tool in external.TOOLS.items():
+        assert f'"{method}"' in flat and f"`{tool['variable']}`" in flat, method
+        assert all(f"`{name}`" in flat for name in tool["own"]), method
+        assert f"`{tool['programs'][0]}`" in flat, method
+    assert "`external.external_alignment(state, \"flirt\")`" in flat
+    assert callable(external.external_alignment)
     buf = io.StringIO()
     with pytest.raises(SystemExit), redirect_stdout(buf):
         cli.main(["align", "--help"])

@@ -671,13 +671,18 @@ def test_mldivide_close_to_singular_warns(headless_ui):
 
 def test_menu_commands_cover_the_menus():
     """Every menu item of mrAlignGUI.fig is ported by a module of the package (the Check
-    Alignment and Talairach menus: align/checkfig.py and align/talairach.py)."""
-    from mrpytools.align import fileops, session_export
-    from mrpytools.align.state import MENU_TAGS
+    Alignment and Talairach menus: align/checkfig.py and align/talairach.py); the items the .fig
+    does not have (state.PORT_ONLY_TAGS: Compute Alignment with > a program) are
+    align/external.py's."""
+    from mrpytools.align import external, fileops, session_export
+    from mrpytools.align.state import MENU_TAGS, PORT_ONLY_TAGS
     tags = {t for _m, (_l, items) in MENU_TAGS.items() for t, *_ in items}
-    submenus = {"importMenu", "exportMenu"}
+    submenus = {"importMenu", "exportMenu", "externalAlignmentMenu"}
     others = {"showMosaicMenuItem", "jointHistogramMenuItem", "setTalXform"}
     mine = set(manual.MENU_COMMANDS) | set(fileops.MENU_COMMANDS) | set(session_export.MENU_COMMANDS)
-    assert tags - submenus - others == mine
-    for table in (manual.MENU_COMMANDS, fileops.MENU_COMMANDS, session_export.MENU_COMMANDS):
+    assert tags - submenus - others - PORT_ONLY_TAGS == mine
+    assert set(external.MENU_COMMANDS) == PORT_ONLY_TAGS - submenus
+    assert {t for t, *_ in MENU_TAGS["externalAlignmentMenu"][1]} == set(external.MENU_COMMANDS)
+    for table in (manual.MENU_COMMANDS, fileops.MENU_COMMANDS, session_export.MENU_COMMANDS,
+                  external.MENU_COMMANDS):
         assert all(callable(fn) for fn in table.values())

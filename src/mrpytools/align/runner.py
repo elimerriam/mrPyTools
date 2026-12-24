@@ -21,11 +21,17 @@ tested without Qt.
   (:meth:`AlignmentRunner.abandon`: it waits for the worker's step to end; the state goes back to
   what it was before the run, unless the run had already ended its iterations with the
   alignment kept -- its last phase, or its end not handled yet --: that alignment stays, as
-  align/compute.py AlignmentRun.close keeps it).
+  align/compute.py AlignmentRun.close keeps it). The same runner steps an alignment computed
+  by an external program (Compute Alignment with > ANTs / AFNI / FSL FLIRT / FreeSurfer
+  bbregister; :meth:`AlignmentRunner.start_external`): align/external.py's
+  :class:`~mrpytools.align.external.ExternalRun` follows AlignmentRun's protocol -- the wait
+  bar while the program runs, Stop Computing (the program is ended, the alignment unchanged),
+  its questions and messages.
 * :func:`menu_dispatch` -- what each menu item of mrAlignGUI.fig (align/state.py MENU_TAGS)
   runs: the MENU_COMMANDS tables of align/fileops.py, manual.py and session_export.py, the
-  Talairach and Check Alignment menus, and the Compute items with the runner as their
-  ``compute`` / ``stop`` hooks.
+  Talairach and Check Alignment menus, the Compute items with the runner as their
+  ``compute`` / ``stop`` hooks, and the port's 'Compute Alignment with' items
+  (align/external.py MENU_COMMANDS, started through the runner).
 * :func:`menu_enabled` -- each item's Enable (``state.gui.menu_enabled``, as the commands set
   it), and the items that wait while an alignment computes (:data:`RUN_DISABLED`).
 * :data:`CONTROLS`, :data:`FIGURE_POSITION`, :data:`AXES_POSITION` -- mrAlignGUI.fig's layout
@@ -72,7 +78,8 @@ CANCELLING = ("(mrAlignGUI) Cancelling alignment computation. This might take so
               "wait...")
 #: computeAlignment's wait bar
 PROGRESS_TEXT = "Computing alignment..."
-#: the menu item a run was started from, by resolution (the error dialog's title)
+#: the menu item a run was started from, by resolution (the error dialog's title; a run by an
+#: external program brings its own: ExternalRun.title)
 RUN_TITLES = {"coarse": "Compute Coarse Alignment", "fine": "Compute Alignment"}
 #: a question, the end or an error of a run that the window cannot handle now (a modal dialog is
 #: open: ``can_handle``) is tried again after this many seconds (gui/jobs.py's job ends: 250 ms)
@@ -217,8 +224,9 @@ class AlignmentRunner:
         self._can_handle = can_handle
         self._defer = defer or self._default_defer
         self._join = join or _default_join
-        self.run = None                 # the AlignmentRun computing, until its end is handled
-        self.resolution = None
+        self.run = None                 # the run computing, until its end is handled
+        self.resolution = None          # 'fine' / 'coarse'; None for an external program's run
+        self.title = None               # the menu item the run was started from (error dialog)
         self.result = None              # the last run's output xform
         self.closed = False             # shut down: no more runs
         self._thread = None
@@ -243,17 +251,40 @@ class AlignmentRunner:
     def start(self, resolution="fine") -> bool:
         """computeAlignment(resolution): start a run ('fine' or 'coarse') in a worker thread.
         While one runs: MATLAB's warning and nothing else. Returns whether it started."""
+        def make_run():
+            if resolution not in RUN_TITLES:
+                raise ValueError(f"computeAlignment: resolution {resolution!r} ('fine' or "
+                                 "'coarse')")
+            return AlignmentRun(self.state, resolution)
+        return self._begin(make_run, resolution, RUN_TITLES.get(resolution))
+
+    def start_external(self, method, params=None) -> bool:
+        """Compute Alignment with > ``method`` ('ants', 'afni', 'flirt', 'bbregister';
+        align/external.py METHODS) with the parameters ``params`` (its dialog's values; None: the
+        defaults): an :class:`~mrpytools.align.external.ExternalRun` started in a worker thread,
+        stepped as :meth:`start`'s run is. While a run computes: MATLAB's warning and nothing
+        else. Returns whether it started (a method or a parameter value the program does not
+        have raises ValueError, nothing started)."""
+        def make_run():
+            from .external import ExternalRun
+            return ExternalRun(self.state, method, params)
+        return self._begin(make_run, None)
+
+    def _begin(self, make_run, resolution, title=None) -> bool:
+        """Start the run ``make_run()`` returns (called only when one may start: it may raise)
+        in a worker thread. ``title``: the menu item, for the error dialog (default: the run's
+        own ``title``)."""
         from ..core.mlr import mlr
         if self.closed:
             return False
         if self.run is not None:
             mlr.warn(ALREADY_COMPUTING)
             return False
-        if resolution not in RUN_TITLES:
-            raise ValueError(f"computeAlignment: resolution {resolution!r} ('fine' or 'coarse')")
+        run = make_run()
         self._gen += 1
-        run = self.run = AlignmentRun(self.state, resolution)
+        self.run = run
         self.resolution = resolution
+        self.title = title or getattr(run, "title", None)
         self._loop_started = False
         with self._lock:
             self._stop_pending = False
@@ -480,11 +511,14 @@ class AlignmentRunner:
         (mlr.warn if kind == "warn" else mlr.disp)(text)
 
     def _question(self, run, gen, ev):
-        """questdlg in the window's thread, then the answer and a new worker step."""
+        """questdlg in the window's thread, then the answer and a new worker step. The dialog's
+        title: the run's own ``question_titles`` (an external program's run), else
+        computeAlignment's QUESTION_TITLES."""
         _, key, text, choices, default = ev
+        titles = getattr(run, "question_titles", None) or QUESTION_TITLES
         self._asking = True
         try:
-            answer = self._ask(key, QUESTION_TITLES.get(key, ""), text, tuple(choices), default)
+            answer = self._ask(key, titles.get(key, ""), text, tuple(choices), default)
         finally:
             self._asking = False
         if self._stale(gen) or run is not self.run or self.closed:
@@ -494,7 +528,7 @@ class AlignmentRunner:
 
     def _fail(self, error):
         from ..core.ui import report_error
-        title = RUN_TITLES.get(self.resolution, "Compute Alignment")
+        title = self.title or RUN_TITLES.get(self.resolution, "Compute Alignment")
         self._finish("failed", None, before=lambda: report_error(error, title=title))
 
     def _finish(self, outcome, result, before=None):
@@ -528,9 +562,23 @@ class AlignmentRunner:
 # ==============================================================================================
 # the menus
 # ==============================================================================================
+def _external_command(state, runner, command):
+    """A 'Compute Alignment with' item for the window: while an alignment computes, MATLAB's
+    refusal at once (before the program's dialog would open); otherwise ``command`` (an entry
+    of align/external.py MENU_COMMANDS) with the runner as its ``compute`` hook -- its dialog,
+    then the run in the background (:meth:`AlignmentRunner.start_external`)."""
+    def run():
+        from ..core.mlr import mlr
+        if runner.busy:
+            mlr.warn(ALREADY_COMPUTING)
+            return False
+        return command(state, compute=runner.start_external)
+    return run
+
+
 def menu_dispatch(state, runner, *, on_tal_done=None, overrides=None) -> dict:
     """Tag -> a function of no argument running that menu item of mrAlignGUI.fig on ``state``
-    (every item of align/state.py MENU_TAGS but the two submenus and :data:`WINDOW_TAGS`):
+    (every item of align/state.py MENU_TAGS but the submenus and :data:`WINDOW_TAGS`):
 
     * the MENU_COMMANDS of align/fileops.py, manual.py and session_export.py, called as
       ``fn(state)``;
@@ -538,13 +586,17 @@ def menu_dispatch(state, runner, *, on_tal_done=None, overrides=None) -> dict:
       fine_alignment with ``compute=runner.start`` (the run in the background); Stop
       Computing: ``runner.stop``; Advanced Alignment Menu: manual.advanced_alignment_menu with
       the runner's start and stop as its buttons' hooks;
+    * Compute Alignment with > ANTs / AFNI / FSL FLIRT / FreeSurfer bbregister (the port's
+      items, state.PORT_ONLY_TAGS): align/external.py's MENU_COMMANDS with
+      ``compute=runner.start_external`` (:func:`_external_command`: the program's dialog, then
+      the run in the background; MATLAB's refusal while an alignment computes);
     * Talairach > Set Talairach Tranform: talairach.set_tal_xform (``on_done``: the tool's end,
       e.g. the window's resync); Check Alignment > Show Mosaic / Joint Histogram:
       checkfig.show_check_alignment / show_joint_histogram.
 
     ``overrides``: Tag -> function, put in last (the window's own Advanced Alignment Menu,
     which raises the open dialog)."""
-    from . import checkfig, fileops, manual, session_export, talairach
+    from . import checkfig, external, fileops, manual, session_export, talairach
     out = {}
     for table in (fileops.MENU_COMMANDS, manual.MENU_COMMANDS, session_export.MENU_COMMANDS):
         for tag, fn in table.items():
@@ -556,6 +608,8 @@ def menu_dispatch(state, runner, *, on_tal_done=None, overrides=None) -> dict:
     out["stopComputingMenuItem"] = runner.stop
     out["advancedAlignmentMenuItem"] = functools.partial(
         manual.advanced_alignment_menu, state, compute=runner.start, stop=runner.stop)
+    for tag, fn in external.MENU_COMMANDS.items():
+        out[tag] = _external_command(state, runner, fn)
     out["setTalXform"] = functools.partial(talairach.set_tal_xform, state, on_done=on_tal_done)
     out["showMosaicMenuItem"] = functools.partial(checkfig.show_check_alignment, state)
     out["jointHistogramMenuItem"] = functools.partial(checkfig.show_joint_histogram, state)
@@ -566,7 +620,7 @@ def menu_dispatch(state, runner, *, on_tal_done=None, overrides=None) -> dict:
 
 
 def menu_enabled(state, busy=False) -> dict:
-    """Enable of every menu item (and the two submenus) by Tag: ``state.gui.menu_enabled`` --
+    """Enable of every menu item (and the submenus) by Tag: ``state.gui.menu_enabled`` --
     the .fig's, as the commands change it (Reload Source as Destination after a source is
     loaded, Set Talairach Tranform and Set Base Coordinate Frame after a destination, Export
     Talairach once the destination has a vol2tal) -- with :data:`RUN_DISABLED` off while an

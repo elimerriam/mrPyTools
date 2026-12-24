@@ -23,7 +23,9 @@ Layout (mrAlignGUI.fig, figure 99.8 x 53.9 characters; align/runner.py CONTROLS)
   Transpose, Flip and Overlay toggle buttons; 'Translation' and its three fields, each between
   a '<' and a '>' button, 'Rotation' and the same.
 * the menu bar from align/state.py MENU_BAR / MENU_TAGS: labels (MATLAB's, 'Set Talairach
-  Tranform' included), separators, the Import and Export submenus; each item's Enable from
+  Tranform' included), separators, the Import and Export submenus -- and the port's own
+  submenu Compute Alignment > Compute Alignment with (ANTs, AFNI, FSL FLIRT, FreeSurfer
+  bbregister: align/external.py) --; each item's Enable from
   ``state.gui.menu_enabled`` (read whenever a menu opens -- the Talairach tool enables Export
   Talairach later, when its OK is pressed -- and after every command) with the items
   align/runner.py RUN_DISABLED off while an alignment computes.
@@ -42,7 +44,9 @@ thread, also when the alignment's worker thread calls it. An error in a command 
 port's error dialog (core/ui.py report_error), titled with the menu item.
 
 The alignment in the background (Compute Coarse Alignment, Compute Alignment, the Advanced
-Alignment Menu's buttons): align/runner.py AlignmentRunner steps align/compute.py's run in a
+Alignment Menu's buttons, and Compute Alignment with > a program, after its dialog):
+align/runner.py AlignmentRunner steps align/compute.py's run -- or align/external.py's, which
+runs the external program -- in a
 worker thread; its events reach the window's thread through a queued Qt signal (as gui/jobs.py
 does): the wait bar 'Computing alignment...' (its Cancel is Stop Computing), the displayed steps
 (a redraw), the messages (mlr.warn; mlr.disp also in the status bar), MATLAB's questions
@@ -113,6 +117,9 @@ log = logging.getLogger("mrpytools.gui")
 RUN_SHUTDOWN_SECONDS = 60
 #: ... in slices this long, painting in between (no user input)
 JOIN_SLICE_SECONDS = 0.1
+#: an external program's last word (how far the alignment moved; that it was stopped) stays in
+#: the status bar this many milliseconds after its run
+RUN_SUMMARY_MS = 20000
 #: pixels left above the window for its title bar when it is placed on the screen
 TITLE_BAR_MARGIN = 28
 #: menu items that compute in the window's thread without a dialog first: the wait cursor
@@ -468,6 +475,7 @@ class AlignWindow(QtWidgets.QMainWindow):
         self._poster = _Poster()
         self._advanced_dialog = None
         self._run_status = False            # the status bar shows a run's message
+        self._run_last = ""                 # the run's last message (mlr.disp)
         self._sync_timer = QtCore.QTimer(self)
         self._sync_timer.setSingleShot(True)
         self._sync_timer.setInterval(0)
@@ -632,13 +640,13 @@ class AlignWindow(QtWidgets.QMainWindow):
         mb = self.menuBar()
         self.top_menus = {}           # Tag -> the menu bar's QMenu
         self.menu_actions = {}        # Tag -> the item's QAction (QWidget.actions() is Qt's)
-        self.sub_menus = {}           # Tag -> the Import / Export QMenu
+        self.sub_menus = {}           # Tag -> a submenu's QMenu (Import, Export, ...with)
 
         def fill(menu, items):
             for tag, label, sep, _enabled in items:
                 if sep:
                     menu.addSeparator()
-                if tag in MENU_TAGS:                       # Import, Export
+                if tag in MENU_TAGS:                       # a submenu: Import, Export, ...
                     sub = menu.addMenu(label)
                     sub.setObjectName(tag)
                     self.sub_menus[tag] = sub
@@ -1026,14 +1034,23 @@ class AlignWindow(QtWidgets.QMainWindow):
                 mlr.disp(text)
                 self.show_message(text, 0)
                 self._run_status = True
+                self._run_last = str(text)
 
     def _run_state(self, event, result):
         """A run started or ended: the controls, menus and buttons that wait for it follow at
         once; the image is redrawn -- also after 'abandoned' with the alignment the run left in
-        the state (``result``), while the window is still open."""
-        if event != "started" and self._run_status:
+        the state (``result``), while the window is still open. The status bar loses the run's
+        message at its end -- but an external program's last word (how far the alignment moved,
+        or that the program was stopped: align/external.py) stays for RUN_SUMMARY_MS, since the
+        run's end is all the user sees of it."""
+        if event == "started":
+            self._run_last = ""
+        elif self._run_status:
             self._run_status = False
-            self.statusBar().clearMessage()
+            if event == "finished" and self._run_last.startswith("(externalAlignment)"):
+                self.show_message(self._run_last, RUN_SUMMARY_MS)
+            else:
+                self.statusBar().clearMessage()
         if not self._closed and not self._closing:
             self.sync()
             self.schedule_refresh()

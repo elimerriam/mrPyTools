@@ -69,6 +69,7 @@ new subsystem gets a file of its own, listed here.
 ## [MrAlign](differences/mralign.md)
 
 - mrAlign (2026-11-30 / 12-01): the port of mrTools/mrAlign
+- mrAlign: the port's own "Compute Alignment with" -- ANTs, AFNI, FSL FLIRT, FreeSurfer bbregister (2026-12-20)
 
 ## [PRF (v2): the fitting core and the application side](differences/prf.md)
 

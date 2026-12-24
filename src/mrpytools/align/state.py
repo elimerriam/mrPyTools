@@ -29,14 +29,17 @@ import numpy as np
 
 from .. import mlab
 
-__all__ = ["AlignGui", "AlignState", "new_state", "MENU_TAGS", "MRALIGN_VERSION"]
+__all__ = ["AlignGui", "AlignState", "new_state", "MENU_TAGS", "MENU_BAR", "PORT_ONLY_TAGS",
+           "MRALIGN_VERSION"]
 
 # mrAlign.m: ALIGN.version = mrLoadRetVersion (mrLoadRetVersion.m; core/mrinit.py)
 MRALIGN_VERSION = 4.7
 
 # mrAlignGUI.fig's menu items, by Tag, in the menus' order (label, separator above, initially
 # enabled). The window builds its menu bar from this table; commands enable / disable items
-# through AlignGui.menu_enabled (MATLAB's set(handles.<tag>,'Enable',...)).
+# through AlignGui.menu_enabled (MATLAB's set(handles.<tag>,'Enable',...)). Not in the .fig:
+# the 'Compute Alignment with' submenu (PORT_ONLY_TAGS) -- the alignment computed by an external
+# program (align/external.py).
 MENU_TAGS = {
     "fileMenu": ("File", [
         ("loadVolMenuItem", "Load Destination (volume)", False, True),
@@ -83,9 +86,16 @@ MENU_TAGS = {
         ("resetCropInplanesMenuItem", "Reset Crop Region", False, True),
         ("coarseAlignmentMenuItem", "Compute Coarse Alignment", True, True),
         ("fineAlignmentMenuItem", "Compute Alignment", False, True),
+        ("externalAlignmentMenu", "Compute Alignment with", False, True),   # submenu (the port's)
         ("stopComputingMenuItem", "Stop Computing", True, True),
         ("undoLastAlignmentMenuItem", "Undo Last Alignment", False, True),
         ("advancedAlignmentMenuItem", "Advanced Alignment Menu", True, True),
+    ]),
+    "externalAlignmentMenu": ("Compute Alignment with", [
+        ("antsAlignmentMenuItem", "ANTs", False, True),
+        ("afniAlignmentMenuItem", "AFNI", False, True),
+        ("flirtAlignmentMenuItem", "FSL FLIRT", False, True),
+        ("bbregisterAlignmentMenuItem", "FreeSurfer bbregister (boundary-based)", False, True),
     ]),
     "checkAlignmentMenu": ("Check Alignment", [
         ("showMosaicMenuItem", "Show Mosaic", False, True),
@@ -99,6 +109,10 @@ MENU_TAGS = {
 # the menu bar's order (mrAlignGUI.fig's children order of the top-level uimenus)
 MENU_BAR = ["fileMenu", "editMenu", "manualAlignmentMenu", "computeAlignmentMenu",
             "checkAlignmentMenu", "talMenu"]
+#: the menu items mrAlignGUI.fig does not have (the 'Compute Alignment with' submenu and its
+#: items, one per external program: align/external.py METHODS)
+PORT_ONLY_TAGS = frozenset({"externalAlignmentMenu"}
+                           | {tag for tag, *_ in MENU_TAGS["externalAlignmentMenu"][1]})
 
 
 def _initial_menu_enabled() -> dict:

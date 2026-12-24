@@ -1082,6 +1082,34 @@ checkAlignmentGUI's figure in pixels and characters (2026-12-01;
 tests/test_align_display_reference.py checks it). On another Mac, or after a change of MATLAB's
 default font, the same record gives the new numbers.
 
+## mrAlign with ANTs, AFNI, FSL FLIRT or FreeSurfer's bbregister (not in MATLAB)
+
+**Compute Alignment > Compute Alignment with** hands the registration of the two loaded images to
+one of these programs, if it is installed: `antsRegistration`, AFNI's `3dAllineate` or
+`align_epi_anat.py`, FSL's `flirt`, FreeSurfer's `bbregister`. The program starts from the
+alignment mrAlign shows and its result replaces it (Undo Last Alignment goes back); only linear
+registrations. mrPyTools needs none of them. Tutorial 3 ("Other registration programs") shows the
+use, docs/differences/mralign.md (its last section) the conventions and what was measured;
+`mrpytools.align.external.external_alignment(state, "flirt")` is the same for a script.
+
+A program is found through `MRPY_ANTS_BIN`, `MRPY_AFNI_BIN` (the folder that holds the programs),
+`MRPY_FSLDIR` or `MRPY_FREESURFER_HOME`, then the package's own variable (`ANTSPATH`, `FSLDIR`,
+`FREESURFER_HOME`), the `PATH` and the usual install folders. There is no MATLAB reference for
+this: its check is each real program on volumes with a known answer, in
+tests/test_align_external.py -- those tests skip where a program is not installed (`-rs` says
+which):
+
+```sh
+python -m pytest tests/test_align_external.py -rs
+```
+
+About four minutes with every program installed. FLIRT, 3dAllineate, align_epi_anat.py and
+bbregister have been run this way (2026-12-21 to 23). For ANTs the conversion of its transform
+is checked against ITK itself -- the library ANTs is built on, through SimpleITK in FSL's own
+Python, so that test runs where FSL is installed --, but **antsRegistration itself has not been
+run**: its three tests (`-k real_ants`) must pass on a computer that has it before its menu item
+is relied on.
+
 ## pRF (v2) validation against MATLAB (two scripts)
 
 Analysis > pRF Analysis (v2), the port of the gru plugin pRFv2, is validated on the user's 7T

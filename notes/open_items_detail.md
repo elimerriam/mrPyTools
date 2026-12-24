@@ -7,6 +7,177 @@ its commands and its click-through checklist. The data are named by their roles 
 placeholders (`<example session>`, ...): the real paths are in HANDOFF.local.md (not in
 git). New items are written into HANDOFF.md; finished ones may be moved here.
 
+## Item (p): session 23, mrAlign's "Compute Alignment with" ANTs / AFNI / FSL FLIRT / FreeSurfer bbregister (2026-12-23)
+
+What exists: src/mrpytools/align/external.py (new, Qt-free), align/runner.py
+`AlignmentRunner.start_external`, the submenu in align/state.py `MENU_TAGS`;
+tests/test_align_external.py (117 tests: 90 need no program, 24 run the real FLIRT, 3dAllineate,
+align_epi_anat.py, bbregister and ITK where they are installed, 3 run antsRegistration), the
+new parts of tests/test_align_runner.py, tests/test_gui_align.py and tests/test_tutorials.py;
+docs/differences/mralign.md (its last section: the frames, each program's matrix convention,
+what was measured); tutorial 3, "Other registration programs". Built and tested in Claude Code
+on the work Mac, whose sandbox could run FSL, AFNI and FreeSurfer but not his ANTs (it is in his
+conda folder, which that sandbox cannot read): **antsRegistration has never been run** (the
+conversion of its transform is checked against ITK itself, through SimpleITK in FSL's Python).
+
+(a) The tests, on his Mac (venv active, in the repository's folder). ANTs first -- three tests,
+each a known motion recovered by the real antsRegistration (to 1 mm with 6 degrees of freedom,
+to 1.5 mm with 7 and 12):
+```
+python -m pytest tests/test_align_external.py -k real_ants -rs -v
+```
+"SKIPPED ... antsRegistration was not found" means the search did not find it: tell it where
+(tcsh; the folder that holds antsRegistration), then run the line above again:
+```
+setenv MRPY_ANTS_BIN ~/miniforge3/bin
+```
+A failure prints the run's messages (the command line among them). The conversion of ANTs'
+matrix is checked against ITK itself (below), so a failure would point at the command line or
+at the file antsRegistration writes (its name, the transform's type): **the ANTs item is not to
+be used until these three pass** -- give the output to the next session. An error of 1-3 mm
+means only that the test's bound is too tight for ANTs' optimiser on this phantom. Then
+everything of the feature, and the window:
+```
+python -m pytest tests/test_align_external.py tests/test_align_runner.py tests/test_align_manual.py tests/test_tutorials.py -rs
+```
+```
+python -m pytest -m gui tests/test_gui_align.py -rs
+```
+The first takes about four minutes where all the programs are installed (align_epi_anat.py on
+a head and bbregister on fsaverage take a minute each). In the session's sandbox, at its end
+(2026-12-23): 114 passed, 3 skipped (antsRegistration) for tests/test_align_external.py; 274
+passed, 1 skipped for the window (30, run without a display: QT_QPA_PLATFORM=offscreen), the
+runner, the menus, computeAlignment's own tests, the tutorials' name checks and the
+repository-rule tests.
+
+(b) The click-through, in a window that writes nothing (`python -m mrpytools.align --read-only
+<canonical volume> <session anatomy>`, then the same with a MotionComp run's file as the source,
+choosing 0 for its mean):
+
+1. **Compute Alignment > Compute Alignment with**: four items; each opens its dialog. Are the
+   rows, their defaults and the help texts (the ? of each row) what he would expect of the
+   program?
+2. **FSL FLIRT** with the defaults: a wait bar "FSL FLIRT is running (0:03)", then the image
+   moves; the terminal shows the program found, the command line and how far the alignment
+   moved. **Undo Last Alignment** goes back. Check Alignment > Show Mosaic on the result.
+3. **AFNI**, program 3dAllineate, then align_epi_anat.py (a minute or two: it strips the
+   skull). With Reverse Contrast ticked in the Advanced Alignment Menu the cost's default is
+   lpc+ZZ, without it lpa+ZZ.
+4. **FreeSurfer bbregister** with the canonical volume (in its `surfRelax` folder) as the
+   destination and the mean EPI as the source: the subject's folder is filled in; the terminal
+   says "The destination matches the subject's mri/orig.mgz (correlation ...)". Compare its
+   result with mrAlign's own Reverse Contrast alignment of the same pair.
+5. **Stop Computing** (or the wait bar's Cancel) during bbregister: it ends within a second,
+   the alignment is unchanged, nothing is asked.
+6. A program he does not have, or `MRPY_FSLDIR` set to a wrong folder: the warning says where it
+   looked.
+7. **ANTs**, once (a) has passed.
+
+(c) The calls made without him (open to his veto):
+
+- **Linear registration only**, started from the alignment shown; the result replaces the
+  alignment as Compute Alignment's does (Undo Last Alignment). Nonlinear warps are left out: an
+  xform cannot hold one.
+- The menu: a submenu of Compute Alignment, "Compute Alignment with", its items in the order he
+  named the programs; the Advanced Alignment Menu is left as MATLAB's.
+- AFNI: one item, with 3dAllineate (the default) and align_epi_anat.py as a choice of its
+  dialog.
+- The defaults: 6 degrees of freedom with Rigid-body Alignment on; the cost / contrast from
+  Reverse Contrast (AFNI lpc+ZZ or lpa+ZZ, bbregister t2 or t1; FLIRT corratio and ANTs mutual
+  information either way); **no search** -- FLIRT -nosearch, 3dAllineate -onepass, bbregister
+  --init-header: the programs refine the alignment shown.
+- The roles: ANTs' fixed image is the destination; AFNI's base is the source (the cost on the
+  source's grid, as mrAlign's own and as align_epi_anat.py does).
+- AFNI gets a destination resampled by the port (trilinear) when the two images are not
+  parallel, because AFNI ignores a header's rotation.
+- The crop region, Ignore Zero Voxels and Robust Alignment are not used by the programs.
+- Stop leaves the alignment as it was (no "keep?" question); the wait bar shows the elapsed
+  time, not a fraction.
+- A result is refused (an error) when it is not a usable matrix or, with 6 degrees of freedom,
+  not a rigid body; one that moves the source's centre by more than 100 mm, turns it by more
+  than 90 degrees, mirrors it or scales it beyond 0.5 ... 2 is asked about.
+- A 6-degree run asks about a current alignment that is not a rigid body only after an
+  alignment computed with scaling; otherwise it says so and starts from the nearest rigid
+  body.
+- bbregister runs with `NO_FSFAST` set (FreeSurfer's set-up script would otherwise create
+  `~/matlab/startup.m` when there is none), and asks before it runs on a destination that
+  matches the subject's volume better a few millimetres away than where its header puts it.
+- The temporary files are in the system's temporary folder and removed; kept after a failure
+  and on request.
+- Where the programs are looked for, and the four variables `MRPY_ANTS_BIN`, `MRPY_AFNI_BIN`,
+  `MRPY_FSLDIR`, `MRPY_FREESURFER_HOME`; no row in Edit > Preferences.
+- The tests with the real programs run by default wherever the programs are installed (about
+  three minutes more on his Mac).
+
+(d) **A finding beside the task, for his decision: mrAlign's own rigid-body estimation works in
+voxels.** computeAlignment estimates a rotation and a translation in the (reduced) source's
+voxel coordinates (estMotion3 gets no voxel sizes), so with source voxels that are not cubes
+its "rigid-body" result is not a rigid-body transformation in millimetres. Measured in the port
+(which follows MATLAB's computeAlignment line by line and agrees with it on the reference
+pair, whose voxels are cubes), on a synthetic head, Compute Coarse Alignment then Compute
+Alignment from the headers, the error at the source's corners:
+
+| source voxels | motion | from the truth | off a rigid body |
+|---|---|---|---|
+| 2.5 x 2.5 x 2.5 mm | 3 degree tilts and a shift | 0.15-0.36 mm | 0.000 mm |
+| 2.5 x 2.5 x 3 mm | the same | 0.7-2.4 mm | 0.6-1.6 mm |
+| 1.5 x 1.5 x 4.5 mm | a rotation in the slice plane only | 0.28 mm | 0.03 mm |
+| 1.5 x 1.5 x 4.5 mm | a 3 degree tilt out of the slice plane | 1.9-3.5 mm | 0.7-0.8 mm |
+
+(3dAllineate from the same starts: 0.03-0.08 mm.) It matters for thick-slice inplane anatomies
+and for runs aligned directly. Not checked in MATLAB itself (the session could not read the
+MATLAB sources): a synthetic pair with non-cubic source voxels through validation/
+mralign_check.m would show it. If MATLAB does the same, the project's rule for a data error
+applies -- fixed by default (the estimate made in millimetres), `matlab=True` reproducing
+MATLAB -- but it changes every alignment of such a source, so it is his call. Until then: a
+6-degree external run after mrAlign's own alignment of such a source says that the current
+alignment is not a rigid body and starts from the nearest one.
+
+(e) **The reviews.** Two independent reviews were started -- one of the conversions, with the
+real programs; one of the process handling and the window -- and he stopped both before they
+reported (each new shell command of an agent asks him for an approval in that app). Their
+experiment scripts were there; the main session ran thirty of them and took up what they
+showed. **No reviewer's written report exists: an independent review of align/external.py is
+still owed** (the next session, in an environment where agents can run).
+
+- Confirmed right, beyond the tests: FLIRT's convention for 48 header pairs (every handedness,
+  ten axis orders, oblique, affine truths: 0.0001 mm); AFNI's for sixteen (0.0002 mm), also
+  that a header up to the 0.0057 degrees the code treats as cardinal costs 0.003 mm;
+  FreeSurfer's LTA of both types for six (0.0002 mm); **the ANTs path against ITK** (SimpleITK
+  in FSL's Python: the frames, a transform written by ITK, ITK's resampling, FreeSurfer's
+  `lta_convert --outitk`, and a real ITK registration recovered to 0.13-0.27 mm) -- now a test;
+  the real dialog's every popup entry, checkbox and text through `check_params`; Stop, close
+  and Quit at every moment of a run in the window (no process, no temporary folder left); a
+  temporary folder with a space in its path; a FreeSurfer without its license (the run says
+  so); FLIRT and AFNI write nothing into the home folder.
+- Found and fixed: **a Stop Computing arriving exactly when the run starts to count as
+  computing was lost**, and **one arriving while the result was read was ignored** -- the
+  alignment was replaced although the user had been told "Cancelling" (the order of the two
+  flags; the stop flag looked at before it is cleared); **bbregister created
+  `~/matlab/startup.m`** when the user had none (FreeSurfer's set-up script, which bbregister
+  sources: `NO_FSFAST` is set now); the error box showed the first 1000 characters of a text
+  that began with the command line, so the cause was cut off (now: what happened, the kept
+  folder, the lines that look like the cause, the last lines, the command); the "not found"
+  warning named the variable to set after 160 characters, the status bar shows 120 (now it
+  comes first, with tcsh's `setenv`); **bbregister's destination check passed a destination
+  whose header was up to 2 cm off** (correlation 0.6-0.97 against a least of 0.5: now a
+  destination that correlates better 4 mm further along an axis is asked about -- 3 mm or
+  more is noticed); a result that mirrors the source or turns it by more than 90 degrees was
+  kept without a word (now asked about); an LTA of type 1 was read with the LTA's own source
+  geometry (now with the frame the file was written with); the first search for a program
+  could hold the window for 30 s per install that does not answer, without a sign (15 s now,
+  with the wait cursor).
+- Found and left (HANDOFF, Development candidates 8): mrAlign killed from outside leaves the
+  program running to its end and its temporary folder in place; computeAlignment's own run has
+  the first of the two Stop races too; 9 degrees of freedom scale along the source's axes in
+  AFNI, and FLIRT's results with 9 were 3-8 mm off on the phantom; FLIRT ends 1-3 mm from the
+  truth on synthetic pairs whatever its options (its own optimiser).
+- Also changed by the main session after the builder's report: a 6-degree run asks about a
+  current alignment that is not a rigid body only after an alignment computed with scaling
+  (computeAlignment's flag); otherwise it says so and goes on -- with source voxels that are
+  not cubes it would have asked after every alignment of mrAlign's own ((d)); the program's
+  last word stays in the status bar for 20 s.
+
 ## Item (o): session 22, tutorial 8 (ROIs) and its film (2026-12-20)
 
 What exists: docs/tutorials/08_rois.md; docs/tutorials/08_rois_video (index.html, sixteen scene
